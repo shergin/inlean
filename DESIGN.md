@@ -266,8 +266,9 @@ What is copied and what is moved:
 - A map or set cannot be laid out from outside, since the place of an entry depends on Lean's
   hash of its key. For each map or set type in a signature the driver adds two functions to the
   snippet, from and to an array of entries, built from Lean's own `ofArray` and `toArray`. The
-  Rust side converts through them. Keys must be `Eq + Hash` in Rust, which the built-in types
-  are and generated types are not yet.
+  Rust side converts through them. Keys must be `Eq + Hash` in Rust. Generated types derive
+  both unless they hold a float or a map; a key type that cannot be hashed is rejected with a
+  message that says so.
 
 `Std.HashMap` inside a block is Lean's own verified implementation, translated like any other
 code. Replacing it with Rust's map is not possible from outside: Lean's compiler inlines and
@@ -281,7 +282,8 @@ ownership of its arguments.
 A structure or inductive type that is declared in the block and used in an exported signature
 gets a Rust definition next to the functions: a `struct` with public fields for a `structure`,
 an `enum` with named fields otherwise. Field names become `snake_case`, constructor names
-`UpperCamelCase`. The definitions derive `Clone`, `Debug` and `PartialEq`. A field whose type
+`UpperCamelCase`. The definitions derive `Clone`, `Debug` and `PartialEq`, and `Eq` and `Hash`
+when no field holds a float or a map. A field whose type
 can contain the type again is a `Box`, unless a `Vec` already puts it on the heap.
 
 The driver reports, for every such type, how Lean represents it and where each constructor
@@ -301,8 +303,8 @@ Not supported: types with indices or with parameters that are not types (`Vec3 (
 types that do not use a parameter in any field, and types with a proof as a field, since a
 Rust value cannot carry the proof.
 
-Planned: `Eq` and `Hash` on generated types so that they can be map keys, unboxed arrays of
-the other scalar types, and optional features for `num-bigint` and `serde`.
+Planned: unboxed arrays of the other scalar types, and optional features for `num-bigint` and
+`serde`.
 
 Objects are not `Send`: counts are not atomic. A wrapper type is therefore tied to its thread.
 
