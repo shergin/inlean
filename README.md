@@ -31,8 +31,7 @@ status and limits are described in detail in [DESIGN.md](DESIGN.md).
 
 ## Using it and building
 
-The crate is not on crates.io. Depend on it from git (the repository is private for now) or by
-path: `inlean = { git = "https://github.com/shergin/inlean" }`. It needs Rust 1.88 or later
+The crate is not on crates.io. Depend on it from git or by path: `inlean = { git = "https://github.com/shergin/inlean" }`. It needs Rust 1.88 or later
 and a macOS or Linux build host, x86-64 or ARM64. Only macOS ARM64 has been run so far.
 
 Lean is needed by the author of a block, not by everyone who builds it: a crate that commits
