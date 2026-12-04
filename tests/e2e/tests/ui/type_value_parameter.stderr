@@ -1,4 +1,4 @@
-error: `vecLen` takes `v : Vec3 3`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, String, structures and inductive types of the block, and Array, Option and pairs of these)
+error: `vecLen` takes `v : Vec3 3`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, structures and inductive types of the block, and Array, Option and pairs of these)
  --> tests/ui/type_value_parameter.rs:6:9
   |
 6 |     def vecLen (v : Vec3 3) : Nat := v.xs.size

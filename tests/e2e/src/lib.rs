@@ -253,3 +253,13 @@ pub mod generic {
 pub mod ints {
     inlean::lean_file!("lean/ints.lean");
 }
+
+/// `Std.HashMap` and `Std.HashSet`, checked by `tests/maps.rs`.
+pub mod maps {
+    inlean::lean_file!("lean/maps.lean");
+}
+
+/// Exported functions over `Int`, checked by `tests/int_exports.rs`.
+pub mod int_exports {
+    inlean::lean_file!("lean/int_exports.lean");
+}
