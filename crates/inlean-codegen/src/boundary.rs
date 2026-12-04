@@ -361,6 +361,28 @@ fn mentions(ty: &LeanTy, index: u32) -> bool {
     }
 }
 
+/// Whether the Rust type of `ty` can be `Eq` and `Hash`: it holds no float and no map.
+/// A type that is being checked already is assumed to be, which is right for recursion.
+fn hashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> bool {
+    let (name, args) = match ty {
+        LeanTy::Param(_) => return true,
+        LeanTy::Const(name, args) => (name.as_str(), args),
+        _ => return false,
+    };
+    if matches!(name, "Float" | "Float32" | "FloatArray" | "Std.HashMap" | "Std.HashSet") {
+        return false;
+    }
+    if !args.iter().filter(|a| !matches!(a, LeanTy::Other)).all(|arg| hashable(module, arg, seen)) {
+        return false;
+    }
+    let Some(def) = module.types.iter().find(|t| t.name == name) else { return true };
+    if seen.iter().any(|s| s == name) {
+        return true;
+    }
+    seen.push(name.to_owned());
+    def.ctors.iter().flat_map(stored).all(|field| hashable(module, &field.ty, seen))
+}
+
 /// A field of a constructor as the generated code sees it.
 struct Field<'a> {
     def: &'a FieldDef,
@@ -503,7 +525,12 @@ fn definition(def: &TypeDef, rt: &str, module: &Module, unique: &str) -> Result<
     for line in def.doc.trim().lines() {
         let _ = writeln!(out, "#[doc = {:?}]", format!(" {line}"));
     }
-    let _ = writeln!(out, "#[derive(Clone, Debug, PartialEq)]");
+    // `Eq` and `Hash` too where the fields allow it, so that the type can be a map key.
+    let whole = LeanTy::Const(def.name.clone(), (0..def.params.len() as u32).map(LeanTy::Param).collect());
+    match hashable(module, &whole, &mut Vec::new()) {
+        true => out.push_str("#[derive(Clone, Debug, PartialEq, Eq, Hash)]\n"),
+        false => out.push_str("#[derive(Clone, Debug, PartialEq)]\n"),
+    }
     if is_struct {
         let _ = writeln!(out, "pub struct {name}{} {{", generics(&|i| format!("T{i}")));
         for field in &ctors[0].1 {
@@ -586,6 +613,11 @@ fn adapter_codec(index: usize, rt: &str, module: &Module, module_name: &str) -> 
     let unsupported = || "a map or set at the boundary has a key or value type that cannot cross into Rust yet".to_owned();
     let Mapping { rust, codec } = map(&adapter.ty, cx, false).ok_or_else(unsupported)?;
     let LeanTy::Const(_, args) = &adapter.ty else { return Err(unsupported()) };
+    if !hashable(module, &args[0], &mut Vec::new()) {
+        return Err("a map or set at the boundary has a key type that holds a float or a map, \
+                    which Rust cannot hash; convert it to an array of entries in Lean"
+            .to_owned());
+    }
     let key = map(&args[0], cx, true).ok_or_else(unsupported)?.codec;
     // How one entry becomes an object, and the codec of the array of entries.
     let (entry, entries) = if adapter.map {
