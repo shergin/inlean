@@ -197,8 +197,16 @@ pub unsafe fn byte_array_copy_slice(
     target
 }
 
+/// Whether two arrays of the same kind hold the same bits.
 pub unsafe fn sarray_dec_eq(a: Obj, b: Obj) -> u8 {
-    (bytes(a) == bytes(b)) as u8
+    let equal = match element_size(a) {
+        1 => items::<u8>(a) == items::<u8>(b),
+        _ => {
+            let (a, b) = (items::<f64>(a), items::<f64>(b));
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+        }
+    };
+    equal as u8
 }
 
 pub unsafe fn byte_array_dec_lt(a: Obj, b: Obj) -> u8 {
