@@ -14,11 +14,11 @@ U16 = sc("u16", "UInt16", "fun n => (n * 31).toUInt16", "fun x => toString x", "
 U32 = sc("u32", "UInt32", "fun n => (n * 2654435761).toUInt32", "fun x => toString x", "u32", "(w * 2654435761) as u32", "x.to_string()")
 U64 = sc("u64", "UInt64", "fun n => (n * 11400714819323198485).toUInt64", "fun x => toString x", "u64", "(w * 11400714819323198485) as u64", "x.to_string()")
 USZ = sc("usz", "USize", "fun n => (n * 3).toUSize", "fun x => toString x", "usize", "(w * 3) as usize", "x.to_string()")
-I8 = sc("i8", "Int8", "fun n => -(Int8.ofNat n)", "fun x => toString x.toUInt8", "i8", "(n as u8 as i8).wrapping_neg()", "(*x as u8).to_string()")
-I16 = sc("i16", "Int16", "fun n => -(Int16.ofNat (n * 13))", "fun x => toString x.toUInt16", "i16", "((w * 13) as u16 as i16).wrapping_neg()", "(*x as u16).to_string()")
-I32 = sc("i32", "Int32", "fun n => -(Int32.ofNat (n * 100003))", "fun x => toString x.toUInt32", "i32", "((w * 100003) as u32 as i32).wrapping_neg()", "(*x as u32).to_string()")
-I64 = sc("i64", "Int64", "fun n => -(Int64.ofNat (n * 1000003))", "fun x => toString x.toUInt64", "i64", "((w * 1000003) as u64 as i64).wrapping_neg()", "(*x as u64).to_string()")
-ISZ = sc("isz", "ISize", "fun n => -(ISize.ofNat (n * 17))", "fun x => toString x.toUSize", "isize", "((w * 17) as usize as isize).wrapping_neg()", "(*x as usize).to_string()")
+I8 = sc("i8", "Int8", "fun n => -(Int8.ofNat n)", "fun x => toString x", "i8", "(n as u8 as i8).wrapping_neg()", "x.to_string()")
+I16 = sc("i16", "Int16", "fun n => -(Int16.ofNat (n * 13))", "fun x => toString x", "i16", "((w * 13) as u16 as i16).wrapping_neg()", "x.to_string()")
+I32 = sc("i32", "Int32", "fun n => -(Int32.ofNat (n * 100003))", "fun x => toString x", "i32", "((w * 100003) as u32 as i32).wrapping_neg()", "x.to_string()")
+I64 = sc("i64", "Int64", "fun n => -(Int64.ofNat (n * 1000003))", "fun x => toString x", "i64", "((w * 1000003) as u64 as i64).wrapping_neg()", "x.to_string()")
+ISZ = sc("isz", "ISize", "fun n => -(ISize.ofNat (n * 17))", "fun x => toString x", "isize", "((w * 17) as usize as isize).wrapping_neg()", "x.to_string()")
 BOOL = sc("bool", "Bool", "fun n => n % 2 == 0", "fun x => toString x", "bool", "n % 2 == 0", "x.to_string()")
 CHAR = sc("char", "Char", "fun n => Char.ofNat (0x3b1 + n % 20)", "fun x => toString x.toNat", "char", "char::from_u32(0x3b1 + (n % 20) as u32).unwrap()", "(*x as u32).to_string()")
 F64 = sc("f64", "Float", "fun n => Float.ofNat n / 3.0", "fun x => toString x.toBits", "f64", "n as f64 / 3.0", "x.to_bits().to_string()")
@@ -26,7 +26,7 @@ F32 = sc("f32", "Float32", "fun n => (Float.ofNat n).toFloat32 * 0.5", "fun x =>
 NAT = sc("nat", "Nat", "fun n => n * n * n * 1000000007", "fun x => toString x", "Nat", "Nat::from(w * w * w * 1000000007)", "x.to_string()")
 STR = sc("str", "String", "fun n => \"é\" ++ toString n ++ \"🦀\"", "fun x => x", "String", "format!(\"é{n}🦀\")", "x.clone()")
 SUIT = sc("suit", "Suit", "fun n => match n % 3 with | 0 => .hearts | 1 => .spades | _ => .clubs", "fun x => match x with | .hearts => \"Hearts\" | .spades => \"Spades\" | .clubs => \"Clubs\"", "Suit", "match n % 3 { 0 => Suit::Hearts, 1 => Suit::Spades, _ => Suit::Clubs }", "format!(\"{x:?}\")")
-PT = sc("pt", "Pt", "fun n => { x := -(Int32.ofNat (n * 5)), label := \"p\" ++ toString n }", "fun p => toString p.x.toUInt32 ++ \"@\" ++ p.label", "Pt", "Pt { x: ((n * 5) as u32 as i32).wrapping_neg(), label: format!(\"p{n}\") }", "format!(\"{}@{}\", x.x as u32, x.label)")
+PT = sc("pt", "Pt", "fun n => { x := -(Int32.ofNat (n * 5)), label := \"p\" ++ toString n }", "fun p => toString p.x ++ \"@\" ++ p.label", "Pt", "Pt { x: ((n * 5) as u32 as i32).wrapping_neg(), label: format!(\"p{n}\") }", "format!(\"{}@{}\", x.x, x.label)")
 
 def box2(a, b):
     return C(f"box2_{a.key}_{b.key}", f"Box2 ({a.lty}) ({b.lty})", f"mkBox2 ({a.lmk}) ({b.lmk})", f"Box2.digest ({a.lshow}) ({b.lshow})",
@@ -145,7 +145,8 @@ for c in insts:
 open(f"{root}/tests/e2e/lean/generic.lean", "w").write(lean)
 
 def ref(c):
-    return "&" if c.rty.startswith("Vec<") else ""
+    # Arrays and generated types are taken by reference; `Option` and pairs by value.
+    return "&" if c.rty.startswith(("Vec<", "Box2<", "Wrapper<", "GList<", "GTree<", "Either<", "Suit", "Pt")) else ""
 
 cases = "\n".join(
     f"        Case {{ lean: \"gxDigest_{c.key} (gxMk_{c.key} n)\", lean_built: |n| {c.rshow}(&gx_mk_{c.key}(n)), "

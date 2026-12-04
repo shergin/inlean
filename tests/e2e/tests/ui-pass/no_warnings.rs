@@ -37,7 +37,7 @@ inlean::lean! {
 }
 
 fn main() {
-    assert_eq!(pt_sum(Pt { x: 3, w: 0.0, tag: String::new() }, Col::Green), 4);
+    assert_eq!(pt_sum(&Pt { x: 3, w: 0.0, tag: String::new() }, &Col::Green), 4);
     assert_eq!(mk_pt(2)[0].x, 2);
     assert_eq!(unread(3, 1), 0);
     assert_eq!(uses_all(7, true, 'x'), 7);

@@ -58,19 +58,19 @@ def GTree.digest {α : Type} (f : α → String) : GTree α → String
   | .node l v r => "(" ++ GTree.digest f l ++ " " ++ f v ++ " " ++ GTree.digest f r ++ ")"
 
 @[export gx_mk_box2_u8_i8] def gxMk_box2_u8_i8 (n : Nat) : Box2 (UInt8) (Int8) := (mkBox2 (fun n => (n * 7).toUInt8) (fun n => -(Int8.ofNat n))) n
-@[export gx_digest_box2_u8_i8] def gxDigest_box2_u8_i8 (x : Box2 (UInt8) (Int8)) : String := (Box2.digest (fun x => toString x) (fun x => toString x.toUInt8)) x
+@[export gx_digest_box2_u8_i8] def gxDigest_box2_u8_i8 (x : Box2 (UInt8) (Int8)) : String := (Box2.digest (fun x => toString x) (fun x => toString x)) x
 
 @[export gx_mk_box2_u16_i16] def gxMk_box2_u16_i16 (n : Nat) : Box2 (UInt16) (Int16) := (mkBox2 (fun n => (n * 31).toUInt16) (fun n => -(Int16.ofNat (n * 13)))) n
-@[export gx_digest_box2_u16_i16] def gxDigest_box2_u16_i16 (x : Box2 (UInt16) (Int16)) : String := (Box2.digest (fun x => toString x) (fun x => toString x.toUInt16)) x
+@[export gx_digest_box2_u16_i16] def gxDigest_box2_u16_i16 (x : Box2 (UInt16) (Int16)) : String := (Box2.digest (fun x => toString x) (fun x => toString x)) x
 
 @[export gx_mk_box2_u32_i32] def gxMk_box2_u32_i32 (n : Nat) : Box2 (UInt32) (Int32) := (mkBox2 (fun n => (n * 2654435761).toUInt32) (fun n => -(Int32.ofNat (n * 100003)))) n
-@[export gx_digest_box2_u32_i32] def gxDigest_box2_u32_i32 (x : Box2 (UInt32) (Int32)) : String := (Box2.digest (fun x => toString x) (fun x => toString x.toUInt32)) x
+@[export gx_digest_box2_u32_i32] def gxDigest_box2_u32_i32 (x : Box2 (UInt32) (Int32)) : String := (Box2.digest (fun x => toString x) (fun x => toString x)) x
 
 @[export gx_mk_box2_u64_i64] def gxMk_box2_u64_i64 (n : Nat) : Box2 (UInt64) (Int64) := (mkBox2 (fun n => (n * 11400714819323198485).toUInt64) (fun n => -(Int64.ofNat (n * 1000003)))) n
-@[export gx_digest_box2_u64_i64] def gxDigest_box2_u64_i64 (x : Box2 (UInt64) (Int64)) : String := (Box2.digest (fun x => toString x) (fun x => toString x.toUInt64)) x
+@[export gx_digest_box2_u64_i64] def gxDigest_box2_u64_i64 (x : Box2 (UInt64) (Int64)) : String := (Box2.digest (fun x => toString x) (fun x => toString x)) x
 
 @[export gx_mk_box2_usz_isz] def gxMk_box2_usz_isz (n : Nat) : Box2 (USize) (ISize) := (mkBox2 (fun n => (n * 3).toUSize) (fun n => -(ISize.ofNat (n * 17)))) n
-@[export gx_digest_box2_usz_isz] def gxDigest_box2_usz_isz (x : Box2 (USize) (ISize)) : String := (Box2.digest (fun x => toString x) (fun x => toString x.toUSize)) x
+@[export gx_digest_box2_usz_isz] def gxDigest_box2_usz_isz (x : Box2 (USize) (ISize)) : String := (Box2.digest (fun x => toString x) (fun x => toString x)) x
 
 @[export gx_mk_box2_bool_char] def gxMk_box2_bool_char (n : Nat) : Box2 (Bool) (Char) := (mkBox2 (fun n => n % 2 == 0) (fun n => Char.ofNat (0x3b1 + n % 20))) n
 @[export gx_digest_box2_bool_char] def gxDigest_box2_bool_char (x : Box2 (Bool) (Char)) : String := (Box2.digest (fun x => toString x) (fun x => toString x.toNat)) x
@@ -85,7 +85,7 @@ def GTree.digest {α : Type} (f : α → String) : GTree α → String
 @[export gx_digest_box2_arr_nat_opt_str] def gxDigest_box2_arr_nat_opt_str (x : Box2 (Array (Nat)) (Option (String))) : String := (Box2.digest (fun xs => "[" ++ ",".intercalate (xs.toList.map (fun x => toString x)) ++ "]") (fun o => match o with | some v => "S(" ++ (fun x => x) v ++ ")" | none => "N")) x
 
 @[export gx_mk_box2_suit_pt] def gxMk_box2_suit_pt (n : Nat) : Box2 (Suit) (Pt) := (mkBox2 (fun n => match n % 3 with | 0 => .hearts | 1 => .spades | _ => .clubs) (fun n => { x := -(Int32.ofNat (n * 5)), label := "p" ++ toString n })) n
-@[export gx_digest_box2_suit_pt] def gxDigest_box2_suit_pt (x : Box2 (Suit) (Pt)) : String := (Box2.digest (fun x => match x with | .hearts => "Hearts" | .spades => "Spades" | .clubs => "Clubs") (fun p => toString p.x.toUInt32 ++ "@" ++ p.label)) x
+@[export gx_digest_box2_suit_pt] def gxDigest_box2_suit_pt (x : Box2 (Suit) (Pt)) : String := (Box2.digest (fun x => match x with | .hearts => "Hearts" | .spades => "Spades" | .clubs => "Clubs") (fun p => toString p.x ++ "@" ++ p.label)) x
 
 @[export gx_mk_box2_wrap_u64_box2_u8_str] def gxMk_box2_wrap_u64_box2_u8_str (n : Nat) : Box2 (Wrapper (UInt64)) (Box2 (UInt8) (String)) := (mkBox2 (fun n => Wrapper.mk ((fun n => (n * 11400714819323198485).toUInt64) n)) (mkBox2 (fun n => (n * 7).toUInt8) (fun n => "é" ++ toString n ++ "🦀"))) n
 @[export gx_digest_box2_wrap_u64_box2_u8_str] def gxDigest_box2_wrap_u64_box2_u8_str (x : Box2 (Wrapper (UInt64)) (Box2 (UInt8) (String))) : String := (Box2.digest (fun w => "W(" ++ (fun x => toString x) w.val ++ ")") (Box2.digest (fun x => toString x) (fun x => x))) x
@@ -130,7 +130,7 @@ def GTree.digest {α : Type} (f : α → String) : GTree α → String
 @[export gx_digest_opt_wrap_u32] def gxDigest_opt_wrap_u32 (x : Option (Wrapper (UInt32))) : String := (fun o => match o with | some v => "S(" ++ (fun w => "W(" ++ (fun x => toString x) w.val ++ ")") v ++ ")" | none => "N") x
 
 @[export gx_mk_wrap_pt] def gxMk_wrap_pt (n : Nat) : Wrapper (Pt) := (fun n => Wrapper.mk ((fun n => { x := -(Int32.ofNat (n * 5)), label := "p" ++ toString n }) n)) n
-@[export gx_digest_wrap_pt] def gxDigest_wrap_pt (x : Wrapper (Pt)) : String := (fun w => "W(" ++ (fun p => toString p.x.toUInt32 ++ "@" ++ p.label) w.val ++ ")") x
+@[export gx_digest_wrap_pt] def gxDigest_wrap_pt (x : Wrapper (Pt)) : String := (fun w => "W(" ++ (fun p => toString p.x ++ "@" ++ p.label) w.val ++ ")") x
 
 @[export gx_mk_wrap_box2_u16_f64] def gxMk_wrap_box2_u16_f64 (n : Nat) : Wrapper (Box2 (UInt16) (Float)) := (fun n => Wrapper.mk ((mkBox2 (fun n => (n * 31).toUInt16) (fun n => Float.ofNat n / 3.0)) n)) n
 @[export gx_digest_wrap_box2_u16_f64] def gxDigest_wrap_box2_u16_f64 (x : Wrapper (Box2 (UInt16) (Float))) : String := (fun w => "W(" ++ (Box2.digest (fun x => toString x) (fun x => toString x.toBits)) w.val ++ ")") x
@@ -163,7 +163,7 @@ def GTree.digest {α : Type} (f : α → String) : GTree α → String
 @[export gx_digest_either_u64_str] def gxDigest_either_u64_str (x : Either (UInt64) (String)) : String := (fun e => match e with | .left a => "L(" ++ (fun x => toString x) a ++ ")" | .right b k => "R(" ++ (fun x => x) b ++ "," ++ toString k ++ ")" | .neither => "0") x
 
 @[export gx_mk_either_f32_pt] def gxMk_either_f32_pt (n : Nat) : Either (Float32) (Pt) := (fun n => match n % 3 with | 0 => Either.left ((fun n => (Float.ofNat n).toFloat32 * 0.5) n) | 1 => Either.right ((fun n => { x := -(Int32.ofNat (n * 5)), label := "p" ++ toString n }) n) (n * 7).toUInt32 | _ => Either.neither) n
-@[export gx_digest_either_f32_pt] def gxDigest_either_f32_pt (x : Either (Float32) (Pt)) : String := (fun e => match e with | .left a => "L(" ++ (fun x => toString x.toBits) a ++ ")" | .right b k => "R(" ++ (fun p => toString p.x.toUInt32 ++ "@" ++ p.label) b ++ "," ++ toString k ++ ")" | .neither => "0") x
+@[export gx_digest_either_f32_pt] def gxDigest_either_f32_pt (x : Either (Float32) (Pt)) : String := (fun e => match e with | .left a => "L(" ++ (fun x => toString x.toBits) a ++ ")" | .right b k => "R(" ++ (fun p => toString p.x ++ "@" ++ p.label) b ++ "," ++ toString k ++ ")" | .neither => "0") x
 
 @[export gx_mk_either_suit_glist_i16] def gxMk_either_suit_glist_i16 (n : Nat) : Either (Suit) (GList (Int16)) := (fun n => match n % 3 with | 0 => Either.left ((fun n => match n % 3 with | 0 => .hearts | 1 => .spades | _ => .clubs) n) | 1 => Either.right ((fun n => GList.build (fun n => -(Int16.ofNat (n * 13))) (n % 5) n) n) (n * 7).toUInt32 | _ => Either.neither) n
-@[export gx_digest_either_suit_glist_i16] def gxDigest_either_suit_glist_i16 (x : Either (Suit) (GList (Int16))) : String := (fun e => match e with | .left a => "L(" ++ (fun x => match x with | .hearts => "Hearts" | .spades => "Spades" | .clubs => "Clubs") a ++ ")" | .right b k => "R(" ++ (GList.digest (fun x => toString x.toUInt16)) b ++ "," ++ toString k ++ ")" | .neither => "0") x
+@[export gx_digest_either_suit_glist_i16] def gxDigest_either_suit_glist_i16 (x : Either (Suit) (GList (Int16))) : String := (fun e => match e with | .left a => "L(" ++ (fun x => match x with | .hearts => "Hearts" | .spades => "Spades" | .clubs => "Clubs") a ++ ")" | .right b k => "R(" ++ (GList.digest (fun x => toString x)) b ++ "," ++ toString k ++ ")" | .neither => "0") x

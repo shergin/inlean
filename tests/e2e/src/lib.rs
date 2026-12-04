@@ -248,3 +248,8 @@ pub mod types {
 pub mod generic {
     inlean::lean_file!("lean/generic.lean");
 }
+
+/// Signed integers through `Int`, checked by `tests/ints.rs`.
+pub mod ints {
+    inlean::lean_file!("lean/ints.lean");
+}

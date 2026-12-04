@@ -527,8 +527,8 @@ macro_rules! scalars_digest {
         let x = $x;
         format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            x.u8, x.name, x.u16, x.i64 as u64, x.flag, x.u32, x.n, x.ch as u32, x.f64.to_bits(), x.i8 as u8, x.u64,
-            x.f32.to_bits(), x.usz, x.i16 as u16, x.isz as usize, x.i32 as u32, x.flag2
+            x.u8, x.name, x.u16, x.i64, x.flag, x.u32, x.n, x.ch as u32, x.f64.to_bits(), x.i8, x.u64,
+            x.f32.to_bits(), x.usz, x.i16, x.isz, x.i32, x.flag2
         )
     }};
 }
@@ -569,7 +569,7 @@ fn d_enums(x: &Enums) -> String {
 }
 
 fn d_point(p: &Point) -> String {
-    format!("({},{})", p.x as u32, p.y as u32)
+    format!("({},{})", p.x, p.y)
 }
 
 fn d_account(a: &Account) -> String {
@@ -596,7 +596,7 @@ fn d_shape(s: &Shape) -> String {
         Shape::Rect { w, h, label } => format!("rect {w} {h} {label}"),
         Shape::Poly { pts, closed } => format!("poly [{}] {closed}", pts.iter().map(d_point).collect::<Vec<_>>().join(",")),
         Shape::Dot => "dot".to_owned(),
-        Shape::Tagged { n, c, k, b, z } => format!("tagged {n} {} {} {b} {z}", *c as u32, *k as u16),
+        Shape::Tagged { n, c, k, b, z } => format!("tagged {n} {} {k} {b} {z}", *c as u32),
     }
 }
 
@@ -682,7 +682,7 @@ macro_rules! case {
         Case {
             lean: $lean,
             lean_built: |n| $digest_rust(&$mk_lean(n)),
-            rust_built: |n| $digest_lean($mk_rust(n)),
+            rust_built: |n| $digest_lean(&$mk_rust(n)),
             equal: |n| $mk_lean(n) == $mk_rust(n),
         }
     };
@@ -711,6 +711,21 @@ fn cases() -> Vec<Case> {
         case!("digestExpr (mkExprE n)", ty_mk_expr, ty_digest_expr, |n| mk_expr(n % 4, n), d_expr),
         case!("digestBag (mkBagE n)", ty_mk_bag, ty_digest_bag, mk_bag, d_bag),
         Case {
+            lean: "shapeIndex (mkShapeE n)",
+            lean_built: |n| {
+                let index = match mk_shape(n) {
+                    Shape::Circle { .. } => 0,
+                    Shape::Rect { .. } => 1,
+                    Shape::Poly { .. } => 2,
+                    Shape::Dot => 3,
+                    Shape::Tagged { .. } => 4,
+                };
+                index.to_string()
+            },
+            rust_built: |n| ty_shape_index(&mk_shape(n)).to_string(),
+            equal: |n| ty_mk_shape(n) == mk_shape(n),
+        },
+        Case {
             lean: "mixedDirect (mkColor n) (bigOf (n * 13)) (mkTwo n) (mkCentsE n) (mkUserIdE n) (mkLabelE n) (mkDeepE n)",
             lean_built: |n| {
                 format!(
@@ -724,7 +739,7 @@ fn cases() -> Vec<Case> {
                     mk_deep(n).cents.amount
                 )
             },
-            rust_built: |n| ty_mixed_direct(mk_color(n), big_of(n * 13), mk_two(n), mk_cents(n), mk_user_id(n), mk_label(n), mk_deep(n)),
+            rust_built: |n| ty_mixed_direct(&mk_color(n), &big_of(n * 13), &mk_two(n), &mk_cents(n), &mk_user_id(n), &mk_label(n), &mk_deep(n)),
             equal: |_| true,
         },
     ]
