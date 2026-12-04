@@ -19,6 +19,8 @@ pub const TAG_ARRAY: u8 = 246;
 pub const TAG_SARRAY: u8 = 248;
 pub const TAG_STRING: u8 = 249;
 pub const TAG_MPZ: u8 = 250;
+/// `Inlean.Map`. Lean uses this tag for objects foreign to its runtime.
+pub const TAG_MAP: u8 = 254;
 
 /// Most arguments a closure's function takes as separate parameters.
 pub const CLOSURE_MAX_ARGS: usize = 16;
@@ -190,16 +192,18 @@ unsafe fn deallocate(header: *mut Header, size: usize) {
     dealloc(header.cast(), Layout::from_size_align_unchecked(size, WORD.max(8)));
 }
 
-/// The objects an object refers to.
-unsafe fn children(o: Obj) -> &'static [Obj] {
+/// The objects an object refers to, in up to two runs.
+unsafe fn children(o: Obj) -> [&'static [Obj]; 2] {
+    let one = |objects: &'static [Obj]| [objects, &[]];
     match ptr_tag(o) {
-        tag if tag <= MAX_CTOR_TAG => std::slice::from_raw_parts(ctor_fields(o), (*o.0).other as usize),
+        tag if tag <= MAX_CTOR_TAG => one(std::slice::from_raw_parts(ctor_fields(o), (*o.0).other as usize)),
         TAG_CLOSURE => {
             let closure = o.0.cast::<Closure>();
-            std::slice::from_raw_parts(closure_args(o), (*closure).num_fixed as usize)
+            one(std::slice::from_raw_parts(closure_args(o), (*closure).num_fixed as usize))
         }
-        TAG_ARRAY => crate::array::elements(o),
-        _ => &[],
+        TAG_ARRAY => one(crate::array::elements(o)),
+        TAG_MAP => crate::map::children(o),
+        _ => one(&[]),
     }
 }
 
@@ -218,6 +222,7 @@ pub unsafe fn free_object(o: Obj) {
         TAG_SARRAY => crate::sarray::free(o),
         TAG_STRING => crate::string::free(o),
         TAG_MPZ => crate::nat::free_big(o),
+        TAG_MAP => crate::map::free(o),
         tag => unreachable!("inlean: object of unknown kind {tag}"),
     }
 }
@@ -228,7 +233,7 @@ unsafe fn free(o: Obj) {
     let mut pending: Vec<Obj> = Vec::new();
     let mut current = o;
     loop {
-        for &child in children(current) {
+        for &child in children(current).into_iter().flatten() {
             if is_scalar(child) {
                 continue;
             }
@@ -256,7 +261,9 @@ pub unsafe fn mark_persistent(o: Obj) {
             continue;
         }
         rc(current).set(0);
-        pending.extend_from_slice(children(current));
+        for run in children(current) {
+            pending.extend_from_slice(run);
+        }
     }
 }
 
