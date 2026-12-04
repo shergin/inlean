@@ -99,6 +99,8 @@ fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
         ("Nat", 0) => plain(format!("{rt}::Nat")),
         ("Int", 0) => plain(format!("{rt}::Int")),
         ("String", 0) => plain("::std::string::String".to_owned()),
+        ("ByteArray", 0) => Some(Mapping { rust: "::std::vec::Vec<u8>".to_owned(), codec: format!("{rt}::codec::ByteArray") }),
+        ("FloatArray", 0) => Some(Mapping { rust: "::std::vec::Vec<f64>".to_owned(), codec: format!("{rt}::codec::FloatArray") }),
         ("Array", 1) | ("List", 1) => {
             let item = nested(0, true)?;
             Some(Mapping { rust: format!("::std::vec::Vec<{}>", item.rust), codec: format!("{rt}::codec::{name}<{}>", item.codec) })
@@ -176,6 +178,17 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface>
             Ty::Obj,
             format!("{rt}::string::from_string({{}}.into())"),
         ),
+        // Lean's unboxed arrays are a `Vec` inside: one given by value moves in without a copy.
+        ("ByteArray", 0) => converted(
+            "impl ::core::convert::Into<::std::vec::Vec<u8>>".to_owned(),
+            Ty::Obj,
+            format!("{rt}::sarray::byte_array_from_vec({{}}.into())"),
+        ),
+        ("FloatArray", 0) => converted(
+            "impl ::core::convert::Into<::std::vec::Vec<f64>>".to_owned(),
+            Ty::Obj,
+            format!("{rt}::sarray::float_array_from_vec({{}}.into())"),
+        ),
         ("Array", 1) | ("List", 1) => {
             let item = map(args.first()?, cx, true)?.rust;
             let ir = if name == "Array" { Ty::Obj } else { Ty::TObj };
@@ -192,7 +205,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface>
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               structures and inductive types of the block, and Array, List, Option and pairs of these";
+                               structures and inductive types of the block, ByteArray, FloatArray, and Array, List, Option and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
