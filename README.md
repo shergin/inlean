@@ -31,18 +31,20 @@ status and limits are described in detail in [DESIGN.md](DESIGN.md).
 
 ## Using it and building
 
-The crate is not published. Depend on it by path, for example
-`inlean = { path = "../inlean/crates/inlean" }`. It needs Rust 1.88 or later and a macOS or
-Linux build host, x86-64 or ARM64. Only macOS ARM64 has been run so far.
+The crate is not on crates.io. Depend on it from git (the repository is private for now) or by
+path: `inlean = { git = "https://github.com/shergin/inlean" }`. It needs Rust 1.88 or later
+and a macOS or Linux build host, x86-64 or ARM64. Only macOS ARM64 has been run so far.
 
-The macro needs Lean 4.36.0, exactly that release. The first build looks for it in the
+Lean is needed by the author of a block, not by everyone who builds it: a crate that commits
+its results (see [Committed results](#committed-results)) builds with no Lean at all. The
+macro needs Lean 4.36.0, exactly that release. The author's first build looks for it in the
 directory named by `INLEAN_LEAN_TOOLCHAIN`, then in elan (Lean's toolchain manager), then in
 inlean's own cache directory, where it downloads the official release archive from GitHub.
 The download is 638 MB and takes 2.3 GB on disk; on a fast connection it takes about a minute
 (measured on macOS ARM64). The archive is checked against its published SHA-256 before it is
-unpacked. It happens once per machine, not per project. To avoid it, install the toolchain with
-`elan toolchain install leanprover/lean4:v4.36.0` or point `INLEAN_LEAN_TOOLCHAIN` at one you
-have. To forbid it, set `INLEAN_OFFLINE=1`; cargo's offline mode forbids it too.
+unpacked. It happens once per machine, and only where a block has no committed result. To
+avoid it, install the toolchain with `elan toolchain install leanprover/lean4:v4.36.0` or point
+`INLEAN_LEAN_TOOLCHAIN` at one. To forbid it, set `INLEAN_OFFLINE=1` or use cargo's offline mode.
 
 After that, each block that Lean has not seen costs about 1.2 s of build time. Results are
 cached by the block's text, so an unchanged block costs nothing on rebuild. Under
@@ -231,6 +233,11 @@ for a missing proof); any axiom other than Lean's standard three (`propext`, `Cl
 `Quot.sound`); `native_decide` and `bv_decide`, which trust compiled code instead of the kernel;
 `unsafe`, `@[implemented_by]` and `@[extern]`.
 
+`native_decide` and `bv_decide` prove a claim by running compiled code, so a proof that uses
+them trusts Lean's compiler, not only its kernel. That is why accepting them is an opt-in, made
+per crate and visible in review: `trust-compiler = true` under `[package.metadata.inlean]` in
+the crate's `Cargo.toml`.
+
 Errors point at the Lean code in your Rust file. A `sorry` left in the first example prints:
 
 ```
@@ -252,6 +259,23 @@ including big-number arithmetic and string positions, and checks that calls leav
 objects behind. This is the same shape of trust as Lean's own native code, which goes through
 Lean's compiler, a C emitter and a C runtime.
 
+## Committed results
+
+What Lean says about a block depends only on the block's text and the Lean release. A crate can
+keep those results in `.inlean/`, next to its `Cargo.toml`, and commit them:
+
+```
+INLEAN_VENDOR=1 cargo build       # write every block's result to .inlean/
+INLEAN_VENDOR=check cargo build   # fail if a result is missing or differs from Lean's (for CI)
+```
+
+By default a committed result is used when there is one; otherwise the local cache, otherwise
+Lean. With `.inlean/` committed, building the crate, or anything that depends on it, needs no
+Lean and downloads nothing: not for downstream users, not on docs.rs, not offline. The author
+runs `INLEAN_VENDOR=1` before committing and CI runs `INLEAN_VENDOR=check`, so a committed result
+is never older than its block ([principle 5](docs/principles/5-lean-stays-out.md)). Stale
+files are not removed; to start clean, delete the directory and write it again.
+
 ## Environment variables
 
 | Variable | Effect |
@@ -259,6 +283,7 @@ Lean's compiler, a C emitter and a C runtime.
 | `INLEAN_LEAN_TOOLCHAIN` | Use the Lean 4.36.0 toolchain in this directory. |
 | `INLEAN_OFFLINE` | Never download Lean. |
 | `INLEAN_CACHE_DIR` | Where results and the downloaded toolchain are kept. Default: `~/Library/Caches/inlean` on macOS, `$XDG_CACHE_HOME/inlean` or `~/.cache/inlean` elsewhere. |
+| `INLEAN_VENDOR` | `1`: write results to `.inlean/`; `check`: fail if a committed result is missing or stale. |
 | `INLEAN_TIMEOUT` | Seconds Lean may take on one block before the build fails. Default: 300. |
 
 ## License
