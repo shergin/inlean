@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 /// The Lean program that elaborates a snippet and prints its IR.
 const DRIVER: &str = include_str!("../lean/Driver.lean");
 
+/// The Lean library a snippet gets with `import Inlean`.
+const LIBRARY: &str = include_str!("../lean/Inlean.lean");
+
 /// The Lean release the driver is written for.
 pub const LEAN_VERSION: &str = env!("INLEAN_LEAN_VERSION");
 
@@ -54,7 +57,7 @@ pub use crate::paths::cache_dir;
 
 /// The cache key of a snippet: everything that determines what Lean says about it.
 pub fn key(snippet: &str) -> String {
-    sha256::hex_digest_of_parts(&[LEAN_VERSION.as_bytes(), DRIVER.as_bytes(), snippet.as_bytes()])
+    sha256::hex_digest_of_parts(&[LEAN_VERSION.as_bytes(), DRIVER.as_bytes(), LIBRARY.as_bytes(), snippet.as_bytes()])
 }
 
 fn parse_report(stdout: &str) -> Result<Report, String> {
@@ -104,6 +107,34 @@ fn timeout() -> Duration {
     Duration::from_secs(seconds)
 }
 
+/// The directory that holds the compiled Lean library, compiling it on first use.
+fn library(cache: &Path, lean: &Path) -> Result<PathBuf, String> {
+    let digest = sha256::hex_digest_of_parts(&[LEAN_VERSION.as_bytes(), LIBRARY.as_bytes()]);
+    let dir = cache.join(format!("library-{}", &digest[..16]));
+    if dir.join("Inlean.olean").exists() {
+        return Ok(dir);
+    }
+    // Built in a directory of its own and moved into place, so that a concurrent build
+    // never sees half of it.
+    let scratch = cache.join(format!("library-{}.{}", &digest[..16], std::process::id()));
+    write_atomically(&scratch.join("Inlean.lean"), LIBRARY)?;
+    let output = Command::new(lean)
+        .args(["-o", "Inlean.olean", "Inlean.lean"])
+        .current_dir(&scratch)
+        .env_remove("LEAN_PATH")
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", lean.display()))?;
+    if !output.status.success() {
+        let _ = fs::remove_dir_all(&scratch);
+        return Err(format!("cannot compile inlean's Lean library: {}", String::from_utf8_lossy(&output.stdout).trim()));
+    }
+    if fs::rename(&scratch, &dir).is_err() {
+        // Another build got there first.
+        let _ = fs::remove_dir_all(&scratch);
+    }
+    Ok(dir)
+}
+
 fn run_lean(cache: &Path, key: &str, snippet: &str) -> Result<String, String> {
     let Some(toolchain) = toolchain() else {
         return Err(format!(
@@ -126,7 +157,7 @@ fn run_lean(cache: &Path, key: &str, snippet: &str) -> Result<String, String> {
         .arg(&driver)
         .arg(&input)
         .current_dir(&work)
-        .env_remove("LEAN_PATH")
+        .env("LEAN_PATH", library(cache, &lean)?)
         .env_remove("LEAN_SYSROOT")
         .env_remove("LEAN_SRC_PATH")
         .stdin(Stdio::null())
