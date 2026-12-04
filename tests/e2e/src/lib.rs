@@ -222,3 +222,19 @@ pub mod via_macro {
 pub mod plain_string {
     inlean::lean!("@[export plain_string_neg] def plainStringNeg (x : Int64) : Int64 := 0 - x");
 }
+
+/// Functions over heap objects, checked against Lean by `tests/differential_objects.rs`.
+pub mod objects {
+    inlean::lean_file!("lean/objects.lean");
+}
+
+/// Functions over strings, arrays, options and pairs, checked against Lean by
+/// `tests/differential_text.rs`.
+pub mod text {
+    inlean::lean_file!("lean/text.lean");
+}
+
+/// `Float` and `Float32` functions of the C math library, checked by `tests/differential.rs`.
+pub mod math {
+    inlean::lean_file!("lean/math.lean");
+}
