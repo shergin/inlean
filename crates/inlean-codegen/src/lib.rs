@@ -3,6 +3,7 @@
 //!
 //! This crate is an implementation detail of `inlean`; depend on `inlean` instead.
 
+mod boundary;
 pub mod emit;
 pub mod ir;
 pub mod json;

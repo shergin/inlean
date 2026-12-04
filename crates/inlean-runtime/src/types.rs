@@ -378,3 +378,15 @@ impl<A: FromLean, B: FromLean> FromLean for (A, B) {
         (A::from_lean(first), B::from_lean(second))
     }
 }
+
+impl<T: ToLean> ToLean for Box<T> {
+    fn to_lean(&self) -> Obj {
+        (**self).to_lean()
+    }
+}
+
+impl<T: FromLean> FromLean for Box<T> {
+    unsafe fn from_lean(object: Obj) -> Box<T> {
+        Box::new(T::from_lean(object))
+    }
+}
