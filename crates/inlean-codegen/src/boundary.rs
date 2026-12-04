@@ -444,6 +444,7 @@ fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String
         let _ = writeln!(out, "}}");
     }
 
+    let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe)]");
     let _ = writeln!(out, "impl{} {rt}::ToLean for {name}{} {{", generics(&format!(": {rt}::ToLean")), generics(""));
     let _ = writeln!(out, "    fn to_lean(&self) -> {rt}::Obj {{");
     let _ = writeln!(out, "        #[allow(unused_unsafe)]");
@@ -461,6 +462,7 @@ fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String
     }
     let _ = writeln!(out, "        }}\n    }}\n}}");
 
+    let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe)]");
     let _ = writeln!(out, "impl{} {rt}::FromLean for {name}{} {{", generics(&format!(": {rt}::FromLean")), generics(""));
     let _ = writeln!(out, "    unsafe fn from_lean(object: {rt}::Obj) -> Self {{");
     if let Some(index) = def.trivial {

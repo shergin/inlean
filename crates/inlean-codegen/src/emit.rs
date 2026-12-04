@@ -686,6 +686,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     }
     let lean_signature = format!(" Lean: `{}{signature} : {}`", export.decl, export.ret_pp);
     let _ = writeln!(out, "#[doc = {lean_signature:?}]");
+    let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe)]");
     let _ = writeln!(out, "pub fn {}({}) -> {} {{", export.export, params.join(", "), result.owned);
     for statement in &prepare {
         let _ = writeln!(out, "    {statement}");
