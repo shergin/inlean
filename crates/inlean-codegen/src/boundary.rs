@@ -234,7 +234,7 @@ pub(crate) fn is_plain_identifier(name: &str) -> bool {
 }
 
 /// `fooBar` and `FooBar` as `foo_bar`.
-fn snake_case(name: &str) -> String {
+pub(crate) fn snake_case(name: &str) -> String {
     let mut out = String::new();
     for (i, c) in name.chars().enumerate() {
         if c.is_ascii_uppercase() && i != 0 && !out.ends_with('_') {

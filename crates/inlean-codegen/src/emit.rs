@@ -637,7 +637,9 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
                 surface.ir.lean_name()
             ));
         }
-        let name = if is_plain_identifier(&param.name) && !names.contains(&param.name) { param.name.clone() } else { format!("arg{i}") };
+        // Lean's `srcOff` is `src_off` in Rust.
+        let name = boundary::snake_case(&param.name);
+        let name = if is_plain_identifier(&name) && !names.contains(&name) { name } else { format!("arg{i}") };
         params.push(format!("{name}: {}", surface.param));
         match surface.crossing {
             Crossing::Scalar { to_ir, .. } => args.push(fill(to_ir, &name)),
