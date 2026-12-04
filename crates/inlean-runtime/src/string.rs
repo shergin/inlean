@@ -21,9 +21,26 @@ pub(crate) unsafe fn free(o: Obj) {
 
 /// A new string object.
 pub fn mk_string(text: &str) -> Obj {
+    from_string(text.to_owned())
+}
+
+/// A new string object that takes over the buffer of `text`.
+pub fn from_string(text: String) -> Obj {
     count_object(1);
-    let string = Box::new(Str { header: new_header(TAG_STRING, 0, 0), text: text.to_owned() });
+    let string = Box::new(Str { header: new_header(TAG_STRING, 0, 0), text });
     Obj::from_header(Box::into_raw(string).cast())
+}
+
+/// The text of a string object, giving up one reference to it. Takes the buffer without
+/// copying when nothing else refers to the object.
+pub unsafe fn into_string(s: Obj) -> String {
+    if is_exclusive(s) {
+        count_object(-1);
+        return Box::from_raw(s.header().cast::<Str>()).text;
+    }
+    let copy = text(s).to_owned();
+    dec_ref(s);
+    copy
 }
 
 /// The text of a string object.

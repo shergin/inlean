@@ -301,9 +301,7 @@ impl ToLean for String {
 
 impl FromLean for String {
     unsafe fn from_lean(object: Obj) -> String {
-        let text = crate::string::text(object).to_owned();
-        dec(object);
-        text
+        crate::string::into_string(object)
     }
 }
 
