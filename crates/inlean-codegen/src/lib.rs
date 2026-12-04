@@ -53,17 +53,36 @@ pub struct Options {
 
 impl Options {
     /// The options a crate sets in its `Cargo.toml`, under `[package.metadata.inlean]`.
+    ///
+    /// This reads the spellings TOML allows for one boolean in one table: the table as a
+    /// header, as dotted keys, or as an inline table, with bare or quoted keys. It is not a
+    /// TOML parser, which the macro would otherwise need a dependency for.
     pub fn from_manifest(manifest: &str) -> Options {
+        let unquote = |part: &str| part.trim().trim_matches(|c| c == '"' || c == '\'').to_owned();
+        let path = |dotted: &str| dotted.split('.').map(unquote).collect::<Vec<_>>();
         let mut options = Options::default();
-        let mut in_section = false;
+        let mut section: Vec<String> = Vec::new();
         for line in manifest.lines().map(|line| line.split('#').next().unwrap_or_default().trim()) {
-            if line.starts_with('[') {
-                in_section = line == "[package.metadata.inlean]";
-            } else if in_section {
-                if let Some((key, value)) = line.split_once('=') {
-                    if key.trim() == "trust-compiler" {
-                        options.trust_compiler = value.trim() == "true";
-                    }
+            if let Some(header) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                section = path(header);
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let mut key_path = section.clone();
+            key_path.extend(path(key));
+            // `inlean = { trust-compiler = true }`: the keys inside continue the path.
+            let value = value.trim();
+            let entries: Vec<(Vec<String>, &str)> = match value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
+                Some(inline) => inline
+                    .split(',')
+                    .filter_map(|entry| entry.split_once('='))
+                    .map(|(k, v)| (key_path.iter().cloned().chain(path(k)).collect(), v.trim()))
+                    .collect(),
+                None => vec![(key_path, value)],
+            };
+            for (full, value) in entries {
+                if full == ["package", "metadata", "inlean", "trust-compiler"] {
+                    options.trust_compiler = value == "true";
                 }
             }
         }
