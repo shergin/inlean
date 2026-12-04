@@ -10,6 +10,7 @@
 
 pub mod array;
 mod bignum;
+pub mod int;
 pub mod misc;
 pub mod nat;
 mod object;
@@ -29,7 +30,7 @@ pub fn resolve(c_symbol: &str) -> Option<String> {
         return Some(path);
     }
     let name = c_symbol.strip_prefix("lean_")?;
-    [("nat", nat::OPS), ("string", string::OPS), ("array", array::OPS), ("misc", misc::OPS)]
+    [("nat", nat::OPS), ("string", string::OPS), ("array", array::OPS), ("misc", misc::OPS), ("int", int::OPS)]
         .into_iter()
         .find(|(_, ops)| ops.contains(&name))
         .map(|(module, _)| format!("{module}::{name}"))

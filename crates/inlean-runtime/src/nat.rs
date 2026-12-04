@@ -12,10 +12,25 @@ use std::cmp::Ordering;
 /// The largest number stored in the pointer bits.
 pub const MAX_SMALL: usize = usize::MAX >> 1;
 
+/// A number too large for the pointer bits. `Int` uses the same object, with a sign.
 #[repr(C)]
 struct Big {
     header: Header,
+    negative: bool,
     limbs: Vec<u64>,
+}
+
+/// A new big-number object. The caller keeps the invariants of `Nat` or `Int`.
+pub(crate) fn alloc_big(limbs: Vec<u64>, negative: bool) -> Obj {
+    crate::object::count_object(1);
+    let big = Box::new(Big { header: new_header(TAG_MPZ, 0, 0), negative, limbs });
+    Obj::from_header(Box::into_raw(big).cast())
+}
+
+/// The sign and the limbs of a big-number object.
+pub(crate) unsafe fn big_parts<'a>(o: Obj) -> (bool, &'a [u64]) {
+    let big = &*o.header().cast::<Big>();
+    (big.negative, &big.limbs)
 }
 
 pub(crate) unsafe fn free_big(o: Obj) {
@@ -41,11 +56,7 @@ fn from_limbs(limbs: Vec<u64>) -> Obj {
     match limbs.as_slice() {
         [] => box_(0),
         [single] if *single <= MAX_SMALL as u64 => box_(*single as usize),
-        _ => {
-            crate::object::count_object(1);
-            let big = Box::new(Big { header: new_header(TAG_MPZ, 0, 0), limbs });
-            Obj::from_header(Box::into_raw(big).cast())
-        }
+        _ => alloc_big(limbs, false),
     }
 }
 
@@ -356,6 +367,10 @@ pub unsafe fn ordering(a: Obj, b: Obj) -> Ordering {
 
 /// The functions of this module that generated code may call, named as in `lean.h` without
 /// the `lean_` prefix.
+pub(crate) fn of_limbs(limbs: Vec<u64>) -> Obj {
+    from_limbs(limbs)
+}
+
 pub(crate) const OPS: &[&str] = &[
     "usize_to_nat", "uint64_to_nat", "uint8_to_nat", "uint16_to_nat", "uint32_to_nat",
     "uint8_of_nat", "uint16_of_nat", "uint32_of_nat", "uint64_of_nat", "usize_of_nat",

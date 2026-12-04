@@ -1,0 +1,240 @@
+//! Lean's `Int`: an integer of any size.
+//!
+//! An integer that fits 32 bits is stored in the pointer bits; anything else is the same
+//! heap object a large `Nat` uses, with a sign. As in `lean.h`, arguments are borrowed and
+//! results are owned unless noted.
+
+use crate::bignum;
+use crate::nat::{alloc_big, big_parts};
+use crate::object::{box_, dec, inc, is_scalar, unbox, Obj};
+use std::cmp::Ordering;
+
+/// An integer as a sign and a magnitude. Zero is not negative.
+struct Signed {
+    negative: bool,
+    magnitude: Vec<u64>,
+}
+
+unsafe fn read(o: Obj) -> Signed {
+    if is_scalar(o) {
+        let value = unbox(o) as u32 as i32 as i64;
+        let magnitude = if value == 0 { Vec::new() } else { vec![value.unsigned_abs()] };
+        Signed { negative: value < 0, magnitude }
+    } else {
+        let (negative, limbs) = big_parts(o);
+        Signed { negative, magnitude: limbs.to_vec() }
+    }
+}
+
+fn write(value: Signed) -> Obj {
+    let negative = value.negative && !value.magnitude.is_empty();
+    if let [] | [_] = value.magnitude.as_slice() {
+        let magnitude = value.magnitude.first().copied().unwrap_or(0) as i128;
+        let signed = if negative { -magnitude } else { magnitude };
+        if let Ok(small) = i32::try_from(signed) {
+            return box_(small as u32 as usize);
+        }
+    }
+    alloc_big(value.magnitude, negative)
+}
+
+fn from_i64(value: i64) -> Obj {
+    write(Signed { negative: value < 0, magnitude: if value == 0 { Vec::new() } else { vec![value.unsigned_abs()] } })
+}
+
+/// The value of an integer stored in the pointer bits.
+unsafe fn small(o: Obj) -> Option<i64> {
+    is_scalar(o).then(|| unbox(o) as u32 as i32 as i64)
+}
+
+fn add_signed(a: Signed, b: Signed) -> Signed {
+    if a.negative == b.negative {
+        return Signed { negative: a.negative, magnitude: bignum::add(&a.magnitude, &b.magnitude) };
+    }
+    match bignum::compare(&a.magnitude, &b.magnitude) {
+        Ordering::Less => Signed { negative: b.negative, magnitude: bignum::sub(&b.magnitude, &a.magnitude) },
+        _ => Signed { negative: a.negative, magnitude: bignum::sub(&a.magnitude, &b.magnitude) },
+    }
+}
+
+fn negate(a: Signed) -> Signed {
+    Signed { negative: !a.negative, magnitude: a.magnitude }
+}
+
+/// A `Nat` as an `Int`. Consumes `a`.
+pub unsafe fn nat_to_int(a: Obj) -> Obj {
+    if is_scalar(a) && unbox(a) > i32::MAX as usize {
+        return alloc_big(vec![unbox(a) as u64], false);
+    }
+    a
+}
+
+/// A non-negative `Int` as a `Nat`. Consumes `a`.
+pub unsafe fn int_to_nat(a: Obj) -> Obj {
+    if is_scalar(a) {
+        return a;
+    }
+    let result = crate::nat::of_limbs(big_parts(a).1.to_vec());
+    dec(a);
+    result
+}
+
+/// The absolute value, as a `Nat`.
+pub unsafe fn nat_abs(a: Obj) -> Obj {
+    crate::nat::of_limbs(read(a).magnitude)
+}
+
+pub unsafe fn int_neg(a: Obj) -> Obj {
+    write(negate(read(a)))
+}
+
+/// `-(n + 1)` for a `Nat` `n`. Consumes `n`.
+pub unsafe fn int_neg_succ_of_nat(n: Obj) -> Obj {
+    let successor = crate::nat::nat_succ(n);
+    dec(n);
+    let as_int = nat_to_int(successor);
+    let result = int_neg(as_int);
+    dec(as_int);
+    result
+}
+
+pub unsafe fn int_add(a: Obj, b: Obj) -> Obj {
+    match (small(a), small(b)) {
+        (Some(x), Some(y)) => from_i64(x + y),
+        _ => write(add_signed(read(a), read(b))),
+    }
+}
+
+pub unsafe fn int_sub(a: Obj, b: Obj) -> Obj {
+    match (small(a), small(b)) {
+        (Some(x), Some(y)) => from_i64(x - y),
+        _ => write(add_signed(read(a), negate(read(b)))),
+    }
+}
+
+pub unsafe fn int_mul(a: Obj, b: Obj) -> Obj {
+    match (small(a), small(b)) {
+        (Some(x), Some(y)) => from_i64(x * y),
+        _ => {
+            let (a, b) = (read(a), read(b));
+            write(Signed { negative: a.negative != b.negative, magnitude: bignum::mul(&a.magnitude, &b.magnitude) })
+        }
+    }
+}
+
+/// Quotient and remainder rounding toward zero, for a nonzero divisor.
+fn divrem(a: &Signed, b: &Signed) -> (Signed, Signed) {
+    let (quotient, remainder) = bignum::divrem(&a.magnitude, &b.magnitude);
+    (Signed { negative: a.negative != b.negative, magnitude: quotient }, Signed { negative: a.negative, magnitude: remainder })
+}
+
+fn one() -> Signed {
+    Signed { negative: false, magnitude: vec![1] }
+}
+
+/// Division rounding toward zero; zero when the divisor is zero.
+pub unsafe fn int_div(a: Obj, b: Obj) -> Obj {
+    let (a, b) = (read(a), read(b));
+    if b.magnitude.is_empty() {
+        return box_(0);
+    }
+    write(divrem(&a, &b).0)
+}
+
+pub unsafe fn int_div_exact(a: Obj, b: Obj) -> Obj {
+    int_div(a, b)
+}
+
+/// Remainder with the sign of the dividend; the dividend when the divisor is zero.
+pub unsafe fn int_mod(a: Obj, b: Obj) -> Obj {
+    let (x, y) = (read(a), read(b));
+    if y.magnitude.is_empty() {
+        inc(a);
+        return a;
+    }
+    write(divrem(&x, &y).1)
+}
+
+/// Euclidean division: the remainder is never negative. Zero when the divisor is zero.
+pub unsafe fn int_ediv(a: Obj, b: Obj) -> Obj {
+    let (x, y) = (read(a), read(b));
+    if y.magnitude.is_empty() {
+        return box_(0);
+    }
+    let (quotient, remainder) = divrem(&x, &y);
+    if remainder.negative && !remainder.magnitude.is_empty() {
+        let step = if y.negative { one() } else { negate(one()) };
+        return write(add_signed(quotient, step));
+    }
+    write(quotient)
+}
+
+/// The remainder of Euclidean division; the dividend when the divisor is zero.
+pub unsafe fn int_emod(a: Obj, b: Obj) -> Obj {
+    let (x, y) = (read(a), read(b));
+    if y.magnitude.is_empty() {
+        inc(a);
+        return a;
+    }
+    let remainder = divrem(&x, &y).1;
+    if remainder.negative && !remainder.magnitude.is_empty() {
+        return write(add_signed(remainder, Signed { negative: false, magnitude: y.magnitude }));
+    }
+    write(remainder)
+}
+
+unsafe fn compare(a: Obj, b: Obj) -> Ordering {
+    if let (Some(x), Some(y)) = (small(a), small(b)) {
+        return x.cmp(&y);
+    }
+    let (a, b) = (read(a), read(b));
+    match (a.negative, b.negative) {
+        (false, true) => Ordering::Greater,
+        (true, false) => Ordering::Less,
+        (false, false) => bignum::compare(&a.magnitude, &b.magnitude),
+        (true, true) => bignum::compare(&b.magnitude, &a.magnitude),
+    }
+}
+
+pub unsafe fn int_dec_eq(a: Obj, b: Obj) -> u8 {
+    (compare(a, b) == Ordering::Equal) as u8
+}
+
+pub unsafe fn int_dec_lt(a: Obj, b: Obj) -> u8 {
+    (compare(a, b) == Ordering::Less) as u8
+}
+
+pub unsafe fn int_dec_le(a: Obj, b: Obj) -> u8 {
+    (compare(a, b) != Ordering::Greater) as u8
+}
+
+pub unsafe fn int_dec_nonneg(a: Obj) -> u8 {
+    !read(a).negative as u8
+}
+
+/// `a * 2^b`.
+pub unsafe fn float_scaleb(a: f64, b: Obj) -> f64 {
+    let exponent = match small(b) {
+        Some(exponent) => exponent as i32,
+        None if read(b).negative => i32::MIN,
+        None => i32::MAX,
+    };
+    // Scale in steps: one multiplication by 2^exponent would overflow or lose a subnormal
+    // result for exponents that the product itself can represent.
+    let mut value = a;
+    let mut left = exponent.clamp(-2200, 2200);
+    while left != 0 {
+        let step = left.clamp(-1000, 1000);
+        value *= 2f64.powi(step);
+        left -= step;
+    }
+    value
+}
+
+/// The functions of this module that generated code may call, named as in `lean.h` without
+/// the `lean_` prefix.
+pub(crate) const OPS: &[&str] = &[
+    "nat_to_int", "int_to_nat", "nat_abs", "int_neg", "int_neg_succ_of_nat", "int_add", "int_sub", "int_mul",
+    "int_div", "int_div_exact", "int_mod", "int_ediv", "int_emod", "int_dec_eq", "int_dec_lt", "int_dec_le",
+    "int_dec_nonneg", "float_scaleb",
+];
