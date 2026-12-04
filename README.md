@@ -54,58 +54,67 @@ the editor after the first `cargo check`.
 ## What works today
 
 Inside a block, Lean code may use `Nat` and `Int` (arbitrary precision), strings, arrays,
-lists, structures, `Option`, closures, `for` loops, float literals and the usual math
-functions, along with recursion, `match`, `where` clauses and helper functions. A block over
+lists, byte arrays, `Std.HashMap` and `Std.HashSet` (Lean's own implementation), structures,
+`Option`, closures, `for` loops, float literals and the usual math functions, along with
+recursion, `match`, `where` clauses and helper functions. A block over
 fixed-width scalars only expands to safe Rust. Any other block expands to `unsafe` functions
 over inlean's own object runtime, behind safe wrappers.
 
 Exported functions are `pub` in the Rust module where the macro is used. Each block is its own
-Lean file: blocks do not see each other's definitions. These types can cross the boundary:
+Lean file: blocks do not see each other's definitions. Values cross the boundary as the types
+Rust programs already use:
 
 | Lean | Rust parameter | Rust result |
 | --- | --- | --- |
-| `UIntN`, `IntN`, `USize`, `ISize` | `uN`, `iN`, `usize`, `isize` | same |
-| `Bool`, `Char`, `Float`, `Float32` | `bool`, `char`, `f64`, `f32` | same |
-| `Nat` | `impl Into<Nat>` (an unsigned integer, `Nat` or `&Nat`) | `inlean::Nat` |
-| `String` | `&str` | `String` |
-| `Array α` | `&[T]` | `Vec<T>` |
+| `UIntN`, `IntN`, `USize`, `ISize`, `Bool`, `Char`, `Float`, `Float32` | `uN`, `iN`, `usize`, `isize`, `bool`, `char`, `f64`, `f32` | same |
+| `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
+| `String` | `impl Into<String>`: a `&str`, or a `String` that is moved in | `String` |
+| `ByteArray`, `FloatArray` | `impl Into<Vec<u8>>`, `impl Into<Vec<f64>>`: a slice, or a `Vec` that is moved in | `Vec<u8>`, `Vec<f64>` |
+| `Array α`, `List α` | `&[T]` | `Vec<T>` |
 | `Option α` | `Option<T>` | `Option<T>` |
 | `α × β` | `(A, B)` | `(A, B)` |
-| a structure or inductive type of the block | `&` a generated Rust type | the generated type |
+| `Std.HashMap κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
+| a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
 
-Nested types use the result form, so `Array String` is `&[String]`. Values are copied in and
-out. `inlean::Nat` converts to integer types with `TryFrom`, prints, parses, compares and
-hashes. It is not `Send`.
+Nested types use the result form, so `Array String` is `&[String]`. A `String` or `Vec` passed
+by value is moved in without a copy, and a result is moved out when nothing in Lean still
+refers to it. Arrays and lists are converted element by element; a map or set is rebuilt
+through Lean's own constructors on each crossing. `inlean::Nat` and `inlean::Int` accept any
+unsigned or signed integer, convert back with `TryFrom`, and print, parse, compare and hash.
+They are not `Send`.
 
 ```rust
 inlean::lean!(r#"
-@[export repeat_word]
-def repeatWord (word : String) (n : Nat) : String :=
-  " ".intercalate (List.replicate n word)
+import Std.Data.HashMap
 
-@[export longest]
-def longest (words : Array String) : Option (Nat × String) :=
-  words.foldl (init := none) fun best w =>
-    match best with
-    | some (n, _) => if w.length > n then some (w.length, w) else best
-    | none => some (w.length, w)
+@[export word_counts]
+def wordCounts (words : List String) : Std.HashMap String Nat :=
+  words.foldl (fun m w => m.insert w (m.getD w 0 + 1)) {}
+
+@[export xor_bytes]
+def xorBytes (data : ByteArray) (key : UInt8) : ByteArray := Id.run do
+  let mut out := data
+  for i in [0:data.size] do
+    out := out.set! i (data.get! i ^^^ key)
+  return out
 "#);
 
 fn main() {
-    let words = vec!["ab".to_string(), "λean".to_string(), "c".to_string()];
-    println!("{}", repeat_word("ho", 3u32));    // ho ho ho
-    if let Some((n, w)) = longest(&words) {
-        println!("{w} has {n} characters");     // λean has 4 characters
-    }
+    let words = ["to", "be", "or", "not", "to", "be"].map(String::from);
+    let counts = word_counts(&words);
+    println!("{}", counts["to"]);                       // 2
+    let secret = xor_bytes(b"hello".to_vec(), 0x2a);    // the Vec is moved in
+    println!("{:?}", xor_bytes(secret, 0x2a));          // [104, 101, 108, 108, 111]
 }
 ```
 
 A `structure` declared in the block becomes a `pub struct` with public fields; any other
 inductive type (a type defined by its constructors) becomes a `pub enum` with named-field
-variants. Fields are `snake_case`, variants `UpperCamelCase`. The types derive `Clone`, `Debug`
-and `PartialEq`, keep Lean's doc comments, and use `Box` where a type contains itself. Type
-parameters make them generic: `structure Pair (α β : Type)` is `Pair<T0, T1>`, and
-`Pair Nat String` in a signature is `Pair<Nat, String>`.
+variants. Fields and parameter names are `snake_case`, variants `UpperCamelCase`. The types
+derive `Clone`, `Debug` and `PartialEq`, and also `Eq` and `Hash` when they hold no float and
+no map, so they can be map keys. They keep Lean's doc comments and use `Box` where a type
+contains itself. Type parameters make them generic: `structure Pair (α β : Type)` is
+`Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`.
 
 ```rust
 inlean::lean!(r#"
@@ -150,18 +159,18 @@ fn main() {
 Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
 a message and continues. Lean rejects `@&` (borrowed) parameters on exports.
 
-Not yet at the boundary: `Int`, `List`, `ByteArray`, and types with parameters that are not
-types (`Vec3 (n : Nat)`), indexed types, types with a parameter no field uses, and types with a
-proof as a field (the build fails and names the field). Not yet inside a block:
-`Std.HashMap`, `ByteArray`, thunks, `Float.toString`, IO. A block that reaches a missing
-runtime primitive fails to compile and names it. An unsupported boundary type fails like this:
+Not yet at the boundary: types with parameters that are not types (`Vec3 (n : Nat)`), indexed
+types, types with a parameter no field uses, and types with a proof as a field (the build fails
+and names the field). Not yet inside a block: thunks, `Float.toString`, IO. A block that
+reaches a missing runtime primitive fails to compile and names it. An unsupported boundary type
+fails like this:
 
 ```
-error: `negate` takes `x : Int`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, String, structures and inductive types of the block, and Array, Option and pairs of these)
+error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option and pairs of these)
  --> src/main.rs:3:9
   |
-3 |     def negate (x : Int) : Int := -x
-  |         ^^^^^^
+3 |     def force (t : Thunk UInt32) : UInt32 := t.get
+  |         ^^^^^
 ```
 
 ## Three ways to write a block
