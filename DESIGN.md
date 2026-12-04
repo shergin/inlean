@@ -353,7 +353,7 @@ The policy applies to every declaration of a block that has a source range:
 | --- | --- |
 | `sorry` | not a proof |
 | any axiom except `propext`, `Classical.choice`, `Quot.sound` | not a proof |
-| `native_decide`, `bv_decide` | trust the compiler; opt-in planned |
+| `native_decide`, `bv_decide` | trust the compiler; accepted with `trust-compiler = true` under `[package.metadata.inlean]` in the crate's `Cargo.toml` |
 | `unsafe`, `@[implemented_by]` | what runs is not what the proofs are about |
 | `@[extern]`, `@[init]` | nothing to translate |
 
