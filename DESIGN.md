@@ -405,7 +405,7 @@ not unpacked: 2.3 GB on disk instead of 3.2 GB.
 2. Theorems checked, trust policy. **Done.**
 3. Toolchain download and pruning. **Done on macOS ARM64**; to run on Linux and x86-64. Then the
    `trust-compiler` opt-in, and warnings through rustc instead of stderr.
-4. Committed cache: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI.
+4. Committed results: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI. **Done.**
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
