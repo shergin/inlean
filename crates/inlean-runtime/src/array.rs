@@ -196,11 +196,22 @@ pub unsafe fn mk_array(n: Obj, value: Obj) -> Obj {
     from_vec(vec![value; n])
 }
 
+/// Lean's debugging aid for finding accidental copies of an array. The mark has no effect on
+/// values, and this runtime does not track it.
+pub unsafe fn array_mark_linear(a: Obj) -> Obj {
+    a
+}
+
+/// See [`array_mark_linear`]. Returns `target`.
+pub unsafe fn array_propagate_mark(_source: Obj, target: Obj) -> Obj {
+    target
+}
+
 /// The functions of this module that generated code may call, named as in `lean.h` without
 /// the `lean_` prefix.
 pub(crate) const OPS: &[&str] = &[
     "array_size", "array_get_size", "mk_empty_array_with_capacity", "array_mk", "array_to_list",
     "array_uget", "array_uget_borrowed", "array_fget", "array_fget_borrowed", "array_get", "array_get_borrowed",
     "array_uset", "array_fset", "array_set", "array_push", "array_pop", "array_uswap", "array_fswap",
-    "array_swap", "mk_array",
+    "array_swap", "mk_array", "array_mark_linear", "array_propagate_mark",
 ];
