@@ -1,4 +1,4 @@
-error: `indexSize` takes `i : Index String`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option, Except and pairs of these)
+error: `indexSize` takes `i : Index String`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
  --> tests/ui/map_param_key.rs:8:9
   |
 8 |     def indexSize (i : Index String) : Nat := i.entries.size

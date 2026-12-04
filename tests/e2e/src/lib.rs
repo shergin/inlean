@@ -278,3 +278,48 @@ pub mod keys {
 pub mod except {
     inlean::lean_file!("lean/except.lean");
 }
+
+/// `Inlean.Map` against its model, checked by `tests/imap.rs`.
+pub mod imap {
+    inlean::lean_file!("lean/imap.lean");
+}
+
+/// Proofs about `Inlean.Map` with the library's lemmas.
+pub mod imap_proofs {
+    inlean::lean!(
+        r#"
+import Inlean
+open Inlean
+
+theorem Model.get?_insert_self (l : List (Nat × Nat)) (k v : Nat) :
+    Map.Model.get? (Map.Model.insert l k v) k = some v := by
+  induction l with
+  | nil => simp [Map.Model.insert, Map.Model.get?]
+  | cons e rest ih =>
+    obtain ⟨k', v'⟩ := e
+    by_cases h : k' = k
+    · subst h; simp [Map.Model.insert, Map.Model.get?]
+    · simp [Map.Model.insert, Map.Model.get?, h] at ih ⊢
+      exact ih
+
+theorem get?_insert_self (m : Map Nat Nat) (k v : Nat) : (m.insert k v).get? k = some v := by
+  rw [Map.get?_eq, Map.toList_insert]
+  exact Model.get?_insert_self _ _ _
+
+theorem size_erase_le (m : Map String Nat) (k : String) : (m.erase k).size ≤ m.size := by
+  simp only [Map.size_eq, Map.toList_erase, Map.Model.erase]
+  exact List.length_filter_le _ _
+
+theorem small_map :
+    ((Map.empty : Map Nat Nat).insert 1 2 |>.insert 3 4 |>.insert 1 5 |>.erase 3).toList = [(1, 5)] := by
+  simp [Map.Model.insert, Map.Model.erase]
+
+theorem small_get : ((Map.empty : Map String Nat).insert "a" 2).get? "a" = some 2 := by
+  rw [Map.get?_eq]; decide
+
+/-- Uses the theorems' subject at run time. -/
+@[export imp_lookup]
+def lookup (k v : Nat) : Option Nat := ((Map.empty : Map Nat Nat).insert k v).get? k
+"#
+    );
+}
