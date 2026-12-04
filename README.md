@@ -25,21 +25,19 @@ linked into your program: the result is plain Rust that calls a small runtime cr
 
 The goal is seamless use of Lean from a Rust program: Lean code is built by cargo with the rest
 of the application, and its values appear as Rust types. Running existing Lean programs is not
-the goal. This is an early prototype, and the name is provisional. The design, status and
-limits are described in detail in [DESIGN.md](DESIGN.md).
+the goal. This is an early prototype, and the name is provisional. The five
+[principles](docs/principles/README.md) say what a user gets and decide trade-offs; the design,
+status and limits are described in detail in [DESIGN.md](DESIGN.md).
 
-## Using it
+## Using it and building
 
 The crate is not published. Depend on it by path, for example
 `inlean = { path = "../inlean/crates/inlean" }`. It needs Rust 1.88 or later and a macOS or
 Linux build host, x86-64 or ARM64. Only macOS ARM64 has been run so far.
 
-## What happens when you build
-
 The macro needs Lean 4.36.0, exactly that release. The first build looks for it in the
 directory named by `INLEAN_LEAN_TOOLCHAIN`, then in elan (Lean's toolchain manager), then in
 inlean's own cache directory, where it downloads the official release archive from GitHub.
-
 The download is 638 MB and takes 2.3 GB on disk; on a fast connection it takes about a minute
 (measured on macOS ARM64). The archive is checked against its published SHA-256 before it is
 unpacked. It happens once per machine, not per project. To avoid it, install the toolchain with
@@ -74,7 +72,7 @@ Rust programs already use:
 | `Option α` | `Option<T>` | `Option<T>` |
 | `α × β` | `(A, B)` | `(A, B)` |
 | `Except ε α` | `Result<T, E>` | `Result<T, E>` |
-| `Std.HashMap κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
+| `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
 
 Nested types use the result form, so `Array String` is `&[String]`. Lean names the error type
@@ -168,17 +166,42 @@ fn main() {
 }
 ```
 
-Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
-a message and continues. Lean rejects `@&` (borrowed) parameters on exports.
+### Two maps
 
-Not yet at the boundary: types with parameters that are not types (`Vec3 (n : Nat)`), indexed
-types, types with a parameter no field uses, and types with a proof as a field (the build fails
-and names the field). Not yet inside a block: thunks, `Float.toString`, IO. A block that
-reaches a missing runtime primitive fails to compile and names it. An unsupported boundary type
-fails like this:
+`Std.HashMap` is Lean's own implementation, verified in Lean and translated like any other
+code. `Inlean.Map`, from `import Inlean`, keeps its entries in a Rust `HashMap` and lists them in
+insertion order. It has `insert`, `get?`, `getD`, `contains`, `erase`, `size`, `isEmpty`,
+`toList`, `toArray`, `keys`, `values`, `fold`, `ofList` and `ofArray`; `{}` is the empty map.
+Proofs about it are proofs about a list of entries (`toList_insert`, `toList_erase`, `get?_eq`,
+`size_eq`). It is trusted, not verified: its Rust implementation is tested against that Lean
+model. `#eval` cannot run it. Pick `Std.HashMap` when the map's own code must be verified, and
+`Inlean.Map` when you want Rust's map or insertion order. At the boundary both are `HashMap`.
+
+```rust
+inlean::lean!(r#"
+import Inlean
+open Inlean
+
+@[export first_seen]
+def firstSeen (words : Array String) : Array String :=
+  (words.foldl (fun (m : Map String Unit) w => m.insert w ()) {}).keys.toArray
+
+theorem first_seen_abc : firstSeen #["b", "a", "b"] = #["b", "a"] := by decide
+"#);
+
+// first_seen(&["to", "be", "or", "not", "to", "be"].map(String::from)) is ["to", "be", "or", "not"]
+```
+
+Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
+a message and continues. Lean rejects `@&` (borrowed) parameters on exports. Not yet at the
+boundary: types with parameters that are not types (`Vec3 (n : Nat)`), indexed types, types
+with a parameter no field uses, and types with a proof as a field (the build fails and names
+the field). Not yet inside a block: thunks, `Float.toString`, IO. A block that reaches a
+missing runtime primitive fails to compile and names it. An unsupported boundary type fails
+like this:
 
 ```
-error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option and pairs of these)
+error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
  --> src/main.rs:3:9
   |
 3 |     def force (t : Thunk UInt32) : UInt32 := t.get
@@ -195,21 +218,18 @@ error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet 
 
 The token form must lex as Rust. Unicode operators, primes in names, `//`, backslash and
 backtick do not, and `·` for proof bullets must be written `.`. The raw string form, used in
-the example above, has none of these limits.
-
-For anything longer, keep the Lean in its own file. A `.lean` file gets Lean's own editor
-support (goals, hovers, errors as you type) if a `lean-toolchain` file containing
-`leanprover/lean4:v4.36.0` sits in or above its directory. The path is relative to the crate's
-`Cargo.toml`, and the crate is rebuilt when the file changes:
-`inlean::lean_file!("src/proofs.lean")`.
+the example above, has none of these limits. For anything longer, keep the Lean in its own
+file. A `.lean` file gets Lean's own editor support (goals, hovers, errors as you type) if a
+`lean-toolchain` file containing `leanprover/lean4:v4.36.0` sits in or above its directory.
+The path is relative to the crate's `Cargo.toml`, and the crate is rebuilt when the file
+changes: `inlean::lean_file!("src/proofs.lean")`.
 
 ## What fails the build
 
-- any error Lean reports, including a proof that does not go through;
-- `sorry` (Lean's placeholder for a missing proof);
-- any axiom other than Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`);
-- `native_decide` and `bv_decide`, which trust compiled code instead of the kernel;
-- `unsafe`, `@[implemented_by]` and `@[extern]`.
+Any error Lean reports, including a proof that does not go through; `sorry` (Lean's placeholder
+for a missing proof); any axiom other than Lean's standard three (`propext`, `Classical.choice`,
+`Quot.sound`); `native_decide` and `bv_decide`, which trust compiled code instead of the kernel;
+`unsafe`, `@[implemented_by]` and `@[extern]`.
 
 Errors point at the Lean code in your Rust file. A `sorry` left in the first example prints:
 
@@ -223,13 +243,14 @@ error: `saturatingDouble_max` depends on `sorry`
 
 ## What "proved" means here
 
-A theorem in a block is a theorem about the Lean definition. The Rust that runs is produced from
-that definition by Lean's compiler, by this crate's translator, and by its runtime. None of the
-three is verified. Differential tests cover that step: the suite compares the generated code
-with real Lean on roughly 35,000 results, including big-number arithmetic and string positions,
-and checks that calls leave no live objects behind. This is the same shape of trust as Lean's
-own native code, which goes through Lean's compiler, a C emitter and a C runtime. Details are
-in [DESIGN.md](DESIGN.md#trust).
+What is verified is your definitions: a theorem in a block is a theorem about them. What is
+trusted is everything that turns them into the Rust that runs: Lean's compiler, inlean's
+translator and runtime, and `Inlean.Map`
+([principle 3](docs/principles/3-what-you-proved-is-what-runs.md)). Differential tests cover
+that step: the suite compares the generated code with real Lean on roughly 35,000 results,
+including big-number arithmetic and string positions, and checks that calls leave no live
+objects behind. This is the same shape of trust as Lean's own native code, which goes through
+Lean's compiler, a C emitter and a C runtime.
 
 ## Environment variables
 
