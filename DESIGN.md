@@ -19,9 +19,10 @@ assert_eq!(saturating_double(21), 42);
 
 Seamless use of Lean from a Rust program: Lean code is built with the rest of the application,
 by cargo, into ordinary Rust, and its values appear as Rust types that work with the Rust
-ecosystem. Running existing Lean programs is not the goal. That decides most questions below:
-there is no IO, no tasks and no C interface, the runtime is written for Rust callers only, and
-effort goes into the boundary types rather than into coverage of Lean's standard library.
+ecosystem. Running existing Lean programs is not the goal.
+
+The principles that guide the project, and how conflicts between them are decided, are in
+[docs/principles.md](docs/principles.md). This document describes how the pieces work.
 
 ## Status
 
@@ -273,11 +274,13 @@ What is copied and what is moved:
   both unless they hold a float or a map; a key type that cannot be hashed is rejected with a
   message that says so.
 
-`Std.HashMap` inside a block is Lean's own verified implementation, translated like any other
-code. Replacing it with Rust's map is not possible from outside: Lean's compiler inlines and
-specializes it into its callers, so the IR has no `insert` or `get` left to redirect. A map
-backed by Rust would have to be a new Lean type with its own lemmas; that is deferred until a
-measured workload asks for it.
+`Std.HashMap` inside a block is at present Lean's own verified implementation, translated like
+any other code. It cannot be swapped for Rust's map from outside: Lean's compiler inlines and
+specializes it into its callers, so the IR has no `insert` or `get` left to redirect. Decided
+2026-12-04: a map backed by Rust's `HashMap` is acceptable as a trusted building block, like
+Lean's own `Array` (see the principles). It would be a Lean type of our own with a model and
+lemmas, shipped with the crate, and it would make a map cross the boundary without a rebuild.
+Not built yet.
 
 Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
 ownership of its arguments.
