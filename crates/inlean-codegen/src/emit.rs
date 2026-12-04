@@ -98,7 +98,7 @@ pub fn emit(module: &Module, module_name: &str, runtime: &str) -> Result<String,
 fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> Result<String, Vec<Unsupported>> {
     // A type that cannot be given a Rust definition explains more than the signature that
     // mentions it would.
-    let definitions = boundary::definitions(module, runtime).map_err(|message| {
+    let definitions = boundary::definitions(module, runtime, module_name).map_err(|message| {
         let (decl, range) = module.exports.first().map(|e| (e.decl.clone(), e.range)).unwrap_or_default();
         vec![Unsupported { decl, message: format!("cannot be exported: {message}"), range }]
     })?;
@@ -621,7 +621,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
             LeanTy::Sort => {
                 return Err(format!("is polymorphic (`{} : {}`); export it at concrete types", param.name, param.pp));
             }
-            ty => surface(ty, runtime, module).ok_or_else(|| {
+            ty => surface(ty, runtime, module, module_name).ok_or_else(|| {
                 format!(
                     "takes `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
                     param.name, param.pp
@@ -663,7 +663,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
         }
         names.push(name);
     }
-    let result = surface(&export.ret, runtime, module).ok_or_else(|| {
+    let result = surface(&export.ret, runtime, module, module_name).ok_or_else(|| {
         format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", export.ret_pp)
     })?;
     if result.ir != decl.ret {

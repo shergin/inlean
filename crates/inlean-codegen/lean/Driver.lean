@@ -275,6 +275,66 @@ def signatureTypes (d : IR.Decl) (acc : Array Name) : MetaM (Array Name) := do
     let acc ← xs.foldlM (fun acc x => do collectTypes (← inferType x) acc) acc
     collectTypes ret acc
 
+/-- The `Std.HashMap` and `Std.HashSet` types that occur in `ty`, added to `acc`. -/
+partial def collectMaps (ty : Expr) (acc : Array Expr) : MetaM (Array Expr) := do
+  let ty ← whnfR ty
+  if ← isProp ty then return acc
+  let mut acc := acc
+  if (ty.isAppOf ``Std.HashMap || ty.isAppOf ``Std.HashSet) && !ty.hasFVar && !acc.contains ty then
+    acc := acc.push ty
+  for a in ty.getAppArgs do
+    if ← isType a then acc ← collectMaps a acc
+  return acc
+
+/-- The map and set types in the signature of `d` and in the fields of the types `names`. -/
+def signatureMaps (exported : Array IR.Decl) (names : Array Name) : MetaM (Array Expr) := do
+  let mut acc := #[]
+  for d in exported do
+    let info ← getConstInfo d.name
+    acc ← forallBoundedTelescope info.type (some d.params.size) (whnfType := true) fun xs ret => do
+      let acc ← xs.foldlM (fun acc x => do collectMaps (← inferType x) acc) acc
+      collectMaps ret acc
+  for n in names do
+    let .inductInfo iv ← getConstInfo n | continue
+    for c in iv.ctors do
+      acc ← forallTelescope (← getConstInfo c).type fun xs _ =>
+        xs.foldlM (fun acc x => do collectMaps (← inferType x) acc) acc
+  return acc
+
+/--
+A map cannot be laid out from outside: where an entry goes depends on Lean's hash of its key.
+So for every map or set type at the boundary, two functions are added to the snippet that
+convert it from and to an array with Lean's own code, and the generated Rust goes through them.
+-/
+def mkAdapter (index : Nat) (ty : Expr) : MetaM (Json × Array Name) := do
+  let args := ty.getAppArgs
+  let isMap := ty.isAppOf ``Std.HashMap
+  let key := args[0]!
+  let element ← if isMap then mkAppM ``Prod #[key, args[1]!] else pure key
+  let array ← mkAppM ``Array #[element]
+  let fromArray ← withLocalDeclD `entries array fun entries => do
+    let body ←
+      if isMap then mkAppOptM ``Std.HashMap.ofArray #[key, args[1]!, args[2]!, args[3]!, entries]
+      else mkAppOptM ``Std.HashSet.ofArray #[key, args[1]!, args[2]!, entries]
+    mkLambdaFVars #[entries] body
+  let toArray ← withLocalDeclD `map ty fun map => do
+    mkLambdaFVars #[map] (← mkAppM (if isMap then ``Std.HashMap.toArray else ``Std.HashSet.toArray) #[map])
+  let define (name : Name) (value : Expr) : MetaM Unit := do
+    let value ← instantiateMVars value
+    addAndCompile <| .defnDecl {
+      name, levelParams := [], type := ← inferType value, value, hints := .abbrev, safety := .safe }
+  let ofName := (`Inlean.Adapter).num index ++ `ofArray
+  let toName := (`Inlean.Adapter).num index ++ `toArray
+  define ofName fromArray
+  define toName toArray
+  let json := Json.mkObj [
+    ("type", ← typeJson ty),
+    ("kind", if isMap then "map" else "set"),
+    ("element", ← typeJson element),
+    ("of", Json.str (symOf ofName)),
+    ("to", Json.str (symOf toName))]
+  return (json, #[ofName, toName])
+
 /-- Axioms a build may depend on. Everything else, `sorryAx` included, fails it. -/
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
@@ -335,20 +395,25 @@ unsafe def main (args : List String) : IO UInt32 := do
   let some env := env?
     | finish [("ok", Json.bool false)]; return 0
   let exported := exportedDecls env
-  let (decls, missing) := closure env (exported.map (·.1.name))
   let coreCtx : Core.Context := { fileName := path, fileMap := FileMap.ofString input }
   let coreState : Core.State := { env }
-  let ((exports, types, bad), _) ← (do
+  let ((exports, types, adapters, bad, env), _) ← (do
       let exports ← (exported.mapM fun (d, e) => exportJson d e).run'
-      let types ← (do
+      let (types, adapters) ← (do
         let names ← exported.foldlM (fun acc (d, _) => signatureTypes d acc) #[]
-        names.mapM typeDefJson : MetaM _).run'
+        let maps ← signatureMaps (exported.map (·.1)) names
+        let adapters ← maps.mapIdxM fun i ty => mkAdapter i ty
+        return (← names.mapM typeDefJson, adapters) : MetaM _).run'
+      -- Before the adapters' declarations exist: the policy is about what the user wrote.
       let bad ← violations
-      pure (exports, types, bad) : CoreM _).toIO coreCtx coreState
+      pure (exports, types, adapters, bad, ← getEnv) : CoreM _).toIO coreCtx coreState
+  let roots := exported.map (·.1.name) ++ adapters.flatMap (·.2)
+  let (decls, missing) := closure env roots
   finish [
     ("ok", Json.bool true),
     ("exports", Json.arr exports),
     ("types", Json.arr types),
+    ("adapters", Json.arr (adapters.map (·.1))),
     ("decls", Json.arr (decls.map declJson)),
     ("missing", Json.arr (missing.map fun n => Json.str n.toString)),
     ("violations", Json.arr bad)]

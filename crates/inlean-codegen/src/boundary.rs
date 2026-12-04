@@ -70,6 +70,8 @@ fn scalar_of(ty: &LeanTy) -> Option<(&'static str, Ty, &'static str, &'static st
 struct Context<'a> {
     rt: &'a str,
     module: &'a Module,
+    /// A suffix that makes the names of generated codecs unique to this snippet.
+    unique: &'a str,
     /// The type whose definition is being generated. A field that can contain it is boxed.
     container: Option<&'a str>,
 }
@@ -101,6 +103,16 @@ fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
         ("String", 0) => plain("::std::string::String".to_owned()),
         ("ByteArray", 0) => Some(Mapping { rust: "::std::vec::Vec<u8>".to_owned(), codec: format!("{rt}::codec::ByteArray") }),
         ("FloatArray", 0) => Some(Mapping { rust: "::std::vec::Vec<f64>".to_owned(), codec: format!("{rt}::codec::FloatArray") }),
+        ("Std.HashMap", _) | ("Std.HashSet", _) => {
+            // Converted by Lean's own code, through functions the driver added for this type.
+            let index = cx.module.adapters.iter().position(|a| a.ty == *ty)?;
+            let key = nested(0, true)?.rust;
+            let rust = match cx.module.adapters[index].map {
+                true => format!("::std::collections::HashMap<{key}, {}>", nested(1, true)?.rust),
+                false => format!("::std::collections::HashSet<{key}>"),
+            };
+            Some(Mapping { rust, codec: format!("__MapCodec{index}_{}", cx.unique) })
+        }
         ("Array", 1) | ("List", 1) => {
             let item = nested(0, true)?;
             Some(Mapping { rust: format!("::std::vec::Vec<{}>", item.rust), codec: format!("{rt}::codec::{name}<{}>", item.codec) })
@@ -144,8 +156,8 @@ fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
 
 /// The Rust side of a Lean type in a signature, or `None` for a type that cannot cross yet.
 /// `rt` is the path of the runtime.
-pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface> {
-    let cx = Context { rt, module, container: None };
+pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> Option<Surface> {
+    let cx = Context { rt, module, unique, container: None };
     let Mapping { rust, codec } = map(ty, cx, false)?;
     let LeanTy::Const(name, args) = ty else { return None };
     let converted = |param: String, ir: Ty, pass: String| {
@@ -194,18 +206,19 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface>
             let ir = if name == "Array" { Ty::Obj } else { Ty::TObj };
             converted(format!("&[{item}]"), ir, format!("<{codec}>::from_slice({{}})"))
         }
+        ("Std.HashMap", _) | ("Std.HashSet", _) => converted(format!("&{rust}"), Ty::Obj, by_codec("{}")),
         ("Option", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
         ("Prod", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
         _ => {
             let def = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len())?;
             // Taken by reference, like slices: the value is only read.
-            converted(format!("&{rust}"), representation(def, args, rt, module)?, by_codec("{}"))
+            converted(format!("&{rust}"), representation(def, args, cx)?, by_codec("{}"))
         }
     }
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               structures and inductive types of the block, ByteArray, FloatArray, and Array, List, Option and pairs of these";
+                               structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -283,11 +296,11 @@ fn substitute(ty: &LeanTy, args: &[LeanTy]) -> LeanTy {
 
 /// The IR type of a value of the type applied to `args`: its own, or for a trivial structure
 /// that of its field.
-fn representation(def: &TypeDef, args: &[LeanTy], rt: &str, module: &Module) -> Option<Ty> {
+fn representation(def: &TypeDef, args: &[LeanTy], cx: Context) -> Option<Ty> {
     match def.trivial {
         Some(index) => {
             let field = &def.ctors.first()?.fields.get(index as usize)?.ty;
-            surface(&substitute(field, args), rt, module).map(|s| s.ir)
+            surface(&substitute(field, args), cx.rt, cx.module, cx.unique).map(|s| s.ir)
         }
         None => Some(def.ir),
     }
@@ -456,12 +469,12 @@ fn read(ctor: &CtorDef, field: &Field, rt: &str) -> String {
 }
 
 /// The Rust definition of one type of the snippet, with its codec.
-fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String> {
+fn definition(def: &TypeDef, rt: &str, module: &Module, unique: &str) -> Result<String, String> {
     let name = rust_type_name(def)?;
     if module.types.iter().filter(|t| rust_type_name(t).as_deref() == Ok(&name)).count() > 1 {
         return Err(format!("two types of the block would both be the Rust type `{name}`"));
     }
-    let cx = Context { rt, module, container: Some(&def.name) };
+    let cx = Context { rt, module, unique, container: Some(&def.name) };
     let ctors = def.ctors.iter().map(|c| fields(def, c, cx).map(|f| (c, f))).collect::<Result<Vec<_>, _>>()?;
     for (i, param) in def.params.iter().enumerate() {
         let used = ctors.iter().flat_map(|(_, fields)| fields).any(|f| mentions(&f.def.ty, i as u32));
@@ -565,7 +578,55 @@ fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String
     Ok(out)
 }
 
-/// The Rust definitions of the snippet's types that exported signatures use.
-pub(crate) fn definitions(module: &Module, rt: &str) -> Result<String, String> {
-    module.types.iter().map(|def| definition(def, rt, module)).collect()
+/// The codec of one map or set type: it goes through an array of entries and the two
+/// functions the driver added to the snippet, which live in the module `module_name`.
+fn adapter_codec(index: usize, rt: &str, module: &Module, module_name: &str) -> Result<String, String> {
+    let adapter = &module.adapters[index];
+    let cx = Context { rt, module, unique: module_name, container: None };
+    let unsupported = || "a map or set at the boundary has a key or value type that cannot cross into Rust yet".to_owned();
+    let Mapping { rust, codec } = map(&adapter.ty, cx, false).ok_or_else(unsupported)?;
+    let LeanTy::Const(_, args) = &adapter.ty else { return Err(unsupported()) };
+    let key = map(&args[0], cx, true).ok_or_else(unsupported)?.codec;
+    // How one entry becomes an object, and the codec of the array of entries.
+    let (entry, entries) = if adapter.map {
+        let value = map(&args[1], cx, true).ok_or_else(unsupported)?.codec;
+        let pair = format!("{rt}::codec::Pair<{key}, {value}>");
+        (format!("|(key, item)| <{pair}>::from_refs(key, item)"), format!("{rt}::codec::Array<{pair}>"))
+    } else {
+        (format!("|key| <{key} as {rt}::Codec>::to_lean(key)"), format!("{rt}::codec::Array<{key}>"))
+    };
+    // A function Lean decided to give a borrowed parameter leaves the argument to the caller.
+    let release = |symbol: &str, object: &str| match module.decl(symbol).and_then(|d| d.params.first()) {
+        Some(param) if param.borrow => format!("{rt}::dec({object}); "),
+        _ => String::new(),
+    };
+    let (of, to) = (&adapter.of, &adapter.to);
+    let mut out = String::new();
+    let _ = writeln!(out, "#[doc(hidden)]\n#[allow(non_camel_case_types, dead_code)]\npub struct {codec};");
+    let _ = writeln!(out, "#[allow(unused_unsafe)]\nimpl {rt}::Codec for {codec} {{");
+    let _ = writeln!(out, "    type Rust = {rust};");
+    let _ = writeln!(out, "    fn to_lean(value: &Self::Rust) -> {rt}::Obj {{");
+    let _ = writeln!(out, "        unsafe {{");
+    let _ = writeln!(out, "            let entries = {rt}::array::from_vec(value.iter().map({entry}).collect());");
+    let _ = writeln!(out, "            let object = {module_name}::{of}(entries);");
+    let _ = writeln!(out, "            {}object", release(of, "entries"));
+    let _ = writeln!(out, "        }}\n    }}");
+    let _ = writeln!(out, "    unsafe fn from_lean(object: {rt}::Obj) -> Self::Rust {{");
+    let _ = writeln!(out, "        let entries = {module_name}::{to}(object);");
+    let _ = writeln!(out, "        {}<{entries} as {rt}::Codec>::from_lean(entries).into_iter().collect()", release(to, "object"));
+    let _ = writeln!(out, "    }}\n}}");
+    Ok(out)
+}
+
+/// The Rust definitions of the snippet's types that exported signatures use, and the codecs
+/// of the map and set types. `module_name` is the hidden module of the snippet's functions.
+pub(crate) fn definitions(module: &Module, rt: &str, module_name: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for def in &module.types {
+        out.push_str(&definition(def, rt, module, module_name)?);
+    }
+    for index in 0..module.adapters.len() {
+        out.push_str(&adapter_codec(index, rt, module, module_name)?);
+    }
+    Ok(out)
 }

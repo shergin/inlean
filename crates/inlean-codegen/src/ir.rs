@@ -267,11 +267,27 @@ pub struct TypeDef {
     pub ctors: Vec<CtorDef>,
 }
 
+/// A `Std.HashMap` or `Std.HashSet` type at the boundary, with the functions the driver
+/// added to the snippet to convert it from and to an array.
+#[derive(Debug, Clone)]
+pub struct Adapter {
+    /// The map or set type.
+    pub ty: LeanTy,
+    /// A map, as opposed to a set.
+    pub map: bool,
+    /// The symbol of the function from an `Array` of entries to the map or set.
+    pub of: String,
+    /// The symbol of the function from the map or set to an `Array` of entries.
+    pub to: String,
+}
+
 /// Everything the driver reports about one snippet that elaborated without errors.
 #[derive(Debug, Clone, Default)]
 pub struct Module {
     /// The types of the snippet that exported signatures use.
     pub types: Vec<TypeDef>,
+    /// The map and set types that exported signatures use.
+    pub adapters: Vec<Adapter>,
     pub exports: Vec<Export>,
     /// The exported functions and everything they reach, standard library included.
     pub decls: Vec<Decl>,
@@ -289,7 +305,21 @@ impl Module {
             Some(types) => arr(types)?.iter().map(parse_type_def).collect::<Result<_, _>>()?,
             None => Vec::new(),
         };
-        Ok(Module { types, exports, decls })
+        let adapters = match json.get("adapters") {
+            Some(adapters) => arr(adapters)?
+                .iter()
+                .map(|a| {
+                    Ok(Adapter {
+                        ty: parse_lean_ty(field(a, "type")?)?,
+                        map: field(a, "kind")?.as_str() == Some("map"),
+                        of: string(field(a, "of")?)?,
+                        to: string(field(a, "to")?)?,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            None => Vec::new(),
+        };
+        Ok(Module { types, adapters, exports, decls })
     }
 }
 

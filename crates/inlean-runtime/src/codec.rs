@@ -206,3 +206,15 @@ impl Codec for FloatArray {
         crate::sarray::float_array_into_vec(object)
     }
 }
+
+impl<A: Codec, B: Codec> Pair<A, B> {
+    /// The Lean pair of two values held separately, as the entries of a Rust map are.
+    pub fn from_refs(first: &A::Rust, second: &B::Rust) -> Obj {
+        unsafe {
+            let pair = o::alloc_ctor(0, 2, 0, 0);
+            o::ctor_set(pair, 0, A::to_lean(first));
+            o::ctor_set(pair, 1, B::to_lean(second));
+            pair
+        }
+    }
+}
