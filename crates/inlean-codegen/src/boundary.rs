@@ -103,7 +103,7 @@ fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
         ("String", 0) => plain("::std::string::String".to_owned()),
         ("ByteArray", 0) => Some(Mapping { rust: "::std::vec::Vec<u8>".to_owned(), codec: format!("{rt}::codec::ByteArray") }),
         ("FloatArray", 0) => Some(Mapping { rust: "::std::vec::Vec<f64>".to_owned(), codec: format!("{rt}::codec::FloatArray") }),
-        ("Std.HashMap", _) | ("Std.HashSet", _) => {
+        ("Std.HashMap", _) | ("Std.HashSet", _) | ("Inlean.Map", 2) => {
             // Converted by Lean's own code, through functions the driver added for this type.
             let index = cx.module.adapters.iter().position(|a| a.ty == *ty)?;
             let key = nested(0, true)?.rust;
@@ -216,6 +216,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
             converted(format!("&[{item}]"), ir, format!("<{codec}>::from_slice({{}})"))
         }
         ("Std.HashMap", _) | ("Std.HashSet", _) => converted(format!("&{rust}"), Ty::Obj, by_codec("{}")),
+        ("Inlean.Map", 2) => converted(format!("&{rust}"), Ty::TObj, by_codec("{}")),
         ("Option", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
         ("Prod", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
         ("Except", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
@@ -228,7 +229,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option, Except and pairs of these";
+                               structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -379,7 +380,7 @@ fn hashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> bool {
         LeanTy::Const(name, args) => (name.as_str(), args),
         _ => return false,
     };
-    if matches!(name, "Float" | "Float32" | "FloatArray" | "Std.HashMap" | "Std.HashSet") {
+    if matches!(name, "Float" | "Float32" | "FloatArray" | "Std.HashMap" | "Std.HashSet" | "Inlean.Map") {
         return false;
     }
     if !args.iter().filter(|a| !matches!(a, LeanTy::Other)).all(|arg| hashable(module, arg, seen)) {
