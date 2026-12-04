@@ -51,7 +51,7 @@ Works today, end to end:
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
 
-Not built yet: `Int`, `List` and `ByteArray` at the boundary, types with parameters, the string primitives outside `lean.h` (a snippet that reaches a
+Not built yet: `Int`, `List` and `ByteArray` at the boundary, the string primitives outside `lean.h` (a snippet that reaches a
 missing primitive fails to compile and names it), the committed cache.
 
 ## What changed from the brief, and why
@@ -264,11 +264,21 @@ The driver reports, for every such type, how Lean represents it and where each c
 keeps each field (`getCtorLayout`): object slot, word-sized slot, or byte offset in the scalar
 area. The generated conversions follow that layout and cover the special cases: a type whose
 constructors have no fields is a small integer, and a structure with one stored field is
-represented as that field. Not supported: types with parameters or indices, and types with a
-proof as a field, since a Rust value cannot carry the proof.
+represented as that field.
 
-Planned: `Int`, `List`, `ByteArray` as `&[u8]`, types with parameters, and optional features
-for `num-bigint` and `serde`.
+A type with type parameters becomes a generic Rust type: `structure Pair (α β : Type)` is
+`Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`. This needs no
+monomorphization, because Lean stores a field of a parameter's type as a boxed object whatever
+the argument is, which is the form `ToLean` produces. Only a structure with a single stored
+field of a parameter's type changes representation with its argument, and the wrapper computes
+that from the instantiated field type.
+
+Not supported: types with indices or with parameters that are not types (`Vec3 (n : Nat)`),
+types that do not use a parameter in any field, and types with a proof as a field, since a
+Rust value cannot carry the proof.
+
+Planned: `Int`, `List`, `ByteArray` as `&[u8]`, and optional features for `num-bigint` and
+`serde`.
 
 Objects are not `Send`: counts are not atomic. A wrapper type is therefore tied to its thread.
 
@@ -317,7 +327,7 @@ not unpacked: 2.3 GB on disk instead of 3.2 GB.
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
-   enums. Next: `Int`, `List`, `ByteArray`, types with parameters.
+   enums, generic types. Next: `Int`, `List`, `ByteArray`.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
