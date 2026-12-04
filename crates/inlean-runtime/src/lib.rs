@@ -8,6 +8,7 @@
 //! This crate is an implementation detail of `inlean`. Its API follows Lean's runtime, not
 //! Rust conventions, and changes with the pinned Lean release.
 
+pub mod array;
 mod bignum;
 pub mod nat;
 mod object;
@@ -27,7 +28,7 @@ pub fn resolve(c_symbol: &str) -> Option<String> {
         return Some(path);
     }
     let name = c_symbol.strip_prefix("lean_")?;
-    [("nat", nat::OPS), ("string", string::OPS)]
+    [("nat", nat::OPS), ("string", string::OPS), ("array", array::OPS)]
         .into_iter()
         .find(|(_, ops)| ops.contains(&name))
         .map(|(module, _)| format!("{module}::{name}"))
