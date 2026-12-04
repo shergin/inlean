@@ -11,6 +11,7 @@
 pub mod array;
 mod bignum;
 pub mod int;
+pub mod math;
 pub mod misc;
 pub mod nat;
 mod object;
@@ -28,6 +29,9 @@ pub use types::{FromLean, Nat, ParseNatError, ToLean, TooLarge};
 pub fn resolve(c_symbol: &str) -> Option<String> {
     if let Some(path) = scalar::resolve(c_symbol) {
         return Some(path);
+    }
+    if math::has(c_symbol) {
+        return Some(format!("math::{c_symbol}"));
     }
     let name = c_symbol.strip_prefix("lean_")?;
     [("nat", nat::OPS), ("string", string::OPS), ("array", array::OPS), ("misc", misc::OPS), ("int", int::OPS)]
