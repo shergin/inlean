@@ -125,7 +125,7 @@ fn structure_becomes_struct_with_snake_case_fields() {
     for f in ["pub x_coord: u32,", "pub label: ::std::string::String,", "pub is_on: bool,", "pub weight: f64,"] {
         assert!(code.contains(f), "{f}\n{code}");
     }
-    assert!(code.contains("pub fn consume(x: Point) -> u32"), "{code}");
+    assert!(code.contains("pub fn consume(x: &Point) -> u32"), "{code}");
     run(
         &code,
         r#"
@@ -134,7 +134,7 @@ fn structure_becomes_struct_with_snake_case_fields() {
         let p = Point { x_coord: 0xdead_beef, label: "héllo".into(), is_on: true, weight: -2.5 };
         let back = unsafe { Point::from_lean(p.to_lean()) };
         assert_eq!(back, p);
-        assert_eq!(consume(p.clone()), 0);
+        assert_eq!(consume(&p), 0);
         drop((p, back));
         assert_eq!(live_objects(), start);
         "#,
@@ -242,7 +242,7 @@ fn trivial_structure_is_its_field() {
         r#"
         use inlean_runtime::{live_objects, FromLean, ToLean};
         let start = live_objects();
-        assert_eq!(consume(Cents { amount: u64::MAX }), 0);
+        assert_eq!(consume(&Cents { amount: u64::MAX }), 0);
         let back = unsafe { Cents::from_lean(Cents { amount: 7 }.to_lean()) };
         assert_eq!(back.amount, 7);
         assert_eq!(live_objects(), start);
@@ -269,7 +269,7 @@ fn enum_like_type_is_a_small_integer() {
         use inlean_runtime::{FromLean, ToLean};
         for c in [Color::Red, Color::Green, Color::Blue] {
             assert_eq!(unsafe { Color::from_lean(c.to_lean()) }, c);
-            assert_eq!(consume(c), 0);
+            assert_eq!(consume(&c), 0);
         }
         "#,
     );
@@ -359,7 +359,7 @@ fn field_names_that_are_keywords_are_renamed() {
 #[test]
 fn definitions_compile_without_warnings() {
     let code = emit_ok(&module_using(&[point()], "Geo.Point", "obj"));
-    support::run_with(&code, "let _ = consume(Point { x_coord: 1, label: String::new(), is_on: false, weight: 0.0 });", &["-A", "unused_imports"]);
+    support::run_with(&code, "let _ = consume(&Point { x_coord: 1, label: String::new(), is_on: false, weight: 0.0 });", &["-A", "unused_imports"]);
 }
 
 fn param(i: u32) -> String {
@@ -406,7 +406,7 @@ fn generic_structure_becomes_generic_struct() {
     assert!(code.contains("pub struct Pair<T0, T1> {"), "{code}");
     assert!(code.contains("pub fst: T0,") && code.contains("pub snd: T1,") && code.contains("pub tag: u8,"), "{code}");
     assert!(code.contains("impl<T0: ::inlean_runtime::ToLean, T1: ::inlean_runtime::ToLean> ::inlean_runtime::ToLean for Pair<T0, T1>"), "{code}");
-    assert!(code.contains("pub fn consume(x: Pair<u32, ::std::string::String>) -> u32"), "{code}");
+    assert!(code.contains("pub fn consume(x: &Pair<u32, ::std::string::String>) -> u32"), "{code}");
     run(
         &code,
         r#"
@@ -417,7 +417,7 @@ fn generic_structure_becomes_generic_struct() {
         assert_eq!(unsafe { Pair::<u64, f64>::from_lean(p.to_lean()) }, p);
         let q = Pair { fst: "x".to_owned(), snd: Pair { fst: 1u8, snd: vec![1u32], tag: 2 }, tag: 3 };
         assert_eq!(unsafe { Pair::<String, Pair<u8, Vec<u32>>>::from_lean(q.to_lean()) }, q);
-        assert_eq!(consume(Pair { fst: 1, snd: "s".into(), tag: 0 }), 0);
+        assert_eq!(consume(&Pair { fst: 1, snd: "s".into(), tag: 0 }), 0);
         drop((p, q));
         assert_eq!(live_objects(), start);
         "#,
