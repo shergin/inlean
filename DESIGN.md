@@ -51,7 +51,7 @@ Works today, end to end:
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
 
-Not built yet: `Int`, `List` and `ByteArray` at the boundary, the string primitives outside `lean.h` (a snippet that reaches a
+Not built yet: the string primitives outside `lean.h` (a snippet that reaches a
 missing primitive fails to compile and names it), the committed cache.
 
 ## What changed from the brief, and why
@@ -238,18 +238,42 @@ The types in an export's signature are what "seamless" means in practice.
 | Lean | Rust parameter | Rust result |
 | --- | --- | --- |
 | `UIntN`, `IntN`, `USize`, `ISize`, `Bool`, `Char`, `Float`, `Float32` | `uN`, `iN`, `usize`, `isize`, `bool`, `char`, `f64`, `f32` | same |
-| `Nat` | `impl Into<Nat>`: an unsigned integer, a `Nat`, a `&Nat` | `inlean::Nat` |
-| `String` | `&str` | `String` |
-| `Array α` | `&[T]` | `Vec<T>` |
+| `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
+| `String` | `impl Into<String>`: a `&str`, or a `String` that is moved in | `String` |
+| `ByteArray`, `FloatArray` | `impl Into<Vec<u8>>`, `impl Into<Vec<f64>>`: a slice, or a `Vec` that is moved in | `Vec<u8>`, `Vec<f64>` |
+| `Array α`, `List α` | `&[T]` | `Vec<T>` |
 | `Option α` | `Option<T>` | `Option<T>` |
 | `α × β` | `(A, B)` | `(A, B)` |
-| a structure or inductive type of the block | a generated Rust struct or enum | same |
+| `Std.HashMap κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
+| a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
 
-Nested types use the result form (`Array String` is `&[String]`). The conversions are two
-traits in the runtime, `ToLean` and `FromLean`, implemented for these Rust types; the Rust type
-determines the Lean type, so a wrapper cannot hand a function a value of the wrong Lean type.
-Values are copied in and out. `inlean::Nat` converts to the integer types with `TryFrom`,
-prints, parses, compares and hashes.
+Nested types use the result form (`Array String` is `&[String]`).
+
+The direction is interoperation with the types Rust programs already use, so several Lean
+types share one Rust type: `Array` and `List` are both `Vec`, and `ByteArray` and
+`Array UInt8` are both `Vec<u8>`. The Rust type therefore does not determine the conversion.
+Generated code names it: a type that implements the runtime's `Codec` trait and mirrors the
+Lean type, such as `codec::Array<codec::List<codec::Plain<Nat>>>`. A generated struct or enum
+comes with such a codec, generic in the codecs of its type arguments.
+
+What is copied and what is moved:
+
+- A `String`, `Vec<u8>` or `Vec<f64>` given by value becomes the Lean object without a copy,
+  because the runtime keeps exactly that Rust value inside the object. A result is moved out
+  the same way when nothing else in Lean still refers to it.
+- An `Array` or `List` is converted element by element: Lean's compiler assumes that the
+  elements of an `Array` are objects, so a `Vec<u32>` cannot be one as it is.
+- A map or set cannot be laid out from outside, since the place of an entry depends on Lean's
+  hash of its key. For each map or set type in a signature the driver adds two functions to the
+  snippet, from and to an array of entries, built from Lean's own `ofArray` and `toArray`. The
+  Rust side converts through them. Keys must be `Eq + Hash` in Rust, which the built-in types
+  are and generated types are not yet.
+
+`Std.HashMap` inside a block is Lean's own verified implementation, translated like any other
+code. Replacing it with Rust's map is not possible from outside: Lean's compiler inlines and
+specializes it into its callers, so the IR has no `insert` or `get` left to redirect. A map
+backed by Rust would have to be a new Lean type with its own lemmas; that is deferred until a
+measured workload asks for it.
 
 Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
 ownership of its arguments.
@@ -277,8 +301,8 @@ Not supported: types with indices or with parameters that are not types (`Vec3 (
 types that do not use a parameter in any field, and types with a proof as a field, since a
 Rust value cannot carry the proof.
 
-Planned: `Int`, `List`, `ByteArray` as `&[u8]`, and optional features for `num-bigint` and
-`serde`.
+Planned: `Eq` and `Hash` on generated types so that they can be map keys, unboxed arrays of
+the other scalar types, and optional features for `num-bigint` and `serde`.
 
 Objects are not `Send`: counts are not atomic. A wrapper type is therefore tied to its thread.
 
@@ -327,7 +351,7 @@ not unpacked: 2.3 GB on disk instead of 3.2 GB.
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
-   enums, generic types. Next: `Int`, `List`, `ByteArray`.
+   enums, generic types, `Int`, `List`, byte and float arrays, maps and sets.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
