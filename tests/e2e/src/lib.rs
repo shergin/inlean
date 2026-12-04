@@ -273,3 +273,8 @@ pub mod boundary {
 pub mod keys {
     inlean::lean_file!("lean/keys.lean");
 }
+
+/// `Except` as `Result`, checked by `tests/except.rs`.
+pub mod except {
+    inlean::lean_file!("lean/except.lean");
+}
