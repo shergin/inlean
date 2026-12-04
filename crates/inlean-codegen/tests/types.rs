@@ -302,7 +302,7 @@ fn rejects_proof_field() {
 
 #[test]
 fn rejects_field_of_unsupported_type() {
-    let t = type_def("Wrap", "obj", true, None, &[ctor("Wrap.mk", 0, 2, 0, 0, &[field("i", &lean_ty("Int"), &object(0)), field("j", &lean_ty("Nat"), &object(1))])]);
+    let t = type_def("Wrap", "obj", true, None, &[ctor("Wrap.mk", 0, 2, 0, 0, &[field("i", &lean_ty("Thunk"), &object(0)), field("j", &lean_ty("Nat"), &object(1))])]);
     let e = emit_err(&module_using(&[t], "Wrap", "obj"));
     assert!(e.message.starts_with("cannot be exported: the type `Wrap` has a field `i : i_ty`, a type that cannot cross into Rust yet"), "{}", e.message);
 }
