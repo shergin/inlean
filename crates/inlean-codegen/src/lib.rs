@@ -42,13 +42,45 @@ pub enum Failure {
     Unavailable(String),
 }
 
+/// What the crate that contains a snippet has chosen.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Accept proofs by `native_decide` and `bv_decide`. Both evaluate a check with compiled
+    /// code and take its answer as an axiom, so they trust Lean's compiler where other
+    /// proofs trust only its kernel.
+    pub trust_compiler: bool,
+}
+
+impl Options {
+    /// The options a crate sets in its `Cargo.toml`, under `[package.metadata.inlean]`.
+    pub fn from_manifest(manifest: &str) -> Options {
+        let mut options = Options::default();
+        let mut in_section = false;
+        for line in manifest.lines().map(|line| line.split('#').next().unwrap_or_default().trim()) {
+            if line.starts_with('[') {
+                in_section = line == "[package.metadata.inlean]";
+            } else if in_section {
+                if let Some((key, value)) = line.split_once('=') {
+                    if key.trim() == "trust-compiler" {
+                        options.trust_compiler = value.trim() == "true";
+                    }
+                }
+            }
+        }
+        options
+    }
+}
+
 fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
     match kind {
         "sorry" => format!("`{decl}` depends on `sorry`"),
         "axiom" if detail.contains("._native.") => {
             // `native_decide` and `bv_decide` each add an axiom saying a compiled check returned true.
             let tactic = if detail.contains("bv_decide") { "bv_decide" } else { "native_decide" };
-            format!("`{decl}` is proved with `{tactic}`, which trusts Lean's compiler instead of its kernel")
+            format!(
+                "`{decl}` is proved with `{tactic}`, which trusts Lean's compiler instead of its kernel; \
+                 to accept such proofs, set `trust-compiler = true` under `[package.metadata.inlean]` in Cargo.toml"
+            )
         }
         "axiom" if decl == detail => format!("`{decl}` is an axiom; only `propext`, `Classical.choice` and `Quot.sound` are accepted"),
         "axiom" => format!("`{decl}` depends on the axiom `{detail}`; only `propext`, `Classical.choice` and `Quot.sound` are accepted"),
@@ -65,7 +97,7 @@ fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
 /// `module_name` names the hidden module of the expansion; it must be unique among the
 /// expansions that share a Rust module. `runtime` is the path the generated code uses for
 /// the runtime crate.
-pub fn expand(snippet: &str, module_name: &str, runtime: &str) -> Result<Expansion, Failure> {
+pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options) -> Result<Expansion, Failure> {
     let report = lean::check(snippet).map_err(Failure::Unavailable)?;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -92,6 +124,9 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str) -> Result<Expansi
         let decl = field(v, "decl");
         // The axioms a tactic generates are reported through the declarations that use them.
         if decl.contains("._native.") {
+            continue;
+        }
+        if options.trust_compiler && field(v, "kind") == "axiom" && field(v, "detail").contains("._native.") {
             continue;
         }
         let message = violation_message(&decl, &field(v, "kind"), &field(v, "detail"));

@@ -54,6 +54,14 @@ pub fn lean_file(input: TokenStream) -> TokenStream {
     }
 }
 
+/// The options of the crate being compiled, from its `Cargo.toml`.
+fn crate_options() -> inlean_codegen::Options {
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(|dir| std::path::Path::new(&dir).join("Cargo.toml"))
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    inlean_codegen::Options::from_manifest(&manifest.unwrap_or_default())
+}
+
 fn in_editor() -> bool {
     std::env::var_os("RUST_ANALYZER_INTERNALS_DO_NOT_USE").is_some()
 }
@@ -76,7 +84,7 @@ fn expand(source: &Source, token_key: Option<&str>) -> TokenStream {
     }
     let digest = inlean_codegen::lean::key(&source.text);
     let module_name = format!("__inlean_{}", &digest[..16]);
-    match inlean_codegen::expand(&source.text, &module_name, RUNTIME) {
+    match inlean_codegen::expand(&source.text, &module_name, RUNTIME, &crate_options()) {
         Ok(expansion) => {
             for warning in &expansion.warnings {
                 eprintln!("warning: {}\n  --> {}", warning.message, source.location(warning));
