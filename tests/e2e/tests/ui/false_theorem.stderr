@@ -1,0 +1,7 @@
+error: Tactic `decide` proved that the proposition
+         double 3 = 7
+       is false
+ --> tests/ui/false_theorem.rs:5:47
+  |
+5 |     theorem double_wrong : double 3 = 7 := by decide
+  |                                               ^^^^^^

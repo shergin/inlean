@@ -1,0 +1,5 @@
+error: `slow` is `@[implemented_by fastImpl]`: what would run is not what the proofs are about
+ --> tests/ui/implemented_by.rs:5:9
+  |
+5 |     def slow (x : UInt32) : UInt32 := x + 1
+  |         ^^^^

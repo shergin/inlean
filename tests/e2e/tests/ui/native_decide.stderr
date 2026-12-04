@@ -1,0 +1,5 @@
+error: `square_ten` is proved with `native_decide`, which trusts Lean's compiler instead of its kernel
+ --> tests/ui/native_decide.rs:5:13
+  |
+5 |     theorem square_ten : square 10 = 100 := by native_decide
+  |             ^^^^^^^^^^

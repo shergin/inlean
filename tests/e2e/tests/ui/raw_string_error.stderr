@@ -1,0 +1,13 @@
+error: Tactic `decide` proved that the proposition
+         double 3 = 7
+       is false
+         --> tests/ui/raw_string_error.rs:5:43
+ --> tests/ui/raw_string_error.rs:1:15
+  |
+1 |   inlean::lean!(r#"
+  |  _______________^
+2 | | @[export double]
+3 | | def double (x : UInt8) : UInt8 := 2 * x
+... |
+6 | | "#);
+  | |__^

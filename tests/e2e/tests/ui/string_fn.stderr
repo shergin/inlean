@@ -1,0 +1,5 @@
+error: `greetingLength` uses a value of IR type `obj`, which needs Lean's heap objects; only code over fixed-width integers, `Bool`, `Char` and floats is translated so far
+ --> tests/ui/string_fn.rs:3:9
+  |
+3 |     def greetingLength (x : UInt32) : UInt32 :=
+  |         ^^^^^^^^^^^^^^

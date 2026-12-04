@@ -1,0 +1,5 @@
+error: `peek` is `unsafe`
+ --> tests/ui/unsafe_def.rs:3:16
+  |
+3 |     unsafe def peek (x : UInt64) : UInt64 := x + 1
+  |                ^^^^

@@ -1,0 +1,5 @@
+error: `ident` is polymorphic (`t : Type`); export it at concrete types
+ --> tests/ui/polymorphic.rs:3:9
+  |
+3 |     def ident {t : Type} (x : t) : t := x
+  |         ^^^^^

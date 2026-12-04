@@ -1,0 +1,13 @@
+[package]
+name = "inlean-e2e"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }
+
+[dev-dependencies]
+trybuild = "1.0.110"
+inlean-codegen = { path = "../../crates/inlean-codegen" }

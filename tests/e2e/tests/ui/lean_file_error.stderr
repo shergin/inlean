@@ -1,0 +1,8 @@
+error: Tactic `decide` proved that the proposition
+         double 3 = 7
+       is false
+         --> ../../../../tests/e2e/tests/ui-lean/false_theorem.lean:4:43
+ --> tests/ui/lean_file_error.rs:3:20
+  |
+3 | inlean::lean_file!("../../../../tests/e2e/tests/ui-lean/false_theorem.lean");
+  |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

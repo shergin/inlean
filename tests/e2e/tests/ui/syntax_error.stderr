@@ -1,0 +1,5 @@
+error: unexpected token ':='; expected term
+ --> tests/ui/syntax_error.rs:5:39
+  |
+5 |     def broken (x : UInt8) : UInt8 := := x
+  |                                       ^^

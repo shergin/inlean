@@ -1,0 +1,5 @@
+error: `safeDiv` takes a proof (`h : (b != 0) = true`), which a Rust caller cannot supply; export a function that is total on its argument types
+ --> tests/ui/proof_param.rs:3:9
+  |
+3 |     def safeDiv (a b : UInt32) (h : b != 0) : UInt32 := a / b
+  |         ^^^^^^^

@@ -1,0 +1,9 @@
+error: failed to synthesize instance of type class
+         HAdd UInt8 Bool ?m.3
+
+       Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+         --> tests/ui/plain_string_error.rs:3:57
+ --> tests/ui/plain_string_error.rs:3:15
+  |
+3 | inlean::lean!("@[export f] def f (x : UInt8) : UInt8 := x + true");
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

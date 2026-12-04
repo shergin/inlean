@@ -1,0 +1,7 @@
+error: write Lean code in a raw string, `r#"..."#`, so that backslashes reach Lean as written
+ --> tests/ui/plain_string_backslash.rs:1:1
+  |
+1 | inlean::lean!("@[export f] def f (x : UInt8) : UInt8 := x\ntheorem t : f 1 = 2 := by decide");
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the macro `inlean::lean` (in Nightly builds, run with -Z macro-backtrace for more info)

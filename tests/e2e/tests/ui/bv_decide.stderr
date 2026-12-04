@@ -1,0 +1,5 @@
+error: `saturatingDouble_ge` is proved with `bv_decide`, which trusts Lean's compiler instead of its kernel
+ --> tests/ui/bv_decide.rs:8:13
+  |
+8 |     theorem saturatingDouble_ge (x : UInt32) : x <= saturatingDouble x := by
+  |             ^^^^^^^^^^^^^^^^^^^

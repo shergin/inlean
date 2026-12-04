@@ -1,0 +1,11 @@
+error: `id8_zero` depends on the axiom `everything_is_zero`; only `propext`, `Classical.choice` and `Quot.sound` are accepted
+ --> tests/ui/custom_axiom.rs:7:13
+  |
+7 |     theorem id8_zero (x : UInt8) : id8 x = 0 := everything_is_zero (id8 x)
+  |             ^^^^^^^^
+
+error: `everything_is_zero` is an axiom; only `propext`, `Classical.choice` and `Quot.sound` are accepted
+ --> tests/ui/custom_axiom.rs:2:11
+  |
+2 |     axiom everything_is_zero (x : UInt8) : x = 0
+  |           ^^^^^^^^^^^^^^^^^^

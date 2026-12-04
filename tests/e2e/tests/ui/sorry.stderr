@@ -1,0 +1,5 @@
+error: `double_mono` depends on `sorry`
+ --> tests/ui/sorry.rs:5:13
+  |
+5 |     theorem double_mono (a b : UInt8) (h : a <= b) : double a <= double b := by
+  |             ^^^^^^^^^^^
