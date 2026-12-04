@@ -139,7 +139,8 @@ fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> 
         out.push_str("#[doc(hidden)]\n");
         out.push_str(
             "#[allow(dead_code, non_snake_case, non_upper_case_globals, unreachable_code, unsafe_op_in_unsafe_fn, \
-             unused_assignments, unused_labels, unused_mut, unused_parens, unused_unsafe, unused_variables, clippy::all)]\n",
+             unused_assignments, unused_imports, unused_labels, unused_mut, unused_parens, unused_unsafe, unused_variables, \
+             clippy::all)]\n",
         );
         let _ = writeln!(out, "mod {module_name} {{");
         let _ = writeln!(out, "    pub use {runtime} as rt;");
