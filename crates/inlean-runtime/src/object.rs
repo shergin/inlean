@@ -15,6 +15,8 @@ use std::sync::OnceLock;
 /// Largest tag of a constructor object. Larger tags are the kinds below.
 pub const MAX_CTOR_TAG: u8 = 243;
 pub const TAG_CLOSURE: u8 = 245;
+pub const TAG_ARRAY: u8 = 246;
+pub const TAG_STRING: u8 = 249;
 pub const TAG_MPZ: u8 = 250;
 
 /// Most arguments a closure's function takes as separate parameters.
@@ -203,6 +205,7 @@ pub unsafe fn free_object(o: Obj) {
             let closure = o.0.cast::<Closure>();
             deallocate(o.0, closure_size((*closure).num_fixed as usize));
         }
+        TAG_STRING => crate::string::free(o),
         TAG_MPZ => crate::nat::free_big(o),
         tag => unreachable!("inlean: object of unknown kind {tag}"),
     }

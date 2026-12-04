@@ -150,10 +150,6 @@ fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> 
     Ok(out)
 }
 
-fn unavailable(what: &str) -> String {
-    format!("uses {what}, which the runtime does not provide yet")
-}
-
 fn needs_objects(what: &str) -> String {
     format!("uses {what}, which needs Lean's heap objects; only code over fixed-width integers, `Bool`, `Char` and floats is translated so far")
 }
@@ -370,7 +366,7 @@ impl<'a> FnEmitter<'a> {
                 Ok(small) => format!("rt::nat::unsigned_to_nat({small})"),
                 Err(_) => format!("rt::nat::cstr_to_nat({digits:?})"),
             },
-            Expr::Str(_) => return Err(unavailable("a string")),
+            Expr::Str(text) => format!("rt::string::mk_string({text:?})"),
             Expr::Ctor(ctor, args) if ctor.size == 0 && ctor.usize == 0 && ctor.ssize == 0 && args.is_empty() => {
                 format!("rt::box_({})", ctor.cidx)
             }

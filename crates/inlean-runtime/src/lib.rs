@@ -12,6 +12,7 @@ mod bignum;
 pub mod nat;
 mod object;
 pub mod scalar;
+pub mod string;
 mod types;
 
 pub use object::*;
@@ -26,7 +27,10 @@ pub fn resolve(c_symbol: &str) -> Option<String> {
         return Some(path);
     }
     let name = c_symbol.strip_prefix("lean_")?;
-    nat::OPS.contains(&name).then(|| format!("nat::{name}"))
+    [("nat", nat::OPS), ("string", string::OPS)]
+        .into_iter()
+        .find(|(_, ops)| ops.contains(&name))
+        .map(|(module, _)| format!("{module}::{name}"))
 }
 
 /// Lean's `unreachable` instruction: a point the Lean compiler proved cannot be reached.
