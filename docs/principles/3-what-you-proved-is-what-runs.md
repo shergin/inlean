@@ -58,8 +58,8 @@ live object behind.
 
 Trusted, beyond Lean itself: the IR-to-Rust translator (`inlean-codegen`), the runtime
 (`inlean-runtime`: objects, `Nat`, `Int`, strings, arrays, closures), and the conversions
-at the boundary. `Std.HashMap` is at present Lean's own verified code, translated like
-any other. `bv_decide` and `native_decide` are rejected, because both trust Lean's
+at the boundary, and `Inlean.Map`, which is a list model in Lean and a Rust `HashMap` at run
+time. `Std.HashMap` is Lean's own verified code, translated like any other. `bv_decide` and `native_decide` are rejected, because both trust Lean's
 compiler; an opt-in is planned.
 
 ---

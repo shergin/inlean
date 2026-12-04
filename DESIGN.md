@@ -274,13 +274,38 @@ What is copied and what is moved:
   both unless they hold a float or a map; a key type that cannot be hashed is rejected with a
   message that says so.
 
-`Std.HashMap` inside a block is at present Lean's own verified implementation, translated like
-any other code. It cannot be swapped for Rust's map from outside: Lean's compiler inlines and
-specializes it into its callers, so the IR has no `insert` or `get` left to redirect. Decided
-2026-12-04: a map backed by Rust's `HashMap` is acceptable as a trusted building block, like
-Lean's own `Array` (see the principles). It would be a Lean type of our own with a model and
-lemmas, shipped with the crate, and it would make a map cross the boundary without a rebuild.
-Not built yet.
+### Two maps
+
+`Std.HashMap` is Lean's own verified implementation, translated like any other code. It cannot
+be swapped for Rust's map from outside: Lean's compiler inlines and specializes it into its
+callers, so the IR has no `insert` or `get` left to redirect.
+
+`Inlean.Map` is a map kept in a Rust `HashMap`, from inlean's own Lean library (`import
+Inlean`). It is trusted, not verified, as decided on 2026-12-04; see the principles.
+
+- **In Lean it is a model.** `Map κ α` is a structure over a list of entries in insertion
+  order, with a private constructor, and each operation is defined by a small function on
+  that list (`Map.Model.insert`, `get?`, `erase`). Lemmas such as `toList_insert` hold by
+  definition, so a proof about a map is a proof about a list.
+- **Compiled code never sees the model.** Every operation that touches the representation is
+  `@[extern]`, and the constructor and the field are private, so the only code that builds or
+  reads a map at run time is the runtime's. The object is a Rust struct with the keys and
+  values in insertion order and an index from hash to slots.
+- **Insertion order is what makes it sound.** Listing a map has to give one answer in the
+  model and in Rust. A model with Lean's bucket order could not be matched by Rust's map,
+  and a proof by evaluation would then state something the program does not do.
+- **Hashing and equality are Lean's.** The operations take the key type's `BEq` and
+  `Hashable` instances and the runtime calls them, so "the same key" means what it means in
+  the model. `LawfulHashable` is required, which is what guarantees that a hash index finds
+  the entry a list search would find.
+- **`#eval` cannot run it.** Lean's interpreter has no implementation of the extern
+  functions. Proofs by `decide` and `rfl` work, because they use the model.
+
+The library is compiled once per toolchain into the cache and put on Lean's search path.
+
+At the boundary both maps are `HashMap<K, V>`. For `Inlean.Map`, entries arrive in the order
+Rust's map iterates them, which Rust leaves unspecified, so a Lean function that depends on
+insertion order should take an `Array` of pairs instead.
 
 Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
 ownership of its arguments.
