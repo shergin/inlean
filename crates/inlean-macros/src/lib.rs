@@ -95,7 +95,10 @@ fn expand(source: &Source, token_key: Option<&str>) -> TokenStream {
                 }
                 let _ = std::fs::write(path, &expansion.code);
             }
-            expansion.code.parse().unwrap_or_else(|e| {
+            // Read with `option_env!` so that the compiler expands the block again when the
+            // variable that selects what to do with committed results changes.
+            let code = format!("{}const _: ::core::option::Option<&str> = ::core::option_env!(\"INLEAN_VENDOR\");\n", expansion.code);
+            code.parse().unwrap_or_else(|e| {
                 compile_error(&format!("inlean generated invalid Rust: {e}"), Span::call_site(), Span::call_site())
             })
         }

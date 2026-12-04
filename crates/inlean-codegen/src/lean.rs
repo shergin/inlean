@@ -14,6 +14,13 @@ const DRIVER: &str = include_str!("../lean/Driver.lean");
 /// The Lean library a snippet gets with `import Inlean`.
 const LIBRARY: &str = include_str!("../lean/Inlean.lean");
 
+/// The version of what is stored about a snippet. A result stored under another version
+/// is not read.
+const FORMAT: &str = "2";
+
+/// The name the snippet's file has in stored results, whatever it was called when Lean ran.
+const SNIPPET_NAME: &str = "snippet.lean";
+
 /// The Lean release the driver is written for.
 pub const LEAN_VERSION: &str = env!("INLEAN_LEAN_VERSION");
 
@@ -57,7 +64,13 @@ pub use crate::paths::cache_dir;
 
 /// The cache key of a snippet: everything that determines what Lean says about it.
 pub fn key(snippet: &str) -> String {
-    sha256::hex_digest_of_parts(&[LEAN_VERSION.as_bytes(), DRIVER.as_bytes(), LIBRARY.as_bytes(), snippet.as_bytes()])
+    sha256::hex_digest_of_parts(&[
+        FORMAT.as_bytes(),
+        LEAN_VERSION.as_bytes(),
+        DRIVER.as_bytes(),
+        LIBRARY.as_bytes(),
+        snippet.as_bytes(),
+    ])
 }
 
 fn parse_report(stdout: &str) -> Result<Report, String> {
@@ -197,7 +210,9 @@ fn run_lean(cache: &Path, key: &str, snippet: &str) -> Result<String, String> {
         }
     };
     let _ = fs::remove_file(&input);
-    let stdout = out.join().unwrap_or_default();
+    // Lean's messages name the file they are about. Stored results must not depend on
+    // where that file happened to be.
+    let stdout = out.join().unwrap_or_default().replace(&input.display().to_string(), SNIPPET_NAME);
     let stderr = err.join().unwrap_or_default();
     if !status.success() {
         return Err(format!("Lean failed ({status}): {}", stderr.trim()));
@@ -209,24 +224,81 @@ fn cached_path(cache: &Path, key: &str) -> PathBuf {
     cache.join("results").join(&key[..2]).join(format!("{key}.jsonl"))
 }
 
-/// Whether [`check`] can answer for `snippet` without running Lean.
-pub fn is_cached(snippet: &str) -> bool {
-    cache_dir().is_ok_and(|cache| cached_path(&cache, &key(snippet)).exists())
+/// What to do with results committed next to a crate, in its `.inlean` directory.
+#[derive(Clone, Copy, PartialEq)]
+enum Vendoring {
+    /// Use a committed result when there is one. The default.
+    Read,
+    /// Store the result of every snippet (`INLEAN_VENDOR=1`).
+    Write,
+    /// Fail if a committed result is missing or differs from Lean's (`INLEAN_VENDOR=check`).
+    Check,
 }
 
-/// Elaborates `snippet` with Lean, or returns what Lean said about the same text before.
+fn vendoring() -> Vendoring {
+    // Only for the packages being built for their own sake, never for their dependencies,
+    // whose sources are not ours to write to or to judge.
+    if std::env::var_os("CARGO_PRIMARY_PACKAGE").is_none() {
+        return Vendoring::Read;
+    }
+    match std::env::var("INLEAN_VENDOR").as_deref() {
+        Ok("check") => Vendoring::Check,
+        Ok("") | Ok("0") | Err(_) => Vendoring::Read,
+        Ok(_) => Vendoring::Write,
+    }
+}
+
+/// Where the result for `snippet` is committed in the crate being compiled, if anywhere.
+///
+/// The name depends on the snippet and the Lean release but not on this crate's own
+/// sources, so that a crate published with its results still finds them when it is built
+/// with a later patch release of inlean.
+fn vendored_path(snippet: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("CARGO_MANIFEST_DIR")?;
+    let key = sha256::hex_digest_of_parts(&[FORMAT.as_bytes(), LEAN_VERSION.as_bytes(), snippet.as_bytes()]);
+    Some(Path::new(&root).join(".inlean").join(format!("{key}.jsonl")))
+}
+
+/// Whether [`check`] can answer for `snippet` without running Lean.
+pub fn is_cached(snippet: &str) -> bool {
+    vendored_path(snippet).is_some_and(|path| path.exists())
+        || cache_dir().is_ok_and(|cache| cached_path(&cache, &key(snippet)).exists())
+}
+
+/// Elaborates `snippet` with Lean, or returns what Lean said about the same text before:
+/// a result committed with the crate, or one in this machine's cache.
 pub fn check(snippet: &str) -> Result<Report, String> {
-    let cache = cache_dir()?;
-    let key = key(snippet);
-    let cached = cached_path(&cache, &key);
-    if let Ok(stdout) = fs::read_to_string(&cached) {
-        if let Ok(report) = parse_report(&stdout) {
+    let mode = vendoring();
+    let vendored = vendored_path(snippet);
+    let committed = vendored.as_ref().and_then(|path| fs::read_to_string(path).ok());
+    if mode == Vendoring::Read {
+        if let Some(report) = committed.as_deref().and_then(|stdout| parse_report(stdout).ok()) {
             return Ok(report);
         }
     }
-    let stdout = run_lean(&cache, &key, snippet)?;
-    let report = parse_report(&stdout)?;
-    // Only a run that reached the end is stored, so a crash or a timeout is retried.
-    let _ = write_atomically(&cached, &stdout);
-    Ok(report)
+    let cache = cache_dir()?;
+    let key = key(snippet);
+    let cached = cached_path(&cache, &key);
+    let stdout = match fs::read_to_string(&cached) {
+        Ok(stdout) if parse_report(&stdout).is_ok() => stdout,
+        _ => {
+            let stdout = run_lean(&cache, &key, snippet)?;
+            parse_report(&stdout)?;
+            // Only a run that reached the end is stored, so a crash or a timeout is retried.
+            let _ = write_atomically(&cached, &stdout);
+            stdout
+        }
+    };
+    match (mode, vendored) {
+        (Vendoring::Write, Some(path)) => write_atomically(&path, &stdout)?,
+        (Vendoring::Check, _) if committed.as_deref() != Some(stdout.as_str()) => {
+            let problem = if committed.is_some() { "differs from what Lean says now" } else { "is missing" };
+            return Err(format!(
+                "the result committed for this block in `.inlean` {problem}; \
+                 run `INLEAN_VENDOR=1 cargo build` and commit the directory"
+            ));
+        }
+        _ => {}
+    }
+    parse_report(&stdout)
 }
