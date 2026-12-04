@@ -11,8 +11,18 @@ mod support;
 /// Compiles and runs generated code with warnings as errors, except the two that macro
 /// expansions do not report (checked separately in `definitions_compile_without_warnings`).
 fn run(code: &str, main_body: &str) {
-    support::run_with(code, main_body, &["-A", "unused_imports", "-A", "unused_parens"]);
+    let code = format!("{code}\n{ROUNDTRIP}");
+    support::run_with(&code, main_body, &["-A", "unused_imports", "-A", "unused_parens"]);
 }
+
+/// Into a Lean object and back through the codec generated code names.
+const ROUNDTRIP: &str = "
+#[allow(unused_imports)]
+use ::inlean_runtime::codec::{Array, Plain};
+fn roundtrip<C: ::inlean_runtime::Codec>(value: &C::Rust) -> C::Rust {
+    unsafe { C::from_lean(C::to_lean(value)) }
+}
+";
 
 fn lean_ty(name: &str) -> String {
     match name {
@@ -129,10 +139,10 @@ fn structure_becomes_struct_with_snake_case_fields() {
     run(
         &code,
         r#"
-        use inlean_runtime::{live_objects, FromLean, ToLean};
+        use inlean_runtime::live_objects;
         let start = live_objects();
         let p = Point { x_coord: 0xdead_beef, label: "héllo".into(), is_on: true, weight: -2.5 };
-        let back = unsafe { Point::from_lean(p.to_lean()) };
+        let back = roundtrip::<__PointCodec>(&p);
         assert_eq!(back, p);
         assert_eq!(consume(&p), 0);
         drop((p, back));
@@ -173,10 +183,10 @@ fn inductive_becomes_enum_with_named_fields() {
     run(
         &code,
         r#"
-        use inlean_runtime::{live_objects, FromLean, ToLean};
+        use inlean_runtime::live_objects;
         let start = live_objects();
         for s in [Shape::Circle { r: 1.5 }, Shape::BigBox { w: 255, tag_name: "日本".into() }, Shape::None] {
-            let back = unsafe { Shape::from_lean(s.to_lean()) };
+            let back = roundtrip::<__ShapeCodec>(&s);
             assert_eq!(back, s);
         }
         assert_eq!(live_objects(), start);
@@ -213,16 +223,16 @@ fn recursive_fields_are_boxed_unless_in_a_vec() {
     run(
         &code,
         r#"
-        use inlean_runtime::{live_objects, FromLean, ToLean, Nat};
+        use inlean_runtime::{live_objects, Nat};
         let start = live_objects();
         let mut l = MyList::Nil;
         for i in 0..1000u32 {
             l = MyList::Cons { head: Nat::from(i), tail: Box::new(l) };
         }
-        let back = unsafe { MyList::from_lean(l.to_lean()) };
+        let back = roundtrip::<__MyListCodec>(&l);
         assert_eq!(back, l);
         let r = Rose::Rose { kids: vec![Rose::Rose { kids: vec![], best: None }], best: Some(Box::new(Rose::Rose { kids: vec![], best: None })) };
-        let back = unsafe { Rose::from_lean(r.to_lean()) };
+        let back = roundtrip::<__RoseCodec>(&r);
         assert_eq!(back, r);
         drop((l, back, r));
         assert_eq!(live_objects(), start);
@@ -240,10 +250,10 @@ fn trivial_structure_is_its_field() {
     run(
         &code,
         r#"
-        use inlean_runtime::{live_objects, FromLean, ToLean};
+        use inlean_runtime::live_objects;
         let start = live_objects();
         assert_eq!(consume(&Cents { amount: u64::MAX }), 0);
-        let back = unsafe { Cents::from_lean(Cents { amount: 7 }.to_lean()) };
+        let back = roundtrip::<__CentsCodec>(&Cents { amount: 7 });
         assert_eq!(back.amount, 7);
         assert_eq!(live_objects(), start);
         "#,
@@ -266,9 +276,9 @@ fn enum_like_type_is_a_small_integer() {
     run(
         &code,
         r#"
-        use inlean_runtime::{FromLean, ToLean};
+        
         for c in [Color::Red, Color::Green, Color::Blue] {
-            assert_eq!(unsafe { Color::from_lean(c.to_lean()) }, c);
+            assert_eq!(roundtrip::<__ColorCodec>(&c), c);
             assert_eq!(consume(&c), 0);
         }
         "#,
@@ -405,18 +415,20 @@ fn generic_structure_becomes_generic_struct() {
     let code = emit_ok(&module(&[pair], &[export], &[decl.to_owned()]));
     assert!(code.contains("pub struct Pair<T0, T1> {"), "{code}");
     assert!(code.contains("pub fst: T0,") && code.contains("pub snd: T1,") && code.contains("pub tag: u8,"), "{code}");
-    assert!(code.contains("impl<T0: ::inlean_runtime::ToLean, T1: ::inlean_runtime::ToLean> ::inlean_runtime::ToLean for Pair<T0, T1>"), "{code}");
+    // The conversion is a codec generic in the codecs of the type arguments.
+    assert!(code.contains("pub struct __PairCodec<C0, C1>"), "{code}");
+    assert!(code.contains("impl<C0: ::inlean_runtime::Codec, C1: ::inlean_runtime::Codec> ::inlean_runtime::Codec for __PairCodec<C0, C1>"), "{code}");
     assert!(code.contains("pub fn consume(x: &Pair<u32, ::std::string::String>) -> u32"), "{code}");
     run(
         &code,
         r#"
-        use inlean_runtime::{live_objects, FromLean, ToLean};
+        use inlean_runtime::live_objects;
         let start = live_objects();
         // The parameter fields hold boxed values whatever the argument.
         let p = Pair { fst: u64::MAX, snd: 2.5f64, tag: 7 };
-        assert_eq!(unsafe { Pair::<u64, f64>::from_lean(p.to_lean()) }, p);
+        assert_eq!(roundtrip::<__PairCodec<Plain<u64>, Plain<f64>>>(&p), p);
         let q = Pair { fst: "x".to_owned(), snd: Pair { fst: 1u8, snd: vec![1u32], tag: 2 }, tag: 3 };
-        assert_eq!(unsafe { Pair::<String, Pair<u8, Vec<u32>>>::from_lean(q.to_lean()) }, q);
+        assert_eq!(roundtrip::<__PairCodec<Plain<String>, __PairCodec<Plain<u8>, Array<Plain<u32>>>>>(&q), q);
         assert_eq!(consume(&Pair { fst: 1, snd: "s".into(), tag: 0 }), 0);
         drop((p, q));
         assert_eq!(live_objects(), start);
@@ -435,4 +447,91 @@ fn rejects_unused_type_parameter() {
     let decl = r#"{"name": "f", "sym": "l_f", "params": [[1, "obj", false]], "type": "u32", "body": [["dec", 1, 1, true, false], ["let", 2, "u32", ["num", "0"]], ["ret", 2]]}"#;
     let e = emit_err(&module(&[t], &[export], &[decl.to_owned()]));
     assert_eq!(e.message, "cannot be exported: the type `Tagged` does not use its parameter `α` in any field");
+}
+
+/// The `#[derive(...)]` line of the generated definition `item` (such as `struct Point`).
+fn derives_of(code: &str, item: &str) -> String {
+    let at = code.find(&format!("pub {item}")).unwrap_or_else(|| panic!("no `{item}` in\n{code}"));
+    code[..at].lines().rev().find(|l| l.starts_with("#[derive(")).unwrap_or_default().to_owned()
+}
+
+const ALL: &str = "#[derive(Clone, Debug, PartialEq, Eq, Hash)]";
+const NO_HASH: &str = "#[derive(Clone, Debug, PartialEq)]";
+
+#[test]
+fn eq_and_hash_only_without_floats_or_maps() {
+    let plain = type_def(
+        "Plain",
+        "obj",
+        true,
+        None,
+        &[ctor("Plain.mk", 0, 1, 0, 4, &[field("a", &lean_ty("UInt32"), &scalar(0, "u32")), field("s", &lean_ty("String"), &object(0))])],
+    );
+    let floaty = type_def(
+        "Floaty",
+        "obj",
+        true,
+        None,
+        &[ctor("Floaty.mk", 0, 1, 0, 8, &[field("s", &lean_ty("String"), &object(0)), field("f", &lean_ty("Float"), &scalar(0, "f64"))])],
+    );
+    // A map field needs the conversion functions the driver adds, so it is covered end to end
+    // (`Registry` in `tests/e2e/lean/boundary.lean` holds maps and is a field-for-field value).
+    // A field whose type holds a float, one level down.
+    let outer = type_def(
+        "Outer",
+        "obj",
+        true,
+        None,
+        &[ctor("Outer.mk", 0, 2, 0, 0, &[field("inner", &lean_ty("Floaty"), &object(0)), field("n", &lean_ty("Nat"), &object(1))])],
+    );
+    let list = type_def(
+        "MyList",
+        "obj",
+        false,
+        None,
+        &[
+            ctor("MyList.nil", 0, 0, 0, 0, &[]),
+            ctor("MyList.cons", 1, 2, 0, 0, &[field("head", &lean_ty("Nat"), &object(0)), field("tail", &lean_ty("MyList"), &object(1))]),
+        ],
+    );
+    let pair = generic_def(
+        "Pair",
+        &["α", "β"],
+        "obj",
+        true,
+        None,
+        &[ctor("Pair.mk", 0, 2, 0, 0, &[field("fst", &param(0), &object(0)), field("snd", &param(1), &object(1))])],
+    );
+    let float32_array = type_def(
+        "Samples",
+        "obj",
+        true,
+        None,
+        &[ctor("Samples.mk", 0, 2, 0, 0, &[field("xs", &lean_ty("FloatArray"), &object(0)), field("n", &lean_ty("Nat"), &object(1))])],
+    );
+    let m = module_using(&[plain, floaty, outer, list, pair, float32_array], "Plain", "obj");
+    let code = match emit(&m, "__m", "::inlean_runtime") {
+        Ok(code) => code,
+        Err(e) => panic!("{e:?}"),
+    };
+    assert_eq!(derives_of(&code, "struct Plain"), ALL, "{code}");
+    assert_eq!(derives_of(&code, "struct Floaty"), NO_HASH);
+    assert_eq!(derives_of(&code, "struct Outer"), NO_HASH);
+    assert_eq!(derives_of(&code, "enum MyList"), ALL);
+    assert_eq!(derives_of(&code, "struct Pair"), ALL);
+    assert_eq!(derives_of(&code, "struct Samples"), NO_HASH);
+}
+
+/// Wrapper parameters are `snake_case` whatever the Lean names.
+#[test]
+fn wrapper_parameters_are_snake_case() {
+    let export = format!(
+        r#"{{"decl": "f", "sym": "l_f", "export": "copy_slice", "params": [{{"name": "srcOff", "type": {}, "pp": "UInt32"}}, {{"name": "DestOffset", "type": {}, "pp": "UInt32"}}], "ret": {}, "retPp": "UInt32", "doc": ""}}"#,
+        lean_ty("UInt32"),
+        lean_ty("UInt32"),
+        lean_ty("UInt32")
+    );
+    let decl = r#"{"name": "f", "sym": "l_f", "params": [[1, "u32", false], [2, "u32", false]], "type": "u32", "body": [["ret", 1]]}"#;
+    let code = emit_ok(&module(&[], &[export], &[decl.to_owned()]));
+    assert!(code.contains("pub fn copy_slice(src_off: u32, dest_offset: u32) -> u32"), "{code}");
 }
