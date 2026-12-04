@@ -20,6 +20,8 @@ struct Map {
     keys: Vec<Obj>,
     values: Vec<Obj>,
     occupied: Vec<bool>,
+    /// Lean's hash of the key in each slot.
+    hashes: Vec<u64>,
     /// The number of occupied slots.
     len: usize,
     /// The occupied slots whose key has a given hash, in insertion order.
@@ -45,6 +47,7 @@ fn new() -> Obj {
         keys: Vec::new(),
         values: Vec::new(),
         occupied: Vec::new(),
+        hashes: Vec::new(),
         len: 0,
         index: HashMap::new(),
     });
@@ -71,6 +74,7 @@ unsafe fn exclusive<'a>(m: Obj) -> (Obj, &'a mut Map) {
         new.keys = old.keys.clone();
         new.values = old.values.clone();
         new.occupied = old.occupied.clone();
+        new.hashes = old.hashes.clone();
         new.len = old.len;
         new.index = old.index.clone();
         dec_ref(m);
@@ -114,12 +118,14 @@ fn compact(map: &mut Map) {
         if map.occupied[slot] {
             map.keys[next] = map.keys[slot];
             map.values[next] = map.values[slot];
+            map.hashes[next] = map.hashes[slot];
             renumbered[slot] = next as u32;
             next += 1;
         }
     }
     map.keys.truncate(next);
     map.values.truncate(next);
+    map.hashes.truncate(next);
     map.occupied.clear();
     map.occupied.resize(next, true);
     for slots in map.index.values_mut() {
@@ -149,6 +155,7 @@ pub unsafe fn insert(beq: Obj, hash: Obj, m: Obj, key: Obj, value: Obj) -> Obj {
             map.index.entry(hashed).or_default().push(map.keys.len() as u32);
             map.keys.push(key);
             map.values.push(value);
+            map.hashes.push(hashed);
             map.occupied.push(true);
             map.len += 1;
         }
@@ -198,6 +205,66 @@ pub unsafe fn erase(beq: Obj, hash: Obj, m: Obj, key: Obj) -> Obj {
     m
 }
 
+/// Empties a slot and takes it out of the index.
+unsafe fn vacate(map: &mut Map, slot: usize) {
+    dec(std::mem::replace(&mut map.keys[slot], box_(0)));
+    dec(std::mem::replace(&mut map.values[slot], box_(0)));
+    map.occupied[slot] = false;
+    map.len -= 1;
+    let hash = map.hashes[slot];
+    if let Some(slots) = map.index.get_mut(&hash) {
+        slots.retain(|&s| s as usize != slot);
+        if slots.is_empty() {
+            map.index.remove(&hash);
+        }
+    }
+}
+
+/// `m` with only the entries for which `keep key value` is true. Consumes `m`; borrows
+/// the function.
+pub unsafe fn filter(keep: Obj, m: Obj) -> Obj {
+    let (m, map) = exclusive(m);
+    for slot in 0..map.keys.len() {
+        if !map.occupied[slot] {
+            continue;
+        }
+        inc(keep);
+        inc(map.keys[slot]);
+        inc(map.values[slot]);
+        if unbox(apply(keep, &[map.keys[slot], map.values[slot]])) == 0 {
+            vacate(map, slot);
+        }
+    }
+    compact(map);
+    m
+}
+
+/// A map with the keys of `m`, in the same order, each bound to `f key value`. Borrows
+/// both arguments.
+pub unsafe fn map_values(f: Obj, m: Obj) -> Obj {
+    let old = get(m);
+    let copy = new();
+    let new = &mut *copy.header().cast::<Map>();
+    new.values = Vec::with_capacity(old.values.len());
+    for slot in 0..old.keys.len() {
+        if !old.occupied[slot] {
+            new.values.push(box_(0));
+            continue;
+        }
+        inc(f);
+        inc(old.keys[slot]);
+        inc(old.keys[slot]);
+        inc(old.values[slot]);
+        new.values.push(apply(f, &[old.keys[slot], old.values[slot]]));
+    }
+    new.keys = old.keys.clone();
+    new.occupied = old.occupied.clone();
+    new.hashes = old.hashes.clone();
+    new.len = old.len;
+    new.index = old.index.clone();
+    copy
+}
+
 /// The number of entries, as a `Nat`.
 pub unsafe fn size(m: Obj) -> Obj {
     box_(get(m).len)
@@ -229,4 +296,4 @@ pub unsafe fn entries<'a>(m: Obj) -> impl Iterator<Item = (Obj, Obj)> + 'a {
 
 /// The functions of this module that generated code may call. Their names in Lean's
 /// `@[extern]` attributes are `inlean_map_` followed by the name here.
-pub(crate) const OPS: &[&str] = &["empty", "insert", "get_opt", "erase", "size", "to_list"];
+pub(crate) const OPS: &[&str] = &["empty", "insert", "get_opt", "erase", "size", "to_list", "filter", "map_values"];
