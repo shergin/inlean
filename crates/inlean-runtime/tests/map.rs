@@ -147,3 +147,69 @@ fn entries_iterator_and_empty_map() {
     }
     assert_eq!(live_objects(), start);
 }
+
+/// `keep key value`: keeps even values. Captures nothing; the predicate is a Lean closure.
+unsafe fn keep_even(_k: Obj, v: Obj) -> Obj {
+    let n = Nat::from_raw(v);
+    box_((u128::try_from(&n).unwrap() % 2 == 0) as usize)
+}
+
+/// `f key value = value + key + captured`, a closure with one fixed argument.
+unsafe fn add_key(captured: Obj, k: Obj, v: Obj) -> Obj {
+    let c = Nat::from_raw(captured);
+    let n = Nat::from_raw(v);
+    let r = u128::try_from(&n).unwrap() + unbox(k) as u128 + u128::try_from(&c).unwrap();
+    Nat::from(r).into_raw()
+}
+
+#[test]
+fn filter_and_map_values() {
+    let start = live_objects();
+    let (beq, hash) = instances();
+    unsafe {
+        let keep = alloc_closure(keep_even as unsafe fn(Obj, Obj) -> Obj as *const (), 2, 0);
+        let f = alloc_closure(add_key as unsafe fn(Obj, Obj, Obj) -> Obj as *const (), 3, 1);
+        inlean_runtime::closure_set(f, 0, nat(u64::MAX as u128));
+        let mut m = map::empty();
+        let mut model: Vec<(usize, String)> = Vec::new();
+        for k in 0..40usize {
+            let v = (k * 7) as u128;
+            m = map::insert(beq, hash, m, box_(k), nat(v));
+            model_insert(&mut model, k, &v.to_string());
+        }
+        // A shared map: filtering copies it, and the original keeps every entry.
+        inc(m);
+        let filtered = map::filter(keep, m);
+        model.retain(|e| e.1.parse::<u128>().unwrap() % 2 == 0);
+        assert_eq!(entries(filtered), model);
+        assert_eq!(entries(m).len(), 40);
+        // Keys that the filter removed come back at the end, as in the model.
+        let mut filtered = filtered;
+        for k in [1usize, 3, 2] {
+            filtered = map::insert(beq, hash, filtered, box_(k), nat(1000));
+            model_insert(&mut model, k, "1000");
+        }
+        assert_eq!(entries(filtered), model);
+        for probe in 0..42 {
+            assert_eq!(get(beq, hash, filtered, probe), model.iter().find(|e| e.0 == probe).map(|e| e.1.clone()));
+        }
+        // An unshared map filtered down to a few entries (compaction), then used.
+        let mut small = map::filter(keep, filtered);
+        model.retain(|e| e.1.parse::<u128>().unwrap() % 2 == 0);
+        small = map::insert(beq, hash, small, box_(5), nat(2));
+        model_insert(&mut model, 5, "2");
+        assert_eq!(entries(small), model);
+        // mapValues borrows the map: the original is unchanged and the order is kept.
+        let mapped = map::map_values(f, m);
+        let expected: Vec<(usize, String)> = entries(m)
+            .into_iter()
+            .map(|(k, v)| (k, (v.parse::<u128>().unwrap() + k as u128 + u64::MAX as u128).to_string()))
+            .collect();
+        assert_eq!(entries(mapped), expected);
+        assert_eq!(get(beq, hash, mapped, 39), Some(expected[39].1.clone()));
+        for o in [m, small, mapped, keep, f, beq, hash] {
+            dec(o);
+        }
+    }
+    assert_eq!(live_objects(), start);
+}
