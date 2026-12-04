@@ -43,8 +43,10 @@ pub enum Failure {
 fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
     match kind {
         "sorry" => format!("`{decl}` depends on `sorry`"),
-        "axiom" if detail.contains("native_decide") => {
-            format!("`{decl}` is proved with `native_decide`, which trusts Lean's compiler instead of its kernel")
+        "axiom" if detail.contains("._native.") => {
+            // `native_decide` and `bv_decide` each add an axiom saying a compiled check returned true.
+            let tactic = if detail.contains("bv_decide") { "bv_decide" } else { "native_decide" };
+            format!("`{decl}` is proved with `{tactic}`, which trusts Lean's compiler instead of its kernel")
         }
         "axiom" if decl == detail => format!("`{decl}` is an axiom; only `propext`, `Classical.choice` and `Quot.sound` are accepted"),
         "axiom" => format!("`{decl}` depends on the axiom `{detail}`; only `propext`, `Classical.choice` and `Quot.sound` are accepted"),
@@ -85,12 +87,22 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str) -> Result<Expansi
     let field = |v: &json::Json, key: &str| v.get(key).and_then(json::Json::as_str).unwrap_or_default().to_owned();
     for v in result.get("violations").and_then(json::Json::as_arr).unwrap_or_default() {
         let number = |key: &str| v.get(key).and_then(json::Json::as_u32).unwrap_or(0);
+        let decl = field(v, "decl");
+        // The axioms a tactic generates are reported through the declarations that use them.
+        if decl.contains("._native.") {
+            continue;
+        }
+        let message = violation_message(&decl, &field(v, "kind"), &field(v, "detail"));
+        // A proof can use many generated axioms; one message per declaration says it all.
+        if errors.iter().any(|e: &Diagnostic| e.message == message) {
+            continue;
+        }
         errors.push(Diagnostic {
             severity: Severity::Error,
             line: number("line"),
             col: number("col"),
             end: Some((number("endLine"), number("endCol"))),
-            message: violation_message(&field(v, "decl"), &field(v, "kind"), &field(v, "detail")),
+            message,
         });
     }
     for name in result.get("missing").and_then(json::Json::as_arr).unwrap_or_default() {
