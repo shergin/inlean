@@ -67,9 +67,10 @@ def snapshot {κ α : Type} [TestKey κ] (f : α → String) (m : Map κ α) : S
     ++ ",".intercalate (m.keys.map TestKey.render) ++ "#" ++ ",".intercalate (m.values.map f) ++ "#"
     ++ m.fold (fun acc k v => acc ++ TestKey.render k ++ f v) "" ++ "#" ++ showEntries f m.toArray.toList
 
-/-- Runs operations on a map from keys to values made by `val`. -/
+/-- Runs operations on a map from keys to values made by `val`; `bump p k v` changes a value. -/
 def runWith {κ α : Type} [BEq κ] [Hashable κ] [LawfulHashable κ] [TestKey κ]
-    (val : Nat → Map κ α → κ → α) (f : α → String) (ops : Array (Nat × Nat × Nat)) : String := Id.run do
+    (val : Nat → Map κ α → κ → α) (bump : Nat → κ → α → α) (f : α → String)
+    (ops : Array (Nat × Nat × Nat)) : String := Id.run do
   let mut m : Map κ α := Map.empty
   let mut out := ""
   for (c, k, v) in ops do
@@ -81,28 +82,51 @@ def runWith {κ α : Type} [BEq κ] [Hashable κ] [LawfulHashable κ] [TestKey �
     | 6 => out := out ++ (if m.contains key then "y" else "n") ++ ";"
     | 7 => out := out ++ snapshot f m ++ "\n"
     | 8 => m := Map.ofList m.toList
-    | _ => m := Map.ofArray m.toArray.reverse
+    | 9 => m := Map.ofArray m.toArray.reverse
+    | 10 =>
+      -- Keeps about a quarter of the entries; the predicate captures an array.
+      let marks := #[v, v + 1, v + 2]
+      m := m.filter (fun k' _ => ((TestKey.render k').length + marks[0]! + marks.size) % 4 == 0)
+    | 11 =>
+      -- To another value type, on a map that stays in use.
+      let suffix := "/" ++ toString v
+      let shown := m.mapValues (fun k' x => TestKey.render k' ++ "=" ++ f x ++ suffix)
+      out := out ++ "mv " ++ ",".intercalate shown.values ++ " " ++ toString shown.size ++ ";"
+    | 12 =>
+      -- On a shared map: the old one is read after the new one is made.
+      let old := m
+      let extra := #[v]
+      m := old.mapValues (fun k' x => bump (extra[0]! + extra.size) k' x)
+      out := out ++ "old " ++ snapshot f old ++ ";"
+    | 13 => m := m.modify key (bump v key)
+    | 14 => m := m.alter key (fun o => if v % 3 == 0 then none else some (match o with
+        | some x => bump v key x
+        | none => val v m key))
+    | _ =>
+      let other : κ := TestKey.ofCode (k + 1)
+      m := m.insertMany [(key, val v m key), (other, val (v + 1) m other), (key, val (v + 2) m key)]
   return out ++ snapshot f m
 
 def natVal {κ : Type} (v : Nat) (_ : Map κ Nat) (_ : κ) : Nat := v
 
-@[export im_run_nat] def runNat (ops : String) : String := runWith (κ := Nat) natVal toString (parseOps ops)
-@[export im_run_string] def runString (ops : String) : String := runWith (κ := String) natVal toString (parseOps ops)
-@[export im_run_u64] def runU64 (ops : String) : String := runWith (κ := UInt64) natVal toString (parseOps ops)
-@[export im_run_int] def runInt (ops : String) : String := runWith (κ := Int) natVal toString (parseOps ops)
-@[export im_run_key] def runKey (ops : String) : String := runWith (κ := Key) natVal toString (parseOps ops)
-@[export im_run_coarse] def runCoarse (ops : String) : String := runWith (κ := Coarse) natVal toString (parseOps ops)
-@[export im_run_ci] def runCI (ops : String) : String := runWith (κ := CI) natVal toString (parseOps ops)
+@[export im_run_nat] def runNat (ops : String) : String := runWith (κ := Nat) natVal (fun p _ v => v + p) toString (parseOps ops)
+@[export im_run_string] def runString (ops : String) : String := runWith (κ := String) natVal (fun p _ v => v + p) toString (parseOps ops)
+@[export im_run_u64] def runU64 (ops : String) : String := runWith (κ := UInt64) natVal (fun p _ v => v + p) toString (parseOps ops)
+@[export im_run_int] def runInt (ops : String) : String := runWith (κ := Int) natVal (fun p _ v => v + p) toString (parseOps ops)
+@[export im_run_key] def runKey (ops : String) : String := runWith (κ := Key) natVal (fun p _ v => v + p) toString (parseOps ops)
+@[export im_run_coarse] def runCoarse (ops : String) : String := runWith (κ := Coarse) natVal (fun p _ v => v + p) toString (parseOps ops)
+@[export im_run_ci] def runCI (ops : String) : String := runWith (κ := CI) natVal (fun p _ v => v + p) toString (parseOps ops)
 
 /-- Array values that grow from the previous value. -/
 @[export im_run_arrays]
 def runArrays (ops : String) : String :=
-  runWith (κ := String) (fun v m k => (m.getD k #[]).push v) (fun xs => toString xs.toList) (parseOps ops)
+  runWith (κ := String) (fun v m k => (m.getD k #[]).push v) (fun p _ xs => xs.push p) (fun xs => toString xs.toList) (parseOps ops)
 
 /-- Map values: each insert updates the inner map, which is shared with the old outer map. -/
 @[export im_run_maps]
 def runMaps (ops : String) : String :=
   runWith (κ := Nat) (fun v m k => (m.getD k Map.empty).insert (v % 7) v |>.erase (v % 5))
+    (fun p _ inner => (inner.insert (p % 11) p).filter (fun k _ => k != p % 3))
     (fun inner => showEntries toString inner.toList) (parseOps ops)
 
 /-- Persistence: every version is kept and read again after later versions were made from it. -/

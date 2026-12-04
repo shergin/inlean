@@ -33,22 +33,43 @@ const CONTAINS: u64 = 6;
 const SNAPSHOT: u64 = 7;
 const REBUILD_LIST: u64 = 8;
 const REBUILD_ARRAY: u64 = 9;
+const FILTER: u64 = 10;
+const MAP_VALUES_SHOWN: u64 = 11;
+const MAP_VALUES_SHARED: u64 = 12;
+const MODIFY: u64 = 13;
+const ALTER: u64 = 14;
+const INSERT_MANY: u64 = 15;
 
 /// `count` operations over keys `0..keys`, in phases that alternate between growing the map
 /// and erasing most of it, so that erased slots come to outnumber live ones (compaction).
 fn ops(rng: &mut Rng, count: usize, keys: u64) -> String {
     let mut out = Vec::new();
+    let mut after_filter = 0;
     for i in 0..count {
         let erasing = (i / 120) % 2 == 1;
         let r = rng.next() % 100;
         let code = match r {
+            // Right after a filter: insert keys again, most of which it removed.
+            _ if after_filter > 0 => {
+                after_filter -= 1;
+                INSERT
+            }
             _ if i % 11 == 10 => SNAPSHOT,
             0 => REBUILD_LIST,
             1 => REBUILD_ARRAY,
-            2..=11 => GET,
-            12..=16 => CONTAINS,
+            2 | 3 => {
+                after_filter = 6;
+                FILTER
+            }
+            4 => MAP_VALUES_SHOWN,
+            5 => MAP_VALUES_SHARED,
+            6..=8 => MODIFY,
+            9..=11 => ALTER,
+            12 | 13 => INSERT_MANY,
+            14..=21 => GET,
+            22..=25 => CONTAINS,
             _ if erasing && r < 80 => ERASE,
-            _ if !erasing && r < 25 => ERASE,
+            _ if !erasing && r < 35 => ERASE,
             _ => INSERT,
         };
         out.push(format!("{code},{},{}", rng.next() % keys, rng.next() % 1000));
