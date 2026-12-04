@@ -244,10 +244,13 @@ The types in an export's signature are what "seamless" means in practice.
 | `Array α`, `List α` | `&[T]` | `Vec<T>` |
 | `Option α` | `Option<T>` | `Option<T>` |
 | `α × β` | `(A, B)` | `(A, B)` |
+| `Except ε α` | `Result<T, E>` | `Result<T, E>` |
 | `Std.HashMap κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
 
-Nested types use the result form (`Array String` is `&[String]`).
+Nested types use the result form (`Array String` is `&[String]`). `Unit` inside another type
+is `()`, so `Except String Unit` is `Result<(), String>`. Lean names the error type of `Except`
+first and Rust names it last; the generated signature follows Rust.
 
 The direction is interoperation with the types Rust programs already use, so several Lean
 types share one Rust type: `Array` and `List` are both `Vec`, and `ByteArray` and
