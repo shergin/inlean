@@ -10,8 +10,9 @@
 //! * A self tail call becomes a reassignment of the parameters and `continue` of a loop
 //!   around the function body.
 //!
-//! Only functions over unboxed scalars are translated so far. Anything that needs a heap
-//! object is reported as [`Unsupported`] rather than translated.
+//! A snippet whose functions use only unboxed scalars is translated to safe Rust. Otherwise
+//! every function of the snippet is an `unsafe fn` over the runtime's objects, with the
+//! reference counting Lean's compiler inserted, exactly as the C emitter would write it.
 
 use crate::ir::{Arg, Block, Decl, DeclKind, Export, Expr, JoinPoint, LeanTy, Module, Param, Stmt, Terminator, Ty, Var};
 use std::collections::HashMap;
@@ -89,17 +90,22 @@ fn first_failure<'a>(
 /// translated usually fails in several of them at once. Each exported function is reported
 /// once, with the first reason on the way from it.
 pub fn emit(module: &Module, module_name: &str, runtime: &str) -> Result<String, Vec<Unsupported>> {
+    // Safe Rust if the snippet allows it; the object runtime otherwise.
+    emit_as(module, module_name, runtime, false).or_else(|_| emit_as(module, module_name, runtime, true))
+}
+
+fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> Result<String, Vec<Unsupported>> {
     let mut translated: HashMap<&str, Result<String, String>> = HashMap::new();
     for decl in &module.decls {
         if let DeclKind::Fn(body) = &decl.kind {
-            translated.insert(&decl.sym, FnEmitter::new(module, decl).function(body));
+            translated.insert(&decl.sym, FnEmitter::new(module, decl, objects).function(body));
         }
     }
     let mut errors = Vec::new();
     let mut wrappers = String::new();
     for export in &module.exports {
         // A signature that cannot cross into Rust is the clearer thing to report.
-        let result = wrapper(module, export, module_name).and_then(|code| {
+        let result = wrapper(module, export, module_name, runtime, objects).and_then(|code| {
             match first_failure(module, &translated, &export.sym) {
                 None => Ok(code),
                 // A constant Lean lifted out of the function is part of the function as written.
@@ -132,8 +138,8 @@ pub fn emit(module: &Module, module_name: &str, runtime: &str) -> Result<String,
     if !functions.is_empty() {
         out.push_str("#[doc(hidden)]\n");
         out.push_str(
-            "#[allow(dead_code, non_snake_case, unreachable_code, unused_assignments, unused_labels, unused_mut, \
-             unused_parens, unused_variables, clippy::all)]\n",
+            "#[allow(dead_code, non_snake_case, non_upper_case_globals, unreachable_code, unsafe_op_in_unsafe_fn, \
+             unused_assignments, unused_labels, unused_mut, unused_parens, unused_unsafe, unused_variables, clippy::all)]\n",
         );
         let _ = writeln!(out, "mod {module_name} {{");
         let _ = writeln!(out, "    pub use {runtime} as rt;");
@@ -144,16 +150,12 @@ pub fn emit(module: &Module, module_name: &str, runtime: &str) -> Result<String,
     Ok(out)
 }
 
-fn needs_objects(what: &str) -> String {
-    format!("uses {what}, which needs Lean's heap objects; only code over fixed-width integers, `Bool`, `Char` and floats is translated so far")
+fn unavailable(what: &str) -> String {
+    format!("uses {what}, which the runtime does not provide yet")
 }
 
-/// The Rust type of a variable of IR type `ty`.
-fn rust_ty(ty: Ty) -> Result<&'static str, String> {
-    match ty {
-        Ty::Erased => Ok("()"),
-        _ => ty.scalar().ok_or_else(|| needs_objects(&format!("a value of IR type `{}`", ty.lean_name()))),
-    }
+fn needs_objects(what: &str) -> String {
+    format!("uses {what}, which needs Lean's heap objects; only code over fixed-width integers, `Bool`, `Char` and floats is translated so far")
 }
 
 fn indent(level: usize) -> String {
@@ -204,33 +206,80 @@ fn has_self_tail_call(block: &Block, sym: &str) -> bool {
 struct FnEmitter<'a> {
     module: &'a Module,
     decl: &'a Decl,
+    /// Whether values may be heap objects. Without it the output is safe Rust.
+    objects: bool,
     out: String,
-    /// `Nat` literals small enough to live in a tagged pointer, by variable. They are not
-    /// emitted; a call that only converts one to a machine integer is folded instead.
+    /// In safe Rust only: `Nat` literals small enough to live in a tagged pointer, by
+    /// variable. They are not emitted; a call that only converts one to a machine integer is
+    /// folded instead.
     nat_literals: HashMap<Var, String>,
     /// Join points that a `jmp` at the current position may target, with their parameters.
     join_points: Vec<(JoinPoint, &'a [Param])>,
 }
 
+/// The suffix of the runtime's accessors for a scalar field of this type.
+fn field_kind(ty: Ty) -> Option<&'static str> {
+    Some(match ty {
+        Ty::U8 => "uint8",
+        Ty::U16 => "uint16",
+        Ty::U32 => "uint32",
+        Ty::U64 => "uint64",
+        Ty::F64 => "float",
+        Ty::F32 => "float32",
+        _ => return None,
+    })
+}
+
 impl<'a> FnEmitter<'a> {
-    fn new(module: &'a Module, decl: &'a Decl) -> Self {
-        FnEmitter { module, decl, out: String::new(), nat_literals: HashMap::new(), join_points: Vec::new() }
+    fn new(module: &'a Module, decl: &'a Decl, objects: bool) -> Self {
+        FnEmitter { module, decl, objects, out: String::new(), nat_literals: HashMap::new(), join_points: Vec::new() }
+    }
+
+    /// The Rust type of a variable of IR type `ty`.
+    fn ty(&self, ty: Ty) -> Result<&'static str, String> {
+        match ty {
+            _ if ty.scalar().is_some() => Ok(ty.scalar().unwrap_or_default()),
+            Ty::Struct | Ty::Union => Err("uses an unboxed structure, which is not translated".to_owned()),
+            // In C a proof or a type is passed as a dummy object, which keeps every function
+            // callable through a closure. Safe Rust has no closures to serve and uses `()`.
+            Ty::Erased if !self.objects => Ok("()"),
+            _ if self.objects => Ok("rt::Obj"),
+            _ => Err(needs_objects(&format!("a value of IR type `{}`", ty.lean_name()))),
+        }
+    }
+
+    fn is_object(ty: Ty) -> bool {
+        ty.scalar().is_none()
     }
 
     fn function(mut self, body: &'a Block) -> Result<String, String> {
         let looped = has_self_tail_call(body, &self.decl.sym);
         let mut params = Vec::new();
         for p in self.decl.params.iter().filter(|p| p.ty != Ty::Void) {
-            params.push(format!("{}x_{}: {}", if looped { "mut " } else { "" }, p.var, rust_ty(p.ty)?));
+            params.push(format!("{}x_{}: {}", if looped { "mut " } else { "" }, p.var, self.ty(p.ty)?));
         }
-        let ret = rust_ty(self.decl.ret)?;
-        let _ = writeln!(self.out, "    pub fn {}({}) -> {ret} {{", self.decl.sym, params.join(", "));
-        if looped {
-            let _ = writeln!(self.out, "        'start: loop {{");
-            self.block(body, 3)?;
-            let _ = writeln!(self.out, "        }}");
+        let ret = self.ty(self.decl.ret)?;
+        let qualifier = if self.objects { "unsafe " } else { "" };
+        let _ = writeln!(self.out, "    pub {qualifier}fn {}({}) -> {ret} {{", self.decl.sym, params.join(", "));
+        // An object constant is computed once and then shared, as Lean's own code does.
+        let constant = self.objects && params.is_empty() && Self::is_object(self.decl.ret);
+        let level = if constant {
+            let _ = writeln!(self.out, "        static VALUE: rt::Constant = rt::Constant::new();");
+            let _ = writeln!(self.out, "        unsafe fn init() -> rt::Obj {{");
+            3
         } else {
-            self.block(body, 2)?;
+            2
+        };
+        if looped {
+            let _ = writeln!(self.out, "{}'start: loop {{", indent(level));
+            self.block(body, level + 1)?;
+            let _ = writeln!(self.out, "{}}}", indent(level));
+        } else {
+            self.block(body, level)?;
+        }
+        if constant {
+            let _ = writeln!(self.out, "        }}");
+            let _ = writeln!(self.out, "        VALUE.get(init)");
         }
         let _ = writeln!(self.out, "    }}");
         Ok(self.out)
@@ -247,7 +296,7 @@ impl<'a> FnEmitter<'a> {
                 Stmt::JoinPoint(j, params, body) => {
                     // The rest of this block is the scope that may jump to `j`.
                     let names: Vec<String> = params.iter().map(|p| format!("x_{}", p.var)).collect();
-                    let types = params.iter().map(|p| rust_ty(p.ty).map(str::to_owned)).collect::<Result<Vec<_>, _>>()?;
+                    let types = params.iter().map(|p| self.ty(p.ty).map(str::to_owned)).collect::<Result<Vec<_>, _>>()?;
                     let _ = writeln!(self.out, "{ind}let {}: {} = 'j_{j}: {{", tuple(&names), tuple(&types));
                     self.join_points.push((*j, params));
                     self.statements(&stmts[i + 1..], term, level + 1)?;
@@ -263,11 +312,40 @@ impl<'a> FnEmitter<'a> {
                     return self.tail_call(args, level);
                 }
                 Stmt::Let(x, ty, expr) => self.let_(*x, *ty, expr, level)?,
-                Stmt::Set(..) | Stmt::SetTag(..) | Stmt::USet(..) | Stmt::SSet(..) => {
-                    return Err(needs_objects("an in-place update of a structure"));
+                _ if !self.objects => {
+                    return Err(needs_objects(match stmt {
+                        Stmt::Inc { .. } | Stmt::Dec { .. } | Stmt::Del(..) => "a reference count",
+                        _ => "an in-place update of a structure",
+                    }));
                 }
-                Stmt::Inc { .. } | Stmt::Dec { .. } | Stmt::Del(..) => {
-                    return Err(needs_objects("a reference count"));
+                Stmt::Set(x, i, value) => {
+                    let _ = writeln!(self.out, "{ind}rt::ctor_set(x_{x}, {i}, {});", self.arg(*value, Ty::TObj)?);
+                }
+                Stmt::SetTag(x, tag) => {
+                    let _ = writeln!(self.out, "{ind}rt::ctor_set_tag(x_{x}, {tag});");
+                }
+                Stmt::USet(x, slot, value) => {
+                    let _ = writeln!(self.out, "{ind}rt::ctor_set_usize(x_{x}, {slot}, x_{value});");
+                }
+                Stmt::SSet(x, slots, offset, value, ty) => {
+                    let kind = field_kind(*ty).ok_or("stores a scalar field of an unexpected type")?;
+                    let _ = writeln!(self.out, "{ind}rt::ctor_set_{kind}(x_{x}, {slots}, {offset}, x_{value});");
+                }
+                // A persistent object is not counted.
+                Stmt::Inc { persistent: true, .. } | Stmt::Dec { persistent: true, .. } => {}
+                Stmt::Inc { var, n, check, .. } => {
+                    let name = if *check { "inc" } else { "inc_ref" };
+                    let _ = match n {
+                        1 => writeln!(self.out, "{ind}rt::{name}(x_{var});"),
+                        _ => writeln!(self.out, "{ind}rt::{name}_n(x_{var}, {n});"),
+                    };
+                }
+                Stmt::Dec { var, check, .. } => {
+                    let name = if *check { "dec" } else { "dec_ref" };
+                    let _ = writeln!(self.out, "{ind}rt::{name}(x_{var});");
+                }
+                Stmt::Del(x) => {
+                    let _ = writeln!(self.out, "{ind}rt::free_object(x_{x});");
                 }
             }
         }
@@ -276,19 +354,100 @@ impl<'a> FnEmitter<'a> {
 
     fn let_(&mut self, x: Var, ty: Ty, expr: &Expr, level: usize) -> Result<(), String> {
         let ind = indent(level);
-        match expr {
-            Expr::Num(digits) if ty.is_int() => {
-                let _ = writeln!(self.out, "{ind}let x_{x}: {} = {digits};", rust_ty(ty)?);
-            }
-            Expr::Num(digits) if ty == Ty::Tagged => {
+        let value = match expr {
+            Expr::Num(digits) if ty.is_int() => digits.clone(),
+            Expr::Num(digits) if !self.objects && ty == Ty::Tagged => {
                 self.nat_literals.insert(x, digits.clone());
+                return Ok(());
             }
             Expr::Fap(callee, args) => {
                 let callee = self.module.decl(callee).ok_or_else(|| format!("refers to `{callee}`, which Lean did not report"))?;
-                let value = self.call(callee, args)?;
-                let _ = writeln!(self.out, "{ind}let x_{x}: {} = {value};", rust_ty(ty)?);
+                self.call(callee, args)?
             }
-            other => return Err(needs_objects(describe(other))),
+            other if !self.objects => return Err(needs_objects(describe(other))),
+            // As in C: a literal below 2^32 is built from a machine integer, a larger one from its digits.
+            Expr::Num(digits) => match digits.parse::<u32>() {
+                Ok(small) => format!("rt::nat::unsigned_to_nat({small})"),
+                Err(_) => format!("rt::nat::cstr_to_nat({digits:?})"),
+            },
+            Expr::Str(_) => return Err(unavailable("a string")),
+            Expr::Ctor(ctor, args) if ctor.size == 0 && ctor.usize == 0 && ctor.ssize == 0 && args.is_empty() => {
+                format!("rt::box_({})", ctor.cidx)
+            }
+            Expr::Ctor(ctor, args) => {
+                let _ = writeln!(
+                    self.out,
+                    "{ind}let x_{x}: rt::Obj = rt::alloc_ctor({}, {}, {}, {});",
+                    ctor.cidx, ctor.size, ctor.usize, ctor.ssize
+                );
+                return self.set_fields(x, args, level);
+            }
+            Expr::Reset(fields, y) => format!("rt::reset(x_{y}, {fields})"),
+            Expr::Reuse(y, ctor, update_tag, args) => {
+                let _ = writeln!(
+                    self.out,
+                    "{ind}let x_{x}: rt::Obj = rt::reuse(x_{y}, {}, {}, {}, {}, {update_tag});",
+                    ctor.cidx, ctor.size, ctor.usize, ctor.ssize
+                );
+                return self.set_fields(x, args, level);
+            }
+            Expr::Proj(i, y) => format!("rt::ctor_get(x_{y}, {i})"),
+            Expr::UProj(slot, y) => format!("rt::ctor_get_usize(x_{y}, {slot})"),
+            Expr::SProj(slots, offset, y) => {
+                let kind = field_kind(ty).ok_or("reads a scalar field of an unexpected type")?;
+                format!("rt::ctor_get_{kind}(x_{y}, {slots}, {offset})")
+            }
+            Expr::Pap(callee, args) => {
+                let callee = self.module.decl(callee).ok_or_else(|| format!("refers to `{callee}`, which Lean did not report"))?;
+                let arity = callee.params.len();
+                let uniform = callee.params.iter().all(|p| Self::is_object(p.ty)) && Self::is_object(callee.ret);
+                if !matches!(callee.kind, DeclKind::Fn(_)) || !uniform {
+                    return Err(format!("makes a closure of `{}`, which is not a function over objects", callee.name));
+                }
+                if arity > 16 {
+                    return Err(format!("makes a closure of `{}`, which takes more than 16 arguments", callee.name));
+                }
+                let signature = vec!["rt::Obj"; arity].join(", ");
+                let _ = writeln!(
+                    self.out,
+                    "{ind}let x_{x}: rt::Obj = rt::alloc_closure({} as unsafe fn({signature}) -> rt::Obj as *const (), {arity}, {});",
+                    callee.sym,
+                    args.len()
+                );
+                for (i, arg) in args.iter().enumerate() {
+                    let _ = writeln!(self.out, "{ind}rt::closure_set(x_{x}, {i}, {});", self.arg(*arg, Ty::TObj)?);
+                }
+                return Ok(());
+            }
+            Expr::Ap(f, args) => {
+                let rendered = args.iter().map(|a| self.arg(*a, Ty::TObj)).collect::<Result<Vec<_>, _>>()?;
+                format!("rt::apply(x_{f}, &[{}])", rendered.join(", "))
+            }
+            Expr::Box(from, y) => match from {
+                Ty::U32 => format!("rt::box_uint32(x_{y})"),
+                Ty::U64 => format!("rt::box_uint64(x_{y})"),
+                Ty::Usize => format!("rt::box_usize(x_{y})"),
+                Ty::F64 => format!("rt::box_float(x_{y})"),
+                Ty::F32 => format!("rt::box_float32(x_{y})"),
+                _ => format!("rt::box_(x_{y} as usize)"),
+            },
+            Expr::Unbox(y) => match ty {
+                Ty::U32 => format!("rt::unbox_uint32(x_{y})"),
+                Ty::U64 => format!("rt::unbox_uint64(x_{y})"),
+                Ty::Usize => format!("rt::unbox_usize(x_{y})"),
+                Ty::F64 => format!("rt::unbox_float(x_{y})"),
+                Ty::F32 => format!("rt::unbox_float32(x_{y})"),
+                _ => format!("rt::unbox(x_{y}) as {}", self.ty(ty)?),
+            },
+            Expr::IsShared(y) => format!("(!rt::is_exclusive(x_{y})) as u8"),
+        };
+        let _ = writeln!(self.out, "{ind}let x_{x}: {} = {value};", self.ty(ty)?);
+        Ok(())
+    }
+
+    fn set_fields(&mut self, x: Var, args: &[Arg], level: usize) -> Result<(), String> {
+        for (i, arg) in args.iter().enumerate() {
+            let _ = writeln!(self.out, "{}rt::ctor_set(x_{x}, {i}, {});", indent(level), self.arg(*arg, Ty::TObj)?);
         }
         Ok(())
     }
@@ -298,6 +457,7 @@ impl<'a> FnEmitter<'a> {
         match arg {
             Arg::Var(v) if self.nat_literals.contains_key(&v) => Err(needs_objects("a `Nat` value")),
             Arg::Var(v) => Ok(format!("x_{v}")),
+            Arg::Erased if self.objects => Ok("rt::box_(0)".to_owned()),
             Arg::Erased if expected == Ty::Erased => Ok("()".to_owned()),
             Arg::Erased => Err(needs_objects(&format!("an erased value passed as `{}`", expected.lean_name()))),
         }
@@ -307,9 +467,9 @@ impl<'a> FnEmitter<'a> {
         if args.len() != callee.params.len() {
             return Err(format!("calls `{}` with {} arguments instead of {}", callee.name, args.len(), callee.params.len()));
         }
-        if matches!(callee.name.as_str(), "Float.ofScientific" | "Float32.ofScientific") {
+        if !self.objects && matches!(callee.name.as_str(), "Float.ofScientific" | "Float32.ofScientific") {
             // What the user wrote is `0.5`; Lean builds it from `Nat` values at run time.
-            return Err("uses a float literal, which cannot be translated yet".to_owned());
+            return Err(needs_objects("a float literal"));
         }
         let pairs = callee.params.iter().zip(args);
         match &callee.kind {
@@ -317,9 +477,12 @@ impl<'a> FnEmitter<'a> {
                 if let Some(folded) = self.fold_of_nat(symbol, args) {
                     return Ok(folded);
                 }
-                let path = inlean_runtime::scalar::resolve(symbol).ok_or_else(|| {
+                let path = inlean_runtime::resolve(symbol).ok_or_else(|| {
                     format!("calls `{}` (`{symbol}` in Lean's runtime), which is not available yet", callee.name)
                 })?;
+                if !self.objects && !path.starts_with("scalar::") {
+                    return Err(needs_objects(&format!("`{}`", callee.name)));
+                }
                 // As in C: proofs and types are not passed to runtime functions.
                 let rendered = pairs
                     .filter(|(p, _)| !matches!(p.ty, Ty::Erased | Ty::Void))
@@ -363,7 +526,7 @@ impl<'a> FnEmitter<'a> {
         let _ = writeln!(self.out, "{ind}{{");
         for (i, (p, a)) in params.iter().zip(args).enumerate() {
             if p.ty != Ty::Void {
-                let _ = writeln!(self.out, "{ind}    let t_{i}: {} = {};", rust_ty(p.ty)?, self.arg(*a, p.ty)?);
+                let _ = writeln!(self.out, "{ind}    let t_{i}: {} = {};", self.ty(p.ty)?, self.arg(*a, p.ty)?);
             }
         }
         for (i, p) in params.iter().enumerate() {
@@ -396,13 +559,15 @@ impl<'a> FnEmitter<'a> {
                 let _ = writeln!(self.out, "{ind}rt::unreachable();");
             }
             Terminator::Case { var, ty, alts } => {
-                if !ty.is_int() {
-                    return Err(needs_objects("a `match` on a value that is not a plain enumeration"));
-                }
+                let scrutinee = match ty {
+                    _ if ty.is_int() => format!("x_{var}"),
+                    _ if self.objects => format!("rt::obj_tag(x_{var})"),
+                    _ => return Err(needs_objects("a `match` on a value that is not a plain enumeration")),
+                };
                 // As in C: without an explicit default, the last alternative is the default.
                 let default = alts.iter().position(|(cidx, _)| cidx.is_none()).or(alts.len().checked_sub(1));
                 let default = default.ok_or("has a `case` without alternatives")?;
-                let _ = writeln!(self.out, "{ind}match x_{var} {{");
+                let _ = writeln!(self.out, "{ind}match {scrutinee} {{");
                 for (i, (cidx, body)) in alts.iter().enumerate() {
                     if i == default {
                         continue;
@@ -422,14 +587,22 @@ impl<'a> FnEmitter<'a> {
     }
 }
 
-/// How a Lean type appears in the signature of a Rust wrapper.
+/// How a Lean type appears in the signature of a Rust wrapper. In the templates `{}` is
+/// the value and `{rt}` the path of the runtime.
 struct Surface {
-    rust: &'static str,
+    /// The Rust type of a parameter.
+    param: &'static str,
+    /// The Rust type of a result.
+    result: &'static str,
     /// The IR type the compiler uses for it.
     ir: Ty,
-    /// Converts a Rust value to its IR form; `{}` is the value.
-    to_ir: &'static str,
-    /// Converts an IR value to Rust; `{}` is the value.
+    /// A statement that prepares a parameter before the call, if one is needed.
+    prepare: &'static str,
+    /// The IR value to pass when the Lean function takes ownership of the argument.
+    owned: &'static str,
+    /// The IR value to pass when the Lean function borrows the argument.
+    borrowed: &'static str,
+    /// Converts the IR result to Rust.
     from_ir: &'static str,
 }
 
@@ -438,28 +611,46 @@ fn surface(ty: &LeanTy) -> Option<Surface> {
     if !args.is_empty() {
         return None;
     }
-    let same = |rust, ir| Surface { rust, ir, to_ir: "{}", from_ir: "{}" };
+    let scalar = |rust, ir, to_ir, from_ir| Surface {
+        param: rust,
+        result: rust,
+        ir,
+        prepare: "",
+        owned: to_ir,
+        borrowed: to_ir,
+        from_ir,
+    };
     Some(match name.as_str() {
-        "UInt8" => same("u8", Ty::U8),
-        "UInt16" => same("u16", Ty::U16),
-        "UInt32" => same("u32", Ty::U32),
-        "UInt64" => same("u64", Ty::U64),
-        "USize" => same("usize", Ty::Usize),
-        "Float" => same("f64", Ty::F64),
-        "Float32" => same("f32", Ty::F32),
-        "Int8" => Surface { rust: "i8", ir: Ty::U8, to_ir: "{} as u8", from_ir: "{} as i8" },
-        "Int16" => Surface { rust: "i16", ir: Ty::U16, to_ir: "{} as u16", from_ir: "{} as i16" },
-        "Int32" => Surface { rust: "i32", ir: Ty::U32, to_ir: "{} as u32", from_ir: "{} as i32" },
-        "Int64" => Surface { rust: "i64", ir: Ty::U64, to_ir: "{} as u64", from_ir: "{} as i64" },
-        "ISize" => Surface { rust: "isize", ir: Ty::Usize, to_ir: "{} as usize", from_ir: "{} as isize" },
-        "Bool" => Surface { rust: "bool", ir: Ty::U8, to_ir: "{} as u8", from_ir: "{} != 0" },
-        "Char" => Surface { rust: "char", ir: Ty::U32, to_ir: "{} as u32", from_ir: "rt::char_of_u32({})" },
+        "UInt8" => scalar("u8", Ty::U8, "{}", "{}"),
+        "UInt16" => scalar("u16", Ty::U16, "{}", "{}"),
+        "UInt32" => scalar("u32", Ty::U32, "{}", "{}"),
+        "UInt64" => scalar("u64", Ty::U64, "{}", "{}"),
+        "USize" => scalar("usize", Ty::Usize, "{}", "{}"),
+        "Float" => scalar("f64", Ty::F64, "{}", "{}"),
+        "Float32" => scalar("f32", Ty::F32, "{}", "{}"),
+        "Int8" => scalar("i8", Ty::U8, "{} as u8", "{} as i8"),
+        "Int16" => scalar("i16", Ty::U16, "{} as u16", "{} as i16"),
+        "Int32" => scalar("i32", Ty::U32, "{} as u32", "{} as i32"),
+        "Int64" => scalar("i64", Ty::U64, "{} as u64", "{} as i64"),
+        "ISize" => scalar("isize", Ty::Usize, "{} as usize", "{} as isize"),
+        "Bool" => scalar("bool", Ty::U8, "{} as u8", "{} != 0"),
+        "Char" => scalar("char", Ty::U32, "{} as u32", "{rt}::char_of_u32({})"),
+        // Anything that converts to a `Nat` is accepted: an unsigned integer, a `Nat`, a `&Nat`.
+        "Nat" => Surface {
+            param: "impl ::core::convert::Into<{rt}::Nat>",
+            result: "{rt}::Nat",
+            ir: Ty::TObj,
+            prepare: "let {}: {rt}::Nat = {}.into();",
+            owned: "{}.into_raw()",
+            borrowed: "{}.as_raw()",
+            from_ir: "{rt}::Nat::from_raw({})",
+        },
         _ => return None,
     })
 }
 
 const SUPPORTED_TYPES: &str =
-    "UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int32, Int64, ISize, Bool, Char, Float and Float32";
+    "UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int32, Int64, ISize, Bool, Char, Float, Float32 and Nat";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -474,7 +665,7 @@ fn is_plain_identifier(name: &str) -> bool {
     first_ok && name != "_" && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !KEYWORDS.contains(&name)
 }
 
-fn wrapper(module: &Module, export: &Export, module_name: &str) -> Result<String, String> {
+fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, objects: bool) -> Result<String, String> {
     let decl = module.decl(&export.sym).ok_or("is exported but Lean did not report its code")?;
     if !is_plain_identifier(&export.export) {
         return Err(format!("is exported as `{}`, which is not a usable Rust function name", export.export));
@@ -482,7 +673,10 @@ fn wrapper(module: &Module, export: &Export, module_name: &str) -> Result<String
     if export.params.len() != decl.params.len() {
         return Err("does not take its arguments the way its type says; write every argument before the colon".to_owned());
     }
-    let mut params = Vec::new();
+    let fill = |template: &str, value: &str| template.replace("{rt}", runtime).replace("{}", value);
+    let mut params: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut prepare = Vec::new();
     let mut args = Vec::new();
     let mut signature = String::new();
     for (i, (param, ir)) in export.params.iter().zip(&decl.params).enumerate() {
@@ -513,10 +707,13 @@ fn wrapper(module: &Module, export: &Export, module_name: &str) -> Result<String
                 surface.ir.lean_name()
             ));
         }
-        let taken = |name: &str| params.iter().any(|p: &String| p.split(':').next() == Some(name));
-        let name = if is_plain_identifier(&param.name) && !taken(&param.name) { param.name.clone() } else { format!("arg{i}") };
-        params.push(format!("{name}: {}", surface.rust));
-        args.push(surface.to_ir.replace("{}", &name));
+        let name = if is_plain_identifier(&param.name) && !names.contains(&param.name) { param.name.clone() } else { format!("arg{i}") };
+        params.push(format!("{name}: {}", fill(surface.param, &name)));
+        if !surface.prepare.is_empty() {
+            prepare.push(fill(surface.prepare, &name));
+        }
+        args.push(fill(if ir.borrow { surface.borrowed } else { surface.owned }, &name));
+        names.push(name);
     }
     let result = surface(&export.ret).ok_or_else(|| {
         format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", export.ret_pp)
@@ -533,11 +730,24 @@ fn wrapper(module: &Module, export: &Export, module_name: &str) -> Result<String
     }
     let lean_signature = format!(" Lean: `{}{signature} : {}`", export.decl, export.ret_pp);
     let _ = writeln!(out, "#[doc = {lean_signature:?}]");
-    let _ = writeln!(out, "pub fn {}({}) -> {} {{", export.export, params.join(", "), result.rust);
-    let _ = writeln!(out, "    #[allow(unused_imports)]");
-    let _ = writeln!(out, "    use {module_name}::rt;");
-    let _ = writeln!(out, "    let result = {module_name}::{}({});", decl.sym, args.join(", "));
-    let _ = writeln!(out, "    {}", result.from_ir.replace("{}", "result"));
+    let _ = writeln!(out, "pub fn {}({}) -> {} {{", export.export, params.join(", "), fill(result.result, ""));
+    for statement in &prepare {
+        let _ = writeln!(out, "    {statement}");
+    }
+    let call = format!("{module_name}::{}({})", decl.sym, args.join(", "));
+    let converted = fill(result.from_ir, "result");
+    if objects {
+        // The Lean function takes the references passed here and returns one that the
+        // result's Rust type takes over, as the reference counts in its body assume.
+        let _ = writeln!(out, "    #[allow(unused_unsafe)]");
+        let _ = writeln!(out, "    unsafe {{");
+        let _ = writeln!(out, "        let result = {call};");
+        let _ = writeln!(out, "        {converted}");
+        let _ = writeln!(out, "    }}");
+    } else {
+        let _ = writeln!(out, "    let result = {call};");
+        let _ = writeln!(out, "    {converted}");
+    }
     let _ = writeln!(out, "}}");
     Ok(out)
 }

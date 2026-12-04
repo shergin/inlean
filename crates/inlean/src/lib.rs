@@ -17,6 +17,7 @@
 //! ```
 
 pub use inlean_macros::{lean, lean_file};
+pub use inlean_runtime::{Nat, ParseNatError, TooLarge};
 
 /// The runtime that generated code calls. Not a public API.
 #[doc(hidden)]

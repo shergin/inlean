@@ -8,7 +8,26 @@
 //! This crate is an implementation detail of `inlean`. Its API follows Lean's runtime, not
 //! Rust conventions, and changes with the pinned Lean release.
 
+mod bignum;
+pub mod nat;
+mod object;
 pub mod scalar;
+mod types;
+
+pub use object::*;
+pub use types::{Nat, ParseNatError, TooLarge};
+
+/// Resolves the name of a function of Lean's C runtime, such as `lean_nat_add`, to the Rust
+/// path of its port relative to this crate, such as `nat::nat_add`.
+///
+/// Returns `None` for a function this crate does not provide.
+pub fn resolve(c_symbol: &str) -> Option<String> {
+    if let Some(path) = scalar::resolve(c_symbol) {
+        return Some(path);
+    }
+    let name = c_symbol.strip_prefix("lean_")?;
+    nat::OPS.contains(&name).then(|| format!("nat::{name}"))
+}
 
 /// Lean's `unreachable` instruction: a point the Lean compiler proved cannot be reached.
 #[cold]
