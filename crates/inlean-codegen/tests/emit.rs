@@ -72,11 +72,11 @@ fn module(exports: &[String], decls: &[String]) -> Module {
 }
 
 fn emit_ok(module: &Module) -> String {
-    emit(module, "__m", "crate::inlean_runtime").unwrap_or_else(|e| panic!("emit failed: {e:?}"))
+    emit(module, "__m", "::inlean_runtime").unwrap_or_else(|e| panic!("emit failed: {e:?}"))
 }
 
 fn emit_err(module: &Module) -> Vec<Unsupported> {
-    match emit(module, "__m", "crate::inlean_runtime") {
+    match emit(module, "__m", "::inlean_runtime") {
         Ok(code) => panic!("emit should have failed, produced:\n{code}"),
         Err(errors) => errors,
     }
@@ -86,28 +86,57 @@ fn emit_err(module: &Module) -> Vec<Unsupported> {
 // Compiling and running generated code
 // ---------------------------------------------------------------------------------------
 
-fn runtime_lib() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../inlean-runtime/src/lib.rs").canonicalize().unwrap()
+fn rustc() -> String {
+    std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned())
+}
+
+/// The runtime crate, compiled once per test process as an rlib with debug assertions (so
+/// that `live_objects` counts), for generated code to link against.
+fn runtime_rlib() -> &'static Path {
+    static RLIB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    RLIB.get_or_init(|| {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../inlean-runtime/src/lib.rs");
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("emit-runtime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rlib = dir.join("libinlean_runtime.rlib");
+        let output = Command::new(rustc())
+            .args(["--edition", "2021", "--crate-type", "rlib", "--crate-name", "inlean_runtime", "-C", "debug-assertions", "-o"])
+            .arg(&rlib)
+            .arg(&source)
+            .output()
+            .expect("cannot run rustc");
+        assert!(output.status.success(), "the runtime does not compile:\n{}", String::from_utf8_lossy(&output.stderr));
+        rlib
+    })
 }
 
 /// Compiles `code` (the output of `emit`) with `main_body` as the body of `main`, and runs
 /// it. Panics with the compiler's output or the program's output on failure.
 fn run(code: &str, main_body: &str) {
+    run_with(code, main_body, &["-A", "unused_imports"]);
+}
+
+/// Like `run`, with every warning an error, `unused_imports` included.
+fn run_strict(code: &str, main_body: &str) {
+    run_with(code, main_body, &[]);
+}
+
+fn run_with(code: &str, main_body: &str, extra: &[&str]) {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let rlib = runtime_rlib();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("emit-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
     std::fs::create_dir_all(&dir).unwrap();
-    let source = format!(
-        "#[path = {:?}]\npub mod inlean_runtime;\n\n{code}\nfn main() {{\n{main_body}\n}}\n",
-        runtime_lib().display().to_string()
-    );
+    let source = format!("{code}\nfn main() {{\n{main_body}\n}}\n");
     let main = dir.join("main.rs");
     std::fs::write(&main, &source).unwrap();
     let exe = dir.join("main");
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
-    let output = Command::new(rustc)
-        .args(["--edition", "2021", "--crate-type", "bin", "-D", "warnings", "-A", "dead_code", "-o"])
+    let output = Command::new(rustc())
+        .args(["--edition", "2021", "--crate-type", "bin", "-D", "warnings", "-A", "dead_code", "-C", "debug-assertions", "-o"])
         .arg(&exe)
+        .args(extra)
+        .arg("--extern")
+        .arg(format!("inlean_runtime={}", rlib.display()))
         .arg(&main)
         .output()
         .expect("cannot run rustc");
@@ -675,37 +704,60 @@ fn single_error(module: &Module) -> Unsupported {
 }
 
 #[test]
-fn rejects_object_parameter() {
+fn object_parameter_switches_to_object_mode() {
     let m = module(
         &[],
         &[fun("len", "l_len", r#"[[1, "obj", false]]"#, "u32", r#"[["let", 2, "u32", ["num", "0"]], ["ret", 2]]"#)],
     );
-    let e = single_error(&m);
-    assert_eq!(e.decl, "len");
-    assert!(e.message.contains("heap objects") && e.message.contains("`obj`"), "{}", e.message);
+    let code = emit_ok(&m);
+    assert!(code.contains("pub unsafe fn l_len(x_1: rt::Obj) -> u32"), "{code}");
 }
-
 #[test]
-fn rejects_object_result_and_object_expressions() {
-    for (ret, body, needle) in [
-        ("tobj", r#"[["let", 1, "u32", ["num", "0"]], ["ret", 1]]"#, "`tobj`"),
-        ("u32", r#"[["let", 1, "obj", ["str", "hi"]], ["ret", 1]]"#, "a string"),
-        ("u32", r#"[["let", 1, "obj", ["ctor", [0, 2, 0, 0, "Prod.mk"], [null, null]]], ["ret", 1]]"#, "a constructor"),
-        ("u32", r#"[["let", 1, "obj", ["pap", "l_g", []]], ["ret", 1]]"#, "a closure"),
-        ("u32", r#"[["let", 1, "tobj", ["box", "u32", 7]], ["ret", 1]]"#, "boxed"),
-        ("u32", r#"[["let", 1, "u32", ["proj", 0, 7]], ["ret", 1]]"#, "field"),
-        ("u32", r#"[["inc", 7, 1, true, false], ["let", 1, "u32", ["num", "0"]], ["ret", 1]]"#, "reference count"),
-        ("u32", r#"[["let", 1, "tagged", ["num", "5"]], ["ret", 1]]"#, "`Nat`"),
-        ("u32", r#"[["let", 1, "tobj", ["num", "99999999999999999999999"]], ["ret", 1]]"#, "`Nat`"),
-        ("u32", r#"[["case", 7, "tobj", "Option", [[0, [["ret", 7]]], [1, [["ret", 7]]]]]]"#, "match"),
+fn constructs_rejected_in_safe_mode_are_translated_in_object_mode() {
+    for (ret, body) in [
+        ("tobj", r#"[["let", 1, "u32", ["num", "0"]], ["ret", 1]]"#),
+        ("u32", r#"[["let", 1, "obj", ["ctor", [0, 2, 0, 0, "Prod.mk"], [null, null]]], ["let", 2, "u32", ["num", "0"]], ["ret", 2]]"#),
+        ("u32", r#"[["let", 1, "tobj", ["box", "u32", 7]], ["ret", 7]]"#),
+        ("u32", r#"[["inc", 7, 1, true, false], ["ret", 7]]"#),
+        ("tobj", r#"[["let", 1, "tobj", ["num", "5"]], ["ret", 1]]"#),
+        ("tobj", r#"[["let", 1, "tobj", ["num", "99999999999999999999999"]], ["ret", 1]]"#),
     ] {
         let m = module(&[], &[fun("g", "l_g", r#"[[7, "u32", false]]"#, ret, body)]);
-        let e = single_error(&m);
-        assert!(e.message.contains(needle), "{body}: {}", e.message);
-        assert!(e.message.contains("heap objects"), "{body}: {}", e.message);
+        let code = emit(&m, "__m", "::inlean_runtime").unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        assert!(code.contains("pub unsafe fn l_g"), "{body}: {code}");
     }
 }
 
+#[test]
+fn object_mode_still_rejects() {
+    let many = (1..=17).map(|i| format!(r#"[{i}, "obj", false]"#)).collect::<Vec<_>>().join(", ");
+    for (decls, needle) in [
+        (vec![fun("g", "l_g", r#"[[7, "struct", false]]"#, "u32", r#"[["let", 1, "u32", ["num", "0"]], ["ret", 1]]"#)],
+         "unboxed structure"),
+        (vec![fun("g", "l_g", r#"[[7, "u32", false]]"#, "union", r#"[["ret", 7]]"#)], "unboxed structure"),
+        (vec![fun("g", "l_g", r#"[[7, "obj", false]]"#, "obj", r#"[["let", 1, "obj", ["pap", "l_many", [7]]], ["ret", 1]]"#),
+              fun("many", "l_many", &format!("[{many}]"), "obj", r#"[["ret", 1]]"#)],
+         "more than 16 arguments"),
+        (vec![fun("g", "l_g", r#"[[7, "obj", false]]"#, "obj", r#"[["let", 1, "obj", ["pap", "l_s", []]], ["ret", 1]]"#),
+              fun("s", "l_s", r#"[[1, "u32", false]]"#, "u32", r#"[["ret", 1]]"#)],
+         "not a function over objects"),
+        (vec![fun("g", "l_g", r#"[[7, "obj", false]]"#, "obj", r#"[["let", 1, "obj", ["fap", "l_Thing_frob", [7]]], ["ret", 1]]"#),
+              ext("Thing.frob", "l_Thing_frob", r#"[[1, "obj", false]]"#, "obj", Some("lean_thing_frob"))],
+         "calls `Thing.frob` (`lean_thing_frob` in Lean's runtime), which is not available yet"),
+    ] {
+        let e = single_error(&module(&[], &decls));
+        assert!(e.message.contains(needle), "{needle}: {}", e.message);
+    }
+}
+
+/// When neither mode works, the object-mode reason is reported, not "needs heap objects".
+#[test]
+fn object_mode_errors_are_reported() {
+    let m = module(&[], &[fun("g", "l_g", r#"[[7, "obj", false]]"#, "u32", r#"[["let", 1, "union", ["num", "0"]], ["ret", 7]]"#)]);
+    let e = single_error(&m);
+    assert!(!e.message.contains("heap objects"), "{}", e.message);
+    assert!(e.message.contains("unboxed structure"), "{}", e.message);
+}
 #[test]
 fn rejects_unknown_extern() {
     let m = module(
@@ -823,15 +875,19 @@ fn rejects_polymorphic_export() {
 #[test]
 fn rejects_unsupported_parameter_and_result_types() {
     let m = module(
-        &[export("id", "l_id", "a", &[("x", "Nat")], "UInt32")],
+        &[export("id", "l_id", "a", &[("x", "MyStruct")], "UInt32")],
         &[identity_u32()],
     );
     let e = single_error(&m);
-    assert!(e.message.contains("`x : Nat`") && e.message.contains("supported:"), "{}", e.message);
-
-    let m = module(&[export("id", "l_id", "a", &[("x", "UInt32")], "String")], &[identity_u32()]);
+    assert!(e.message.contains("`x : MyStruct`") && e.message.contains("supported:") && e.message.contains("Nat"), "{}", e.message);
+    // `Nat` is supported, but its IR type is an object.
+    let m = module(&[export("id", "l_id", "a", &[("x", "Nat")], "UInt32")], &[identity_u32()]);
     let e = single_error(&m);
-    assert!(e.message.contains("returns `String`"), "{}", e.message);
+    assert!(e.message.contains("IR type `u32` where `Nat` is `tobj`"), "{}", e.message);
+
+    let m = module(&[export("id", "l_id", "a", &[("x", "UInt32")], "MyStruct")], &[identity_u32()]);
+    let e = single_error(&m);
+    assert!(e.message.contains("returns `MyStruct`"), "{}", e.message);
 }
 
 #[test]
@@ -881,6 +937,12 @@ fn zero(name: &str, param_ty: &str) -> String {
     fun(name, &format!("l_{name}"), &format!(r#"[[1, "{param_ty}", false]]"#), "u32", r#"[["let", 2, "u32", ["num", "0"]], ["ret", 2]]"#)
 }
 
+/// A function that fails in both modes: it has a value of an unboxed structure type.
+fn unboxed_struct(name: &str, param_ty: &str) -> String {
+    fun(name, &format!("l_{name}"), &format!(r#"[[1, "{param_ty}", false]]"#), "u32",
+        r#"[["let", 2, "union", ["num", "0"]], ["let", 3, "u32", ["num", "0"]], ["ret", 3]]"#)
+}
+
 fn calls(name: &str, callee: &str) -> String {
     fun(name, &format!("l_{name}"), r#"[[1, "u32", false]]"#, "u32",
         &format!(r#"[["let", 2, "u32", ["fap", "l_{callee}", [1]]], ["ret", 2]]"#))
@@ -901,11 +963,11 @@ fn export_range_is_decoded_and_reported() {
 
 #[test]
 fn signature_error_wins_over_body_error() {
-    // The body takes an object (fails) and the signature has `Nat` (fails): only the signature.
-    let m = module(&[export_at("bad", "bad", &[("x", "Nat")], "UInt32", (2, 4, 2, 7))], &[zero("bad", "tobj")]);
+    // The body uses an unboxed structure (fails) and the signature has `MyStruct` (fails): only the signature.
+    let m = module(&[export_at("bad", "bad", &[("x", "MyStruct")], "UInt32", (2, 4, 2, 7))], &[unboxed_struct("bad", "obj")]);
     let e = single_error(&m);
     assert_eq!(e.decl, "bad");
-    assert!(e.message.contains("`x : Nat`") && e.message.contains("supported:"), "{}", e.message);
+    assert!(e.message.contains("`x : MyStruct`") && e.message.contains("supported:"), "{}", e.message);
     assert_eq!(e.range, ((2, 4), (2, 7)));
 }
 
@@ -922,7 +984,7 @@ fn one_error_per_export_with_reaches_wording() {
         &[
             calls("a", "mid"),
             calls("mid", "leaf"),
-            fun("leaf", "l_leaf", r#"[[1, "u32", false]]"#, "u32", r#"[["let", 2, "obj", ["str", "s"]], ["let", 3, "u32", ["num", "0"]], ["ret", 3]]"#),
+            fun("leaf", "l_leaf", r#"[[1, "u32", false]]"#, "u32", r#"[["let", 2, "union", ["num", "0"]], ["let", 3, "u32", ["num", "0"]], ["ret", 3]]"#),
             fun("b", "l_b", r#"[[1, "u32", false]]"#, "u32",
                 r#"[["let", 2, "u32", ["fap", "l_leaf", [1]]], ["let", 3, "u32", ["fap", "l_leaf2", [2]]], ["ret", 3]]"#),
             zero("leaf2", "obj"),
@@ -932,7 +994,7 @@ fn one_error_per_export_with_reaches_wording() {
     let errors = emit_err(&m);
     assert_eq!(errors.iter().map(|e| e.decl.as_str()).collect::<Vec<_>>(), ["a", "b"], "{errors:?}");
     // Transitive failure: named by its Lean name, with the reason.
-    assert!(errors[0].message.starts_with("reaches `leaf`, which uses a string"), "{}", errors[0].message);
+    assert!(errors[0].message.starts_with("reaches `leaf`, which uses an unboxed structure"), "{}", errors[0].message);
     assert_eq!(errors[0].range, ((1, 4), (1, 5)));
     // The first failure in call order, not every one.
     assert!(errors[1].message.starts_with("reaches `leaf`, which"), "{}", errors[1].message);
@@ -944,11 +1006,11 @@ fn one_error_per_export_with_reaches_wording() {
 fn own_body_failure_is_not_worded_as_reaches() {
     let m = module(
         &[export_at("f", "f", &[("x", "UInt32")], "UInt32", (1, 4, 1, 5))],
-        &[fun("f", "l_f", r#"[[1, "u32", false]]"#, "u32", r#"[["let", 2, "obj", ["str", "s"]], ["let", 3, "u32", ["fap", "l_g", [1]]], ["ret", 3]]"#),
+        &[fun("f", "l_f", r#"[[1, "u32", false]]"#, "u32", r#"[["let", 2, "union", ["num", "0"]], ["let", 3, "u32", ["fap", "l_g", [1]]], ["ret", 3]]"#),
           zero("g", "obj")],
     );
     let e = single_error(&m);
-    assert!(e.message.starts_with("uses a string"), "{}", e.message);
+    assert!(e.message.starts_with("uses an unboxed structure"), "{}", e.message);
 }
 
 #[test]
@@ -956,19 +1018,23 @@ fn orphan_failures_are_reported_only_without_export_errors() {
     // No export fails: each failing function is reported under its own name, unpositioned.
     let m = module(
         &[export_at("ok", "ok", &[("x", "UInt32")], "UInt32", (1, 4, 1, 6))],
-        &[fun("ok", "l_ok", r#"[[1, "u32", false]]"#, "u32", r#"[["ret", 1]]"#), zero("lost1", "obj"), zero("lost2", "tobj")],
+        &[fun("ok", "l_ok", r#"[[1, "u32", false]]"#, "u32", r#"[["ret", 1]]"#), unboxed_struct("lost1", "obj"), unboxed_struct("lost2", "tobj")],
     );
     let errors = emit_err(&m);
     assert_eq!(errors.iter().map(|e| e.decl.as_str()).collect::<Vec<_>>(), ["lost1", "lost2"], "{errors:?}");
     assert!(errors.iter().all(|e| e.range == ((0, 0), (0, 0))));
     // An export fails: the orphans are not reported.
     let m = module(
-        &[export_at("bad", "bad", &[("x", "Nat")], "UInt32", (1, 4, 1, 7))],
-        &[zero("bad", "tobj"), zero("lost1", "obj")],
+        &[export_at("bad", "bad", &[("x", "MyStruct")], "UInt32", (1, 4, 1, 7))],
+        &[unboxed_struct("bad", "obj"), unboxed_struct("lost1", "obj")],
     );
     let errors = emit_err(&m);
     assert_eq!(errors.iter().map(|e| e.decl.as_str()).collect::<Vec<_>>(), ["bad"], "{errors:?}");
 }
+
+/// In these tests `Float.ofScientific` is an extern the runtime lacks (in real IR it is a Lean
+/// function over `Nat`), so object mode reports it by its C symbol.
+const FLOAT_MSG: &str = "calls `Float.ofScientific` (`lean_float_of_scientific` in Lean's runtime), which is not available yet";
 
 fn of_scientific() -> String {
     ext("Float.ofScientific", "l_Float_ofScientific", r#"[[1, "tobj", true], [2, "u8", false], [3, "tobj", true]]"#, "f64", Some("lean_float_of_scientific"))
@@ -996,7 +1062,7 @@ fn float_literal_in_own_body() {
           of_scientific()],
     );
     let e = single_error(&m);
-    assert_eq!(e.message, "uses a float literal, which cannot be translated yet");
+    assert_eq!(e.message, FLOAT_MSG);
     assert_eq!(e.range, ((3, 4), (3, 8)));
 }
 
@@ -1009,7 +1075,7 @@ fn float32_literal_message() {
                   ["let", 4, "f32", ["fap", "l_Float32_ofScientific", [3, 2, 1]]], ["ret", 4]]"#),
           ext("Float32.ofScientific", "l_Float32_ofScientific", r#"[[1, "tobj", true], [2, "u8", false], [3, "tobj", true]]"#, "f32", Some("lean_float32_of_scientific"))],
     );
-    assert_eq!(single_error(&m).message, "uses a float literal, which cannot be translated yet");
+    assert_eq!(single_error(&m).message, FLOAT_MSG.replace("Float.", "Float32.").replace("lean_float_", "lean_float32_"));
 }
 
 #[test]
@@ -1021,8 +1087,8 @@ fn lifted_constant_of_the_export_is_its_own_failure() {
     );
     let e = single_error(&m);
     assert_eq!(e.decl, "half");
-    assert_eq!(e.message, "uses a float literal, which cannot be translated yet");
-    assert_eq!(format!("`{}` {}", e.decl, e.message), "`half` uses a float literal, which cannot be translated yet");
+    assert_eq!(e.message, FLOAT_MSG);
+    assert_eq!(format!("`{}` {}", e.decl, e.message), format!("`half` {FLOAT_MSG}"));
 }
 
 #[test]
@@ -1034,7 +1100,7 @@ fn lifted_constant_of_another_function_is_reached() {
           scale_by("g", "g._closed_0"), float_constant("g._closed_0"), of_scientific(), binop("Float.mul", "lean_float_mul", "f64")],
     );
     let e = single_error(&m);
-    assert_eq!(e.message, "reaches `g._closed_0`, which uses a float literal, which cannot be translated yet");
+    assert_eq!(e.message, format!("reaches `g._closed_0`, which {FLOAT_MSG}"));
 }
 
 #[test]
@@ -1045,7 +1111,7 @@ fn lifted_constant_rule_needs_the_exact_owner_and_digits() {
             &[scale_by("half", constant), float_constant(constant), of_scientific(), binop("Float.mul", "lean_float_mul", "f64")],
         );
         let e = single_error(&m);
-        assert_eq!(e.message, format!("reaches `{constant}`, which uses a float literal, which cannot be translated yet"));
+        assert_eq!(e.message, format!("reaches `{constant}`, which {FLOAT_MSG}"));
     }
 }
 
@@ -1100,4 +1166,191 @@ fn loop_with_unread_parameter_compiles_without_warnings() {
         ],
     );
     run(&emit_ok(&m), "assert_eq!(unread(3, 1), 0);");
+}
+
+// ---------------------------------------------------------------------------------------
+// Object mode
+// ---------------------------------------------------------------------------------------
+
+fn nat_add() -> String {
+    ext("Nat.add", "l_Nat_add", r#"[[1, "tobj", true], [2, "tobj", true]]"#, "tobj", Some("lean_nat_add"))
+}
+
+/// Safe-mode code that never calls the runtime still imports it; that import must not warn.
+#[test]
+fn scalar_code_without_runtime_calls_compiles_without_warnings() {
+    let m = module(&[export("id", "l_id", "ident", &[("x", "UInt32")], "UInt32")], &[identity_u32()]);
+    run_strict(&emit_ok(&m), "assert_eq!(ident(7), 7);");
+}
+
+/// `Nat` parameters take anything convertible to `Nat`, borrowed or owned as the IR says,
+/// and the reference counts balance.
+#[test]
+fn nat_parameters_and_results() {
+    let m = module(
+        &[
+            export("dbl", "l_dbl", "dbl", &[("n", "Nat")], "Nat"),
+            export("dblb", "l_dblb", "dbl_borrowed", &[("n", "Nat")], "Nat"),
+        ],
+        &[
+            // Owned: the function must release its argument.
+            fun("dbl", "l_dbl", r#"[[1, "tobj", false]]"#, "tobj",
+                r#"[["let", 2, "tobj", ["fap", "l_Nat_add", [1, 1]]], ["dec", 1, 1, true, false], ["ret", 2]]"#),
+            fun("dblb", "l_dblb", r#"[[1, "tobj", true]]"#, "tobj", r#"[["let", 2, "tobj", ["fap", "l_Nat_add", [1, 1]]], ["ret", 2]]"#),
+            nat_add(),
+        ],
+    );
+    let code = emit_ok(&m);
+    assert!(code.contains("impl ::core::convert::Into<::inlean_runtime::Nat>"), "{code}");
+    assert!(code.contains("into_raw()") && code.contains("as_raw()"), "{code}");
+    run(
+        &code,
+        r#"
+        use inlean_runtime::{live_objects, Nat};
+        let start = live_objects();
+        assert_eq!(dbl(21u32).to_string(), "42");
+        assert_eq!(dbl(u64::MAX).to_string(), "36893488147419103230");
+        let big: Nat = "340282366920938463463374607431768211456".parse().unwrap();
+        assert_eq!(dbl(&big).to_string(), "680564733841876926926749214863536422912");
+        assert_eq!(dbl_borrowed(&big).to_string(), "680564733841876926926749214863536422912");
+        assert_eq!(dbl_borrowed(big.clone()).to_string(), "680564733841876926926749214863536422912");
+        assert_eq!(dbl(big).to_string(), "680564733841876926926749214863536422912");
+        assert_eq!(live_objects(), start);
+        "#,
+    );
+}
+
+/// Closures: partial application, exact application and over-application, with the
+/// stored arguments shared or moved.
+#[test]
+fn closures_apply() {
+    // add3 a b c = a + b + c; mk x = add3 x  (a closure); use x y z = (mk x) y z;
+    // curry x = fun y => (fun z => add3 x y z) as nested applications.
+    let m = module(
+        &[
+            export("use3", "l_use3", "use3", &[("x", "Nat"), ("y", "Nat"), ("z", "Nat")], "Nat"),
+            export("stepwise", "l_stepwise", "stepwise", &[("x", "Nat"), ("y", "Nat"), ("z", "Nat")], "Nat"),
+            export("shared", "l_shared", "shared", &[("x", "Nat"), ("y", "Nat")], "Nat"),
+        ],
+        &[
+            fun("add3", "l_add3", r#"[[1, "tobj", false], [2, "tobj", false], [3, "tobj", false]]"#, "tobj",
+                r#"[["let", 4, "tobj", ["fap", "l_Nat_add", [1, 2]]], ["dec", 1, 1, true, false], ["dec", 2, 1, true, false],
+                    ["let", 5, "tobj", ["fap", "l_Nat_add", [4, 3]]], ["dec", 4, 1, true, false], ["dec", 3, 1, true, false], ["ret", 5]]"#),
+            // One application with all remaining arguments.
+            fun("use3", "l_use3", r#"[[1, "tobj", false], [2, "tobj", false], [3, "tobj", false]]"#, "tobj",
+                r#"[["let", 4, "obj", ["pap", "l_add3", [1]]], ["let", 5, "tobj", ["ap", 4, [2, 3]]], ["ret", 5]]"#),
+            // An empty closure applied one argument at a time.
+            fun("stepwise", "l_stepwise", r#"[[1, "tobj", false], [2, "tobj", false], [3, "tobj", false]]"#, "tobj",
+                r#"[["let", 4, "obj", ["pap", "l_add3", []]], ["let", 5, "obj", ["ap", 4, [1]]], ["let", 6, "obj", ["ap", 5, [2]]],
+                    ["let", 7, "tobj", ["ap", 6, [3]]], ["ret", 7]]"#),
+            // A closure applied twice: the first application must not consume the stored argument.
+            fun("shared", "l_shared", r#"[[1, "tobj", false], [2, "tobj", false]]"#, "tobj",
+                r#"[["let", 3, "obj", ["pap", "l_add3", [1, 2]]], ["inc", 3, 1, true, false], ["inc", 2, 1, true, false],
+                    ["let", 4, "tobj", ["ap", 3, [2]]], ["let", 5, "tobj", ["ap", 3, [4]]], ["ret", 5]]"#),
+            nat_add(),
+        ],
+    );
+    run(
+        &emit_ok(&m),
+        r#"
+        use inlean_runtime::{live_objects, Nat};
+        let start = live_objects();
+        let big = || "100000000000000000000000000000".parse::<Nat>().unwrap();
+        assert_eq!(use3(1u8, 2u8, 3u8).to_string(), "6");
+        assert_eq!(use3(big(), big(), 1u8).to_string(), "200000000000000000000000000001");
+        assert_eq!(stepwise(1u8, 2u8, 3u8).to_string(), "6");
+        assert_eq!(stepwise(big(), 2u8, big()).to_string(), "200000000000000000000000000002");
+        // (x + y + y) + (x + y)
+        assert_eq!(shared(1u8, 10u8).to_string(), "32");
+        assert_eq!(shared(big(), big()).to_string(), "500000000000000000000000000000");
+        assert_eq!(live_objects(), start);
+        "#,
+    );
+}
+
+/// An object constant is computed once and then persistent.
+#[test]
+fn object_constant() {
+    let m = module(
+        &[export("get", "l_get", "get_big", &[("x", "Nat")], "Nat")],
+        &[
+            fun("big", "l_big", "[]", "tobj", r#"[["let", 1, "tobj", ["num", "123456789012345678901234567890"]], ["ret", 1]]"#),
+            fun("get", "l_get", r#"[[1, "tobj", false]]"#, "tobj",
+                r#"[["let", 2, "tobj", ["fap", "l_big", []]], ["let", 3, "tobj", ["fap", "l_Nat_add", [2, 1]]], ["dec", 1, 1, true, false], ["ret", 3]]"#),
+            nat_add(),
+        ],
+    );
+    let code = emit_ok(&m);
+    assert!(code.contains("rt::Constant"), "{code}");
+    run(
+        &code,
+        r#"
+        use inlean_runtime::live_objects;
+        assert_eq!(get_big(0u8).to_string(), "123456789012345678901234567890");
+        let start = live_objects();
+        for i in 0..100u32 {
+            let _ = get_big(i);
+        }
+        assert_eq!(get_big(10u8).to_string(), "123456789012345678901234567900");
+        assert_eq!(live_objects(), start);
+        "#,
+    );
+}
+
+/// Constructor objects with object and scalar fields, `reset`/`reuse`, projections and a
+/// `case` on an object.
+#[test]
+fn constructors_reset_and_reuse() {
+    // swap (p : Nat × Nat) built from x y; reads it back as (snd - fst) via projections.
+    // mk x y = (x, y) with a UInt32 scalar field 7; flip p = reuse p as (p.2, p.1); sum = p.1 + p.2 + field
+    let m = module(
+        &[export("go", "l_go", "go", &[("x", "Nat"), ("y", "Nat")], "Nat"),
+          export("opt", "l_opt", "opt", &[("b", "Bool"), ("x", "Nat")], "Nat")],
+        &[
+            fun("go", "l_go", r#"[[1, "tobj", false], [2, "tobj", false]]"#, "tobj",
+                r#"[["let", 3, "obj", ["ctor", [0, 2, 0, 4, "P.mk"], [1, 2]]],
+                    ["let", 4, "u32", ["num", "7"]],
+                    ["sset", 3, 2, 0, 4, "u32"],
+                    ["let", 5, "tobj", ["proj", 0, 3]], ["let", 6, "tobj", ["proj", 1, 3]],
+                    ["inc", 5, 1, true, false], ["inc", 6, 1, true, false],
+                    ["let", 7, "u32", ["sproj", 2, 0, 3]],
+                    ["let", 8, "obj", ["reset", 2, 3]],
+                    ["let", 9, "obj", ["reuse", 8, [0, 2, 0, 4, "P.mk"], false, [6, 5]]],
+                    ["sset", 9, 2, 0, 7, "u32"],
+                    ["let", 10, "tobj", ["proj", 0, 9]], ["let", 11, "tobj", ["proj", 1, 9]],
+                    ["let", 12, "tobj", ["fap", "l_Nat_add", [10, 11]]],
+                    ["let", 13, "u32", ["sproj", 2, 0, 9]],
+                    ["let", 14, "tobj", ["fap", "l_UInt32_toNat", [13]]],
+                    ["let", 15, "tobj", ["fap", "l_Nat_add", [12, 14]]],
+                    ["dec", 9, 1, true, false], ["dec", 12, 1, true, false], ["dec", 14, 1, true, false],
+                    ["ret", 15]]"#),
+            // opt b x = (if b then some x else none).getD 0
+            fun("opt", "l_opt", r#"[[1, "u8", false], [2, "tobj", false]]"#, "tobj",
+                r#"[["jp", 3, [[4, "obj", false]], [
+                        ["case", 4, "obj", "Option", [
+                          [0, [["let", 5, "tobj", ["num", "0"]], ["ret", 5]]],
+                          [1, [["let", 6, "tobj", ["proj", 0, 4]], ["inc", 6, 1, true, false], ["dec", 4, 1, true, false], ["ret", 6]]]]]]],
+                    ["case", 1, "u8", "Bool", [
+                      [0, [["dec", 2, 1, true, false], ["let", 7, "obj", ["ctor", [0, 0, 0, 0, "Option.none"], []]], ["jmp", 3, [7]]]],
+                      [1, [["let", 8, "obj", ["ctor", [1, 1, 0, 0, "Option.some"], [2]]], ["jmp", 3, [8]]]]]]]"#),
+            nat_add(),
+            ext("UInt32.toNat", "l_UInt32_toNat", r#"[[1, "u32", false]]"#, "tobj", Some("lean_uint32_to_nat")),
+        ],
+    );
+    run(
+        &emit_ok(&m),
+        r#"
+        use inlean_runtime::{live_objects, Nat};
+        let start = live_objects();
+        assert_eq!(go(1u8, 2u8).to_string(), "10");
+        let big: Nat = "1000000000000000000000000".parse().unwrap();
+        assert_eq!(go(&big, &big).to_string(), "2000000000000000000000007");
+        assert_eq!(opt(true, 5u8).to_string(), "5");
+        assert_eq!(opt(false, 5u8).to_string(), "0");
+        assert_eq!(opt(true, &big).to_string(), "1000000000000000000000000");
+        assert_eq!(opt(false, &big).to_string(), "0");
+        drop(big);
+        assert_eq!(live_objects(), start);
+        "#,
+    );
 }
