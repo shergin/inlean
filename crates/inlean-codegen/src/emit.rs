@@ -641,9 +641,9 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
         params.push(format!("{name}: {}", surface.param));
         match surface.crossing {
             Crossing::Scalar { to_ir, .. } => args.push(fill(to_ir, &name)),
-            Crossing::Nat => {
-                // Kept in a `Nat` so that a borrowed argument is released after the call.
-                prepare.push(format!("let {name}: {runtime}::Nat = {name}.into();"));
+            Crossing::Number(number) => {
+                // Kept in the runtime's type so that a borrowed argument is released after the call.
+                prepare.push(format!("let {name}: {runtime}::{number} = {name}.into();"));
                 args.push(if ir.borrow { format!("{name}.as_raw()") } else { format!("{name}.into_raw()") });
             }
             Crossing::Converted => {
@@ -669,13 +669,13 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     if result.ir != decl.ret {
         return Err(format!("returns IR type `{}` where `{}` is `{}`", decl.ret.lean_name(), export.ret_pp, result.ir.lean_name()));
     }
-    converts |= matches!(result.crossing, Crossing::Nat | Crossing::Converted);
+    converts |= matches!(result.crossing, Crossing::Number(_) | Crossing::Converted);
     let converted = match result.crossing {
         Crossing::Scalar { from_ir, .. } => fill(from_ir, "result"),
         Crossing::Converted if result.ir.scalar().is_some() => {
             format!("{runtime}::FromLean::from_lean({})", boundary::box_(result.ir, "result", runtime))
         }
-        Crossing::Nat | Crossing::Converted => format!("{runtime}::FromLean::from_lean(result)"),
+        Crossing::Number(_) | Crossing::Converted => format!("{runtime}::FromLean::from_lean(result)"),
     };
     let mut out = String::new();
     for line in export.doc.trim().lines() {

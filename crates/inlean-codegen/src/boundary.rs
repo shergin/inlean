@@ -10,8 +10,9 @@ pub(crate) enum Crossing {
     /// An unboxed scalar. The templates convert a Rust value to its IR form and back; `{}`
     /// is the value and `{rt}` the path of the runtime.
     Scalar { to_ir: &'static str, from_ir: &'static str },
-    /// A `Nat` parameter: anything that converts to one is accepted.
-    Nat,
+    /// A `Nat` or `Int` parameter: anything that converts to the runtime's type of this name
+    /// is accepted.
+    Number(&'static str),
     /// An object built from the Rust value with `ToLean` and read back with `FromLean`.
     Converted,
 }
@@ -66,7 +67,13 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface>
             param: format!("impl ::core::convert::Into<{rt}::Nat>"),
             owned: format!("{rt}::Nat"),
             ir: Ty::TObj,
-            crossing: Crossing::Nat,
+            crossing: Crossing::Number("Nat"),
+        }),
+        ("Int", 0) => Some(Surface {
+            param: format!("impl ::core::convert::Into<{rt}::Int>"),
+            owned: format!("{rt}::Int"),
+            ir: Ty::TObj,
+            crossing: Crossing::Number("Int"),
         }),
         ("String", 0) => converted("&str".to_owned(), "::std::string::String".to_owned(), Ty::Obj),
         ("Array", 1) => {
@@ -95,7 +102,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface>
     }
 }
 
-pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, String, \
+pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
                                structures and inductive types of the block, and Array, Option and pairs of these";
 
 const KEYWORDS: &[&str] = &[

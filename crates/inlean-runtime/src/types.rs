@@ -390,3 +390,193 @@ impl<T: FromLean> FromLean for Box<T> {
         Box::new(T::from_lean(object))
     }
 }
+
+/// An integer of any size: Lean's `Int`.
+///
+/// Converts from every signed integer type, and back with `TryFrom` when the value fits. It
+/// prints and parses as decimal digits with an optional minus sign.
+///
+/// ```
+/// use inlean_runtime::Int;
+/// let n: Int = "-170141183460469231731687303715884105729".parse().unwrap(); // -2^127 - 1
+/// assert!(i128::try_from(&n).is_err());
+/// assert_eq!(Int::from(-7i8).to_string(), "-7");
+/// ```
+///
+/// Like [`Nat`], an `Int` cannot be sent to another thread.
+pub struct Int(Obj);
+
+impl Int {
+    /// The Lean object, still owned by `self`.
+    #[doc(hidden)]
+    pub fn as_raw(&self) -> Obj {
+        self.0
+    }
+
+    /// The Lean object, with the reference `self` owned.
+    #[doc(hidden)]
+    pub fn into_raw(self) -> Obj {
+        let raw = self.0;
+        std::mem::forget(self);
+        raw
+    }
+}
+
+impl Clone for Int {
+    fn clone(&self) -> Int {
+        unsafe { inc(self.0) };
+        Int(self.0)
+    }
+}
+
+impl Drop for Int {
+    fn drop(&mut self) {
+        unsafe { dec(self.0) };
+    }
+}
+
+impl Default for Int {
+    fn default() -> Int {
+        Int(box_(0))
+    }
+}
+
+impl From<&Int> for Int {
+    fn from(value: &Int) -> Int {
+        value.clone()
+    }
+}
+
+impl From<i128> for Int {
+    fn from(value: i128) -> Int {
+        Int(crate::int::of_i128(value))
+    }
+}
+
+impl From<Nat> for Int {
+    fn from(value: Nat) -> Int {
+        Int(unsafe { crate::int::nat_to_int(value.into_raw()) })
+    }
+}
+
+macro_rules! int_conversions {
+    ($($ty:ty),*) => {$(
+        impl From<$ty> for Int {
+            fn from(value: $ty) -> Int {
+                Int(crate::int::of_i128(value as i128))
+            }
+        }
+
+        impl TryFrom<&Int> for $ty {
+            type Error = TooLarge;
+
+            fn try_from(value: &Int) -> Result<$ty, TooLarge> {
+                i128::try_from(value)?.try_into().map_err(|_| TooLarge)
+            }
+        }
+
+        impl TryFrom<Int> for $ty {
+            type Error = TooLarge;
+
+            fn try_from(value: Int) -> Result<$ty, TooLarge> {
+                <$ty>::try_from(&value)
+            }
+        }
+    )*};
+}
+
+int_conversions!(i8, i16, i32, i64, isize);
+
+impl TryFrom<&Int> for i128 {
+    type Error = TooLarge;
+
+    fn try_from(value: &Int) -> Result<i128, TooLarge> {
+        unsafe { crate::int::to_i128(value.0) }.ok_or(TooLarge)
+    }
+}
+
+impl TryFrom<Int> for i128 {
+    type Error = TooLarge;
+
+    fn try_from(value: Int) -> Result<i128, TooLarge> {
+        i128::try_from(&value)
+    }
+}
+
+/// A string is not an integer in decimal digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseIntError;
+
+impl fmt::Display for ParseIntError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("expected an integer in decimal digits")
+    }
+}
+
+impl std::error::Error for ParseIntError {}
+
+impl FromStr for Int {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Int, ParseIntError> {
+        let (negative, digits) = match text.strip_prefix('-') {
+            Some(digits) => (true, digits),
+            None => (false, text),
+        };
+        crate::int::from_decimal(negative, digits).map(Int).ok_or(ParseIntError)
+    }
+}
+
+impl fmt::Display for Int {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = unsafe { crate::int::to_decimal(self.0) };
+        match text.strip_prefix('-') {
+            Some(digits) => f.pad_integral(false, "", digits),
+            None => f.pad_integral(true, "", &text),
+        }
+    }
+}
+
+impl fmt::Debug for Int {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl PartialEq for Int {
+    fn eq(&self, other: &Int) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Int {}
+
+impl PartialOrd for Int {
+    fn partial_cmp(&self, other: &Int) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Int {
+    fn cmp(&self, other: &Int) -> Ordering {
+        unsafe { crate::int::ordering(self.0, other.0) }
+    }
+}
+
+impl std::hash::Hash for Int {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        unsafe { crate::int::to_decimal(self.0) }.hash(state);
+    }
+}
+
+impl ToLean for Int {
+    fn to_lean(&self) -> Obj {
+        self.clone().into_raw()
+    }
+}
+
+impl FromLean for Int {
+    unsafe fn from_lean(object: Obj) -> Int {
+        Int(object)
+    }
+}

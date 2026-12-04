@@ -301,3 +301,42 @@ pub(crate) const OPS: &[&str] = &[
     "int_dec_nonneg", "float_scaleb", "int8_to_int", "int16_to_int", "int32_to_int", "int64_to_int_sint",
     "isize_to_int", "int8_of_int", "int16_of_int", "int32_of_int", "int64_of_int", "isize_of_int",
 ];
+
+/// An `Int` from a sign and the decimal digits of its magnitude.
+pub(crate) fn from_decimal(negative: bool, digits: &str) -> Option<Obj> {
+    Some(write(Signed { negative, magnitude: bignum::from_decimal(digits)? }))
+}
+
+pub(crate) unsafe fn to_decimal(a: Obj) -> String {
+    let value = read(a);
+    let digits = bignum::to_decimal(&value.magnitude);
+    if value.negative {
+        format!("-{digits}")
+    } else {
+        digits
+    }
+}
+
+pub(crate) fn of_i128(value: i128) -> Obj {
+    let magnitude = value.unsigned_abs();
+    write(Signed { negative: value < 0, magnitude: vec![magnitude as u64, (magnitude >> 64) as u64] })
+}
+
+pub(crate) unsafe fn to_i128(a: Obj) -> Option<i128> {
+    let value = read(a);
+    let magnitude = match value.magnitude.as_slice() {
+        [] => 0u128,
+        [low] => *low as u128,
+        [low, high] => (*high as u128) << 64 | *low as u128,
+        _ => return None,
+    };
+    if value.negative {
+        0i128.checked_sub_unsigned(magnitude)
+    } else {
+        i128::try_from(magnitude).ok()
+    }
+}
+
+pub(crate) unsafe fn ordering(a: Obj, b: Obj) -> Ordering {
+    compare(a, b)
+}
