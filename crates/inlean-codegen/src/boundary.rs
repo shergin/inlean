@@ -1,6 +1,10 @@
 //! The boundary between Rust and Lean: which Rust type stands for a Lean type in the
-//! signature of a generated function, and the Rust definitions generated for the structures
-//! and inductive types of a snippet.
+//! signature of a generated function, how a value is converted, and the Rust definitions
+//! generated for the structures and inductive types of a snippet.
+//!
+//! A conversion is named by a type that implements the runtime's `Codec` trait and mirrors
+//! the Lean type, because the Rust type does not determine the Lean type: `Array α` and
+//! `List α` are both `Vec<T>`.
 
 use crate::ir::{CtorDef, FieldDef, Layout, LeanTy, Module, Ty, TypeDef};
 use std::fmt::Write;
@@ -13,7 +17,7 @@ pub(crate) enum Crossing {
     /// A `Nat` or `Int` parameter: anything that converts to the runtime's type of this name
     /// is accepted.
     Number(&'static str),
-    /// An object built from the Rust value with `ToLean` and read back with `FromLean`.
+    /// An object made from the Rust value by [`Surface::pass`] and read back with the codec.
     Converted,
 }
 
@@ -26,84 +30,169 @@ pub(crate) struct Surface {
     /// The IR type the compiler uses for it.
     pub(crate) ir: Ty,
     pub(crate) crossing: Crossing,
+    /// The type that implements `Codec` for it.
+    pub(crate) codec: String,
+    /// An expression for the Lean object of a parameter; `{}` is the parameter.
+    pub(crate) pass: String,
 }
 
-pub(crate) fn scalar_surface(name: &str) -> Option<Surface> {
-    let scalar = |rust: &str, ir, to_ir, from_ir| Surface {
-        param: rust.to_owned(),
-        owned: rust.to_owned(),
-        ir,
-        crossing: Crossing::Scalar { to_ir, from_ir },
-    };
+/// The Rust type, IR type and conversions of an unboxed scalar type.
+fn scalar(name: &str) -> Option<(&'static str, Ty, &'static str, &'static str)> {
     Some(match name {
-        "UInt8" => scalar("u8", Ty::U8, "{}", "{}"),
-        "UInt16" => scalar("u16", Ty::U16, "{}", "{}"),
-        "UInt32" => scalar("u32", Ty::U32, "{}", "{}"),
-        "UInt64" => scalar("u64", Ty::U64, "{}", "{}"),
-        "USize" => scalar("usize", Ty::Usize, "{}", "{}"),
-        "Float" => scalar("f64", Ty::F64, "{}", "{}"),
-        "Float32" => scalar("f32", Ty::F32, "{}", "{}"),
-        "Int8" => scalar("i8", Ty::U8, "{} as u8", "{} as i8"),
-        "Int16" => scalar("i16", Ty::U16, "{} as u16", "{} as i16"),
-        "Int32" => scalar("i32", Ty::U32, "{} as u32", "{} as i32"),
-        "Int64" => scalar("i64", Ty::U64, "{} as u64", "{} as i64"),
-        "ISize" => scalar("isize", Ty::Usize, "{} as usize", "{} as isize"),
-        "Bool" => scalar("bool", Ty::U8, "{} as u8", "{} != 0"),
-        "Char" => scalar("char", Ty::U32, "{} as u32", "{rt}::char_of_u32({})"),
+        "UInt8" => ("u8", Ty::U8, "{}", "{}"),
+        "UInt16" => ("u16", Ty::U16, "{}", "{}"),
+        "UInt32" => ("u32", Ty::U32, "{}", "{}"),
+        "UInt64" => ("u64", Ty::U64, "{}", "{}"),
+        "USize" => ("usize", Ty::Usize, "{}", "{}"),
+        "Float" => ("f64", Ty::F64, "{}", "{}"),
+        "Float32" => ("f32", Ty::F32, "{}", "{}"),
+        "Int8" => ("i8", Ty::U8, "{} as u8", "{} as i8"),
+        "Int16" => ("i16", Ty::U16, "{} as u16", "{} as i16"),
+        "Int32" => ("i32", Ty::U32, "{} as u32", "{} as i32"),
+        "Int64" => ("i64", Ty::U64, "{} as u64", "{} as i64"),
+        "ISize" => ("isize", Ty::Usize, "{} as usize", "{} as isize"),
+        "Bool" => ("bool", Ty::U8, "{} as u8", "{} != 0"),
+        "Char" => ("char", Ty::U32, "{} as u32", "{rt}::char_of_u32({})"),
         _ => return None,
     })
 }
 
-/// The Rust side of a Lean type, or `None` for a type that cannot cross yet. `rt` is the
-/// path of the runtime.
-pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface> {
-    let LeanTy::Const(name, args) = ty else { return None };
-    let converted = |param: String, owned: String, ir| Some(Surface { param, owned, ir, crossing: Crossing::Converted });
-    // The type an argument of this type has when nested, as in `Array String`.
-    let nested = |i: usize| surface(args.get(i)?, rt, module).map(|s| s.owned);
-    match (name.as_str(), args.len()) {
-        (name, 0) if scalar_surface(name).is_some() => scalar_surface(name),
-        ("Nat", 0) => Some(Surface {
-            param: format!("impl ::core::convert::Into<{rt}::Nat>"),
-            owned: format!("{rt}::Nat"),
-            ir: Ty::TObj,
-            crossing: Crossing::Number("Nat"),
-        }),
-        ("Int", 0) => Some(Surface {
-            param: format!("impl ::core::convert::Into<{rt}::Int>"),
-            owned: format!("{rt}::Int"),
-            ir: Ty::TObj,
-            crossing: Crossing::Number("Int"),
-        }),
-        ("String", 0) => converted("&str".to_owned(), "::std::string::String".to_owned(), Ty::Obj),
-        ("Array", 1) => {
-            let item = nested(0)?;
-            converted(format!("&[{item}]"), format!("::std::vec::Vec<{item}>"), Ty::Obj)
+/// The scalar a Lean type is, if it is one.
+fn scalar_of(ty: &LeanTy) -> Option<(&'static str, Ty, &'static str, &'static str)> {
+    match ty {
+        LeanTy::Const(name, args) if args.is_empty() => scalar(name),
+        _ => None,
+    }
+}
+
+/// What is known while a type is mapped.
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    rt: &'a str,
+    module: &'a Module,
+    /// The type whose definition is being generated. A field that can contain it is boxed.
+    container: Option<&'a str>,
+}
+
+/// A Lean type on the Rust side.
+struct Mapping {
+    /// The Rust type that owns a value.
+    rust: String,
+    /// The type that implements `Codec` for it.
+    codec: String,
+}
+
+/// The Rust type and codec of a Lean type, or `None` for a type that cannot cross yet.
+/// `on_heap` says that the value is already behind a pointer and needs no `Box`.
+fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
+    let rt = cx.rt;
+    let plain = |rust: String| Some(Mapping { codec: format!("{rt}::codec::Plain<{rust}>"), rust });
+    let (name, args) = match ty {
+        // In a type's definition, a parameter is a generic parameter with a codec to match.
+        LeanTy::Param(index) => return Some(Mapping { rust: format!("T{index}"), codec: format!("C{index}") }),
+        LeanTy::Const(name, args) => (name.as_str(), args),
+        _ => return None,
+    };
+    let nested = |i: usize, on_heap: bool| map(args.get(i)?, cx, on_heap);
+    match (name, args.len()) {
+        (name, 0) if scalar(name).is_some() => plain(scalar(name)?.0.to_owned()),
+        ("Nat", 0) => plain(format!("{rt}::Nat")),
+        ("Int", 0) => plain(format!("{rt}::Int")),
+        ("String", 0) => plain("::std::string::String".to_owned()),
+        ("Array", 1) | ("List", 1) => {
+            let item = nested(0, true)?;
+            Some(Mapping { rust: format!("::std::vec::Vec<{}>", item.rust), codec: format!("{rt}::codec::{name}<{}>", item.codec) })
         }
         ("Option", 1) => {
-            let item = format!("::core::option::Option<{}>", nested(0)?);
-            converted(item.clone(), item, Ty::TObj)
+            let item = nested(0, on_heap)?;
+            Some(Mapping {
+                rust: format!("::core::option::Option<{}>", item.rust),
+                codec: format!("{rt}::codec::Option<{}>", item.codec),
+            })
         }
         ("Prod", 2) => {
-            let pair = format!("({}, {})", nested(0)?, nested(1)?);
-            converted(pair.clone(), pair, Ty::Obj)
+            let (first, second) = (nested(0, on_heap)?, nested(1, on_heap)?);
+            Some(Mapping {
+                rust: format!("({}, {})", first.rust, second.rust),
+                codec: format!("{rt}::codec::Pair<{}, {}>", first.codec, second.codec),
+            })
         }
         (name, count) => {
             // A type of the snippet, which gets a Rust definition of its own.
-            let def = module.types.iter().find(|t| t.name == name && t.params.len() == count)?;
-            let mut rust = rust_type_name(def).ok()?;
+            let def = cx.module.types.iter().find(|t| t.name == name && t.params.len() == count)?;
+            let (mut rust, mut codec) = (rust_type_name(def).ok()?, codec_name(def).ok()?);
             if count != 0 {
-                let arguments = (0..count).map(nested).collect::<Option<Vec<_>>>()?;
-                rust = format!("{rust}<{}>", arguments.join(", "));
+                // A type argument sits behind the type that takes it, never inline in ours.
+                let arguments = (0..count).map(|i| nested(i, true)).collect::<Option<Vec<_>>>()?;
+                let join = |pick: fn(&Mapping) -> &String| arguments.iter().map(pick).cloned().collect::<Vec<_>>().join(", ");
+                rust = format!("{rust}<{}>", join(|m| &m.rust));
+                codec = format!("{codec}<{}>", join(|m| &m.codec));
             }
-            // Taken by reference, like `&str` and slices: the value is only read.
-            converted(format!("&{rust}"), rust, representation(def, args, rt, module)?)
+            let recursive = cx.container.is_some_and(|c| reaches(cx.module, ty, c, &mut Vec::new()));
+            if recursive && !on_heap {
+                return Some(Mapping {
+                    rust: format!("::std::boxed::Box<{rust}>"),
+                    codec: format!("{rt}::codec::Boxed<{codec}>"),
+                });
+            }
+            Some(Mapping { rust, codec })
+        }
+    }
+}
+
+/// The Rust side of a Lean type in a signature, or `None` for a type that cannot cross yet.
+/// `rt` is the path of the runtime.
+pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface> {
+    let cx = Context { rt, module, container: None };
+    let Mapping { rust, codec } = map(ty, cx, false)?;
+    let LeanTy::Const(name, args) = ty else { return None };
+    let converted = |param: String, ir: Ty, pass: String| {
+        Some(Surface { param, owned: rust.clone(), ir, crossing: Crossing::Converted, codec: codec.clone(), pass })
+    };
+    let by_codec = |value: &str| format!("<{codec} as {rt}::Codec>::to_lean({value})");
+    match (name.as_str(), args.len()) {
+        (name, 0) if scalar(name).is_some() => {
+            let (_, ir, to_ir, from_ir) = scalar(name)?;
+            Some(Surface {
+                param: rust.clone(),
+                owned: rust.clone(),
+                ir,
+                crossing: Crossing::Scalar { to_ir, from_ir },
+                codec: codec.clone(),
+                pass: String::new(),
+            })
+        }
+        ("Nat" | "Int", 0) => Some(Surface {
+            param: format!("impl ::core::convert::Into<{rust}>"),
+            owned: rust.clone(),
+            ir: Ty::TObj,
+            crossing: Crossing::Number(if name == "Nat" { "Nat" } else { "Int" }),
+            codec: codec.clone(),
+            pass: String::new(),
+        }),
+        // A `String` given by value becomes the Lean string without a copy; a `&str` is copied.
+        ("String", 0) => converted(
+            "impl ::core::convert::Into<::std::string::String>".to_owned(),
+            Ty::Obj,
+            format!("{rt}::string::from_string({{}}.into())"),
+        ),
+        ("Array", 1) | ("List", 1) => {
+            let item = map(args.first()?, cx, true)?.rust;
+            let ir = if name == "Array" { Ty::Obj } else { Ty::TObj };
+            converted(format!("&[{item}]"), ir, format!("<{codec}>::from_slice({{}})"))
+        }
+        ("Option", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
+        ("Prod", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
+        _ => {
+            let def = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len())?;
+            // Taken by reference, like slices: the value is only read.
+            converted(format!("&{rust}"), representation(def, args, rt, module)?, by_codec("{}"))
         }
     }
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               structures and inductive types of the block, and Array, Option and pairs of these";
+                               structures and inductive types of the block, and Array, List, Option and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -117,7 +206,6 @@ pub(crate) fn is_plain_identifier(name: &str) -> bool {
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     first_ok && name != "_" && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !KEYWORDS.contains(&name)
 }
-
 
 /// `fooBar` and `FooBar` as `foo_bar`.
 fn snake_case(name: &str) -> String {
@@ -161,6 +249,11 @@ fn rust_type_name(def: &TypeDef) -> Result<String, String> {
     Ok(name)
 }
 
+/// The name of the hidden type that converts values of a generated type.
+fn codec_name(def: &TypeDef) -> Result<String, String> {
+    Ok(format!("__{}Codec", rust_type_name(def)?))
+}
+
 /// The fields of a constructor that exist at run time.
 fn stored(ctor: &CtorDef) -> impl Iterator<Item = &FieldDef> {
     ctor.fields.iter().filter(|f| f.layout != Layout::Erased)
@@ -185,11 +278,6 @@ fn representation(def: &TypeDef, args: &[LeanTy], rt: &str, module: &Module) -> 
         }
         None => Some(def.ir),
     }
-}
-
-/// The Rust name of type parameter `index` of a generated type.
-fn generic_name(index: usize) -> String {
-    format!("T{index}")
 }
 
 /// An unboxed scalar of IR type `ty` read out of the object `object`.
@@ -238,36 +326,13 @@ fn reaches(module: &Module, from: &LeanTy, to: &str, seen: &mut Vec<String>) -> 
         .any(|field| reaches(module, &field.ty, to, seen))
 }
 
-/// The Rust type of a field of type `ty` in the definition of the type named `container`.
-/// A type that can contain `container` again is boxed, unless a `Vec` already puts it on
-/// the heap.
-fn field_type(ty: &LeanTy, container: &str, on_heap: bool, rt: &str, module: &Module) -> Option<String> {
-    if let LeanTy::Param(index) = ty {
-        return Some(generic_name(*index as usize));
+/// Whether `ty` mentions type parameter `index`.
+fn mentions(ty: &LeanTy, index: u32) -> bool {
+    match ty {
+        LeanTy::Param(i) => *i == index,
+        LeanTy::Const(_, args) => args.iter().any(|arg| mentions(arg, index)),
+        _ => false,
     }
-    let LeanTy::Const(name, args) = ty else { return None };
-    let nested = |i: usize, on_heap: bool| field_type(args.get(i)?, container, on_heap, rt, module);
-    Some(match (name.as_str(), args.len()) {
-        ("Array", 1) => format!("::std::vec::Vec<{}>", nested(0, true)?),
-        ("Option", 1) => format!("::core::option::Option<{}>", nested(0, on_heap)?),
-        ("Prod", 2) => format!("({}, {})", nested(0, on_heap)?, nested(1, on_heap)?),
-        (name, count) => match module.types.iter().find(|t| t.name == name && t.params.len() == count) {
-            Some(def) => {
-                let mut rust = rust_type_name(def).ok()?;
-                if count != 0 {
-                    // A type argument sits behind the type that takes it, never inline in ours.
-                    let arguments = (0..count).map(|i| nested(i, true)).collect::<Option<Vec<_>>>()?;
-                    rust = format!("{rust}<{}>", arguments.join(", "));
-                }
-                if !on_heap && reaches(module, ty, container, &mut Vec::new()) {
-                    format!("::std::boxed::Box<{rust}>")
-                } else {
-                    rust
-                }
-            }
-            None => surface(ty, rt, module)?.owned,
-        },
-    })
 }
 
 /// A field of a constructor as the generated code sees it.
@@ -275,10 +340,13 @@ struct Field<'a> {
     def: &'a FieldDef,
     /// Its name in the Rust definition and in patterns.
     name: String,
+    /// Its Rust type in the definition.
     ty: String,
+    /// The codec of its type.
+    codec: String,
 }
 
-fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, rt: &str, module: &Module) -> Result<Vec<Field<'a>>, String> {
+fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field<'a>>, String> {
     let mut out = Vec::new();
     for (i, field) in ctor.fields.iter().enumerate() {
         match field.layout {
@@ -296,7 +364,7 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, rt: &str, module: &Module) -> Re
             }
             _ => {}
         }
-        let ty = field_type(&field.ty, &def.name, false, rt, module).ok_or_else(|| {
+        let mapping = map(&field.ty, cx, false).ok_or_else(|| {
             format!(
                 "the type `{}` has a field `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
                 def.name, field.name, field.pp
@@ -304,51 +372,9 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, rt: &str, module: &Module) -> Re
         })?;
         let name = snake_case(&field.name);
         let name = if is_plain_identifier(&name) { name } else { format!("field{i}") };
-        out.push(Field { def: field, name, ty });
+        out.push(Field { def: field, name, ty: mapping.rust, codec: mapping.codec });
     }
     Ok(out)
-}
-
-/// Statements that build the Lean object of constructor `ctor` from bindings named after
-/// the fields, each a reference to the field's value. The object is the block's value.
-fn build(ctor: &CtorDef, fields: &[Field], rt: &str, module: &Module) -> String {
-    let c = &ctor.ctor;
-    if c.size == 0 && c.usize == 0 && c.ssize == 0 {
-        return format!("{rt}::box_({})", c.cidx);
-    }
-    let mut out = format!("let object = {rt}::alloc_ctor({}, {}, {}, {}); ", c.cidx, c.size, c.usize, c.ssize);
-    for field in fields {
-        let name = &field.name;
-        // A scalar field holds the unboxed value; for a type without a direct conversion it
-        // is taken out of the boxed form.
-        let scalar = |ir: Ty| match &field.def.ty {
-            LeanTy::Const(lean, args) if args.is_empty() && scalar_surface(lean).is_some() => {
-                match scalar_surface(lean).map(|s| s.crossing) {
-                    Some(Crossing::Scalar { to_ir, .. }) => to_ir.replace("{rt}", rt).replace("{}", &format!("(*{name})")),
-                    _ => unreachable!("scalar types cross as scalars"),
-                }
-            }
-            _ => format!(
-                "{{ let boxed = {rt}::ToLean::to_lean({name}); let value = {}; {rt}::dec(boxed); value }}",
-                unbox(ir, "boxed", rt)
-            ),
-        };
-        let _ = match field.def.layout {
-            Layout::Object(i) => write!(out, "{rt}::ctor_set(object, {i}, {rt}::ToLean::to_lean({name})); "),
-            Layout::Usize(slot) => write!(out, "{rt}::ctor_set_usize(object, {slot}, {}); ", scalar(Ty::Usize)),
-            Layout::Scalar { offset, ty } => write!(
-                out,
-                "{rt}::ctor_set_{}(object, {}, {offset}, {}); ",
-                scalar_kind(ty),
-                c.size + c.usize,
-                scalar(ty)
-            ),
-            Layout::Erased | Layout::Other => Ok(()),
-        };
-    }
-    let _ = module;
-    out.push_str("object");
-    out
 }
 
 fn scalar_kind(ty: Ty) -> &'static str {
@@ -362,21 +388,51 @@ fn scalar_kind(ty: Ty) -> &'static str {
     }
 }
 
+/// Statements that build the Lean object of constructor `ctor` from bindings named after
+/// the fields, each a reference to the field's value. The object is the block's value.
+fn build(ctor: &CtorDef, fields: &[Field], rt: &str) -> String {
+    let c = &ctor.ctor;
+    if c.size == 0 && c.usize == 0 && c.ssize == 0 {
+        return format!("{rt}::box_({})", c.cidx);
+    }
+    let mut out = format!("let object = {rt}::alloc_ctor({}, {}, {}, {}); ", c.cidx, c.size, c.usize, c.ssize);
+    for field in fields {
+        let (name, codec) = (&field.name, &field.codec);
+        let object = format!("<{codec} as {rt}::Codec>::to_lean({name})");
+        // A scalar field holds the unboxed value; for a type without a direct conversion it
+        // is taken out of the boxed form.
+        let scalar = |ir: Ty| match scalar_of(&field.def.ty) {
+            Some((_, _, to_ir, _)) => to_ir.replace("{rt}", rt).replace("{}", &format!("(*{name})")),
+            None => format!("{{ let boxed = {object}; let value = {}; {rt}::dec(boxed); value }}", unbox(ir, "boxed", rt)),
+        };
+        let _ = match field.def.layout {
+            Layout::Object(i) => write!(out, "{rt}::ctor_set(object, {i}, {object}); "),
+            Layout::Usize(slot) => write!(out, "{rt}::ctor_set_usize(object, {slot}, {}); ", scalar(Ty::Usize)),
+            Layout::Scalar { offset, ty } => write!(
+                out,
+                "{rt}::ctor_set_{}(object, {}, {offset}, {}); ",
+                scalar_kind(ty),
+                c.size + c.usize,
+                scalar(ty)
+            ),
+            Layout::Erased | Layout::Other => Ok(()),
+        };
+    }
+    out.push_str("object");
+    out
+}
+
 /// An expression that reads field `field` of constructor `ctor` out of `object`.
 fn read(ctor: &CtorDef, field: &Field, rt: &str) -> String {
-    let scalar = |ir: Ty, raw: String| match &field.def.ty {
-        LeanTy::Const(lean, args) if args.is_empty() && scalar_surface(lean).is_some() => {
-            match scalar_surface(lean).map(|s| s.crossing) {
-                Some(Crossing::Scalar { from_ir, .. }) => from_ir.replace("{rt}", rt).replace("{}", &raw),
-                _ => unreachable!("scalar types cross as scalars"),
-            }
-        }
-        _ => format!("{rt}::FromLean::from_lean({})", box_(ir, &raw, rt)),
+    let codec = &field.codec;
+    let scalar = |ir: Ty, raw: String| match scalar_of(&field.def.ty) {
+        Some((_, _, _, from_ir)) => from_ir.replace("{rt}", rt).replace("{}", &raw),
+        None => format!("<{codec} as {rt}::Codec>::from_lean({})", box_(ir, &raw, rt)),
     };
     match field.def.layout {
-        Layout::Object(i) => {
-            format!("{{ let field = {rt}::ctor_get(object, {i}); {rt}::inc(field); {rt}::FromLean::from_lean(field) }}")
-        }
+        Layout::Object(i) => format!(
+            "{{ let field = {rt}::ctor_get(object, {i}); {rt}::inc(field); <{codec} as {rt}::Codec>::from_lean(field) }}"
+        ),
         Layout::Usize(slot) => scalar(Ty::Usize, format!("{rt}::ctor_get_usize(object, {slot})")),
         Layout::Scalar { offset, ty } => scalar(
             ty,
@@ -386,59 +442,52 @@ fn read(ctor: &CtorDef, field: &Field, rt: &str) -> String {
     }
 }
 
-/// Whether `ty` mentions type parameter `index`.
-fn mentions(ty: &LeanTy, index: u32) -> bool {
-    match ty {
-        LeanTy::Param(i) => *i == index,
-        LeanTy::Const(_, args) => args.iter().any(|arg| mentions(arg, index)),
-        _ => false,
-    }
-}
-
-/// The Rust definition of one type of the snippet, with its conversions.
+/// The Rust definition of one type of the snippet, with its codec.
 fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String> {
     let name = rust_type_name(def)?;
     if module.types.iter().filter(|t| rust_type_name(t).as_deref() == Ok(&name)).count() > 1 {
         return Err(format!("two types of the block would both be the Rust type `{name}`"));
     }
-    let ctors = def.ctors.iter().map(|c| fields(def, c, rt, module).map(|f| (c, f))).collect::<Result<Vec<_>, _>>()?;
-    let mut out = String::new();
-    for line in def.doc.trim().lines() {
-        let _ = writeln!(out, "#[doc = {:?}]", format!(" {line}"));
-    }
-    let _ = writeln!(out, "#[derive(Clone, Debug, PartialEq)]");
-    let is_struct = def.structure && ctors.len() == 1;
-    // `<T0, T1>` after the type's name, and the same with a bound after `impl`.
-    let generics = |bound: &str| match def.params.len() {
-        0 => String::new(),
-        count => format!("<{}>", (0..count).map(|i| generic_name(i) + bound).collect::<Vec<_>>().join(", ")),
-    };
+    let cx = Context { rt, module, container: Some(&def.name) };
+    let ctors = def.ctors.iter().map(|c| fields(def, c, cx).map(|f| (c, f))).collect::<Result<Vec<_>, _>>()?;
     for (i, param) in def.params.iter().enumerate() {
         let used = ctors.iter().flat_map(|(_, fields)| fields).any(|f| mentions(&f.def.ty, i as u32));
         if !used {
             return Err(format!("the type `{}` does not use its parameter `{param}` in any field", def.name));
         }
     }
-    let named = |fields: &[Field]| fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
-    // The pattern or expression of a constructor with its fields under their names.
-    let shape = |ctor: &CtorDef, fields: &[Field]| {
-        let variant = if is_struct { "Self".to_owned() } else { format!("Self::{}", upper_camel_case(last_component(&ctor.name))) };
-        if fields.is_empty() && !is_struct {
-            variant
+    // `<T0, T1>` and the like, from one item per type parameter.
+    let generics = |item: &dyn Fn(usize) -> String| match def.params.len() {
+        0 => String::new(),
+        count => format!("<{}>", (0..count).map(item).collect::<Vec<_>>().join(", ")),
+    };
+    let is_struct = def.structure && ctors.len() == 1;
+    let variant_name = |ctor: &CtorDef| upper_camel_case(last_component(&ctor.name));
+    // The path of a constructor, and the same with its fields filled by `items`.
+    let path = |ctor: &CtorDef| if is_struct { name.clone() } else { format!("{name}::{}", variant_name(ctor)) };
+    let with_fields = |ctor: &CtorDef, items: Vec<String>| {
+        if items.is_empty() && !is_struct {
+            path(ctor)
         } else {
-            format!("{variant} {{ {} }}", named(fields))
+            format!("{} {{ {} }}", path(ctor), items.join(", "))
         }
     };
+
+    let mut out = String::new();
+    for line in def.doc.trim().lines() {
+        let _ = writeln!(out, "#[doc = {:?}]", format!(" {line}"));
+    }
+    let _ = writeln!(out, "#[derive(Clone, Debug, PartialEq)]");
     if is_struct {
-        let _ = writeln!(out, "pub struct {name}{} {{", generics(""));
+        let _ = writeln!(out, "pub struct {name}{} {{", generics(&|i| format!("T{i}")));
         for field in &ctors[0].1 {
             let _ = writeln!(out, "    pub {}: {},", field.name, field.ty);
         }
         let _ = writeln!(out, "}}");
     } else {
-        let _ = writeln!(out, "pub enum {name}{} {{", generics(""));
+        let _ = writeln!(out, "pub enum {name}{} {{", generics(&|i| format!("T{i}")));
         for (ctor, fields) in &ctors {
-            let variant = upper_camel_case(last_component(&ctor.name));
+            let variant = variant_name(ctor);
             if !is_plain_identifier(&variant) {
                 return Err(format!("the constructor `{}` has a name that cannot be a Rust variant", ctor.name));
             }
@@ -452,38 +501,48 @@ fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String
         let _ = writeln!(out, "}}");
     }
 
+    // The codec: a type that mirrors the Lean type, with one codec per type argument.
+    let codec = codec_name(def)?;
+    let marker = match def.params.len() {
+        0 => String::new(),
+        count => format!("(::core::marker::PhantomData<({},)>)", (0..count).map(|i| format!("C{i}")).collect::<Vec<_>>().join(", ")),
+    };
+    let _ = writeln!(out, "#[doc(hidden)]\n#[allow(non_camel_case_types, dead_code)]");
+    let _ = writeln!(out, "pub struct {codec}{}{marker};", generics(&|i| format!("C{i}")));
     let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe)]");
-    let _ = writeln!(out, "impl{} {rt}::ToLean for {name}{} {{", generics(&format!(": {rt}::ToLean")), generics(""));
-    let _ = writeln!(out, "    fn to_lean(&self) -> {rt}::Obj {{");
-    let _ = writeln!(out, "        #[allow(unused_unsafe)]");
+    let _ = writeln!(
+        out,
+        "impl{} {rt}::Codec for {codec}{} {{",
+        generics(&|i| format!("C{i}: {rt}::Codec")),
+        generics(&|i| format!("C{i}"))
+    );
+    let _ = writeln!(out, "    type Rust = {name}{};", generics(&|i| format!("C{i}::Rust")));
+    let _ = writeln!(out, "    fn to_lean(value: &Self::Rust) -> {rt}::Obj {{");
     let _ = writeln!(out, "        unsafe {{");
     if let Some(index) = def.trivial {
         // Lean represents the type as its one stored field.
         let field = &ctors[0].1[index as usize];
-        let _ = writeln!(out, "            {rt}::ToLean::to_lean(&self.{})", field.name);
+        let _ = writeln!(out, "            <{} as {rt}::Codec>::to_lean(&value.{})", field.codec, field.name);
     } else {
-        let _ = writeln!(out, "            match self {{");
+        let _ = writeln!(out, "            match value {{");
         for (ctor, fields) in &ctors {
-            let _ = writeln!(out, "                {} => {{ {} }}", shape(ctor, fields), build(ctor, fields, rt, module));
+            let bindings = fields.iter().map(|f| f.name.clone()).collect();
+            let _ = writeln!(out, "                {} => {{ {} }}", with_fields(ctor, bindings), build(ctor, fields, rt));
         }
         let _ = writeln!(out, "            }}");
     }
-    let _ = writeln!(out, "        }}\n    }}\n}}");
-
-    let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe)]");
-    let _ = writeln!(out, "impl{} {rt}::FromLean for {name}{} {{", generics(&format!(": {rt}::FromLean")), generics(""));
-    let _ = writeln!(out, "    unsafe fn from_lean(object: {rt}::Obj) -> Self {{");
+    let _ = writeln!(out, "        }}\n    }}");
+    let _ = writeln!(out, "    unsafe fn from_lean(object: {rt}::Obj) -> Self::Rust {{");
     if let Some(index) = def.trivial {
         let field = &ctors[0].1[index as usize];
-        let _ = writeln!(out, "        Self {{ {}: {rt}::FromLean::from_lean(object) }}", field.name);
+        let value = format!("{}: <{} as {rt}::Codec>::from_lean(object)", field.name, field.codec);
+        let _ = writeln!(out, "        {}", with_fields(ctors[0].0, vec![value]));
     } else {
         let _ = writeln!(out, "        let value = match {rt}::obj_tag(object) {{");
         for (i, (ctor, fields)) in ctors.iter().enumerate() {
             let pattern = if i + 1 == ctors.len() { "_".to_owned() } else { ctor.ctor.cidx.to_string() };
-            let values: Vec<String> = fields.iter().map(|f| format!("{}: {}", f.name, read(ctor, f, rt))).collect();
-            let variant = if is_struct { "Self".to_owned() } else { format!("Self::{}", upper_camel_case(last_component(&ctor.name))) };
-            let value = if fields.is_empty() && !is_struct { variant } else { format!("{variant} {{ {} }}", values.join(", ")) };
-            let _ = writeln!(out, "            {pattern} => {value},");
+            let values = fields.iter().map(|f| format!("{}: {}", f.name, read(ctor, f, rt))).collect();
+            let _ = writeln!(out, "            {pattern} => {},", with_fields(ctor, values));
         }
         let _ = writeln!(out, "        }};");
         let _ = writeln!(out, "        {rt}::dec(object);");

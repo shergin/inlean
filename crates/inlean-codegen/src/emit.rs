@@ -648,7 +648,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
             }
             Crossing::Converted => {
                 converts = true;
-                prepare.push(format!("let lean_{i} = {runtime}::ToLean::to_lean(&{name});"));
+                prepare.push(format!("let lean_{i} = {};", surface.pass.replace("{}", &name)));
                 if surface.ir.scalar().is_some() {
                     // Lean passes this type unboxed: take the scalar out of the boxed form.
                     args.push(boundary::unbox(surface.ir, &format!("lean_{i}"), runtime));
@@ -673,9 +673,9 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     let converted = match result.crossing {
         Crossing::Scalar { from_ir, .. } => fill(from_ir, "result"),
         Crossing::Converted if result.ir.scalar().is_some() => {
-            format!("{runtime}::FromLean::from_lean({})", boundary::box_(result.ir, "result", runtime))
+            format!("<{} as {runtime}::Codec>::from_lean({})", result.codec, boundary::box_(result.ir, "result", runtime))
         }
-        Crossing::Number(_) | Crossing::Converted => format!("{runtime}::FromLean::from_lean(result)"),
+        Crossing::Number(_) | Crossing::Converted => format!("<{} as {runtime}::Codec>::from_lean(result)", result.codec),
     };
     let mut out = String::new();
     for line in export.doc.trim().lines() {
