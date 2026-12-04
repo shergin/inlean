@@ -216,9 +216,58 @@ pub struct Export {
     pub range: ((u32, u32), (u32, u32)),
 }
 
+/// Where a constructor keeps a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Object field number `0`.
+    Object(u32),
+    /// A word-sized scalar in slot `0`, counted together with the object fields.
+    Usize(u32),
+    /// A scalar of the given IR type, `offset` bytes after the object and word-sized fields.
+    Scalar { offset: u32, ty: Ty },
+    /// A proof or a type: not stored.
+    Erased,
+    /// Anything else Lean may do with a field, which is not translated.
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: LeanTy,
+    /// The type as Lean prints it.
+    pub pp: String,
+    pub layout: Layout,
+}
+
+#[derive(Debug, Clone)]
+pub struct CtorDef {
+    /// The full Lean name, such as `Shape.circle`.
+    pub name: String,
+    pub ctor: Ctor,
+    pub fields: Vec<FieldDef>,
+}
+
+/// An inductive type of the snippet that an exported signature uses.
+#[derive(Debug, Clone)]
+pub struct TypeDef {
+    pub name: String,
+    /// How Lean represents a value of the type, unless `trivial` says otherwise.
+    pub ir: Ty,
+    /// Declared with `structure`.
+    pub structure: bool,
+    /// For a type with one constructor and one stored field, the index of that field: Lean
+    /// represents the type as the field itself.
+    pub trivial: Option<u32>,
+    pub doc: String,
+    pub ctors: Vec<CtorDef>,
+}
+
 /// Everything the driver reports about one snippet that elaborated without errors.
 #[derive(Debug, Clone, Default)]
 pub struct Module {
+    /// The types of the snippet that exported signatures use.
+    pub types: Vec<TypeDef>,
     pub exports: Vec<Export>,
     /// The exported functions and everything they reach, standard library included.
     pub decls: Vec<Decl>,
@@ -232,7 +281,11 @@ impl Module {
     pub fn from_json(json: &Json) -> Result<Module, String> {
         let exports = arr(field(json, "exports")?)?.iter().map(parse_export).collect::<Result<_, _>>()?;
         let decls = arr(field(json, "decls")?)?.iter().map(parse_decl).collect::<Result<_, _>>()?;
-        Ok(Module { exports, decls })
+        let types = match json.get("types") {
+            Some(types) => arr(types)?.iter().map(parse_type_def).collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
+        Ok(Module { types, exports, decls })
     }
 }
 
@@ -422,5 +475,47 @@ fn parse_export(json: &Json) -> Result<Export, String> {
             let at = |key: &str| json.get(key).and_then(Json::as_u32).unwrap_or(0);
             ((at("line"), at("col")), (at("endLine"), at("endCol")))
         },
+    })
+}
+
+fn parse_layout(json: &Json) -> Result<Layout, String> {
+    let l = arr(json)?;
+    Ok(match at(l, 0)?.as_str() {
+        Some("object") => Layout::Object(number(at(l, 1)?)?),
+        Some("usize") => Layout::Usize(number(at(l, 1)?)?),
+        Some("scalar") => Layout::Scalar { offset: number(at(l, 2)?)?, ty: Ty::parse(at(l, 3)?)? },
+        Some("erased") => Layout::Erased,
+        _ => Layout::Other,
+    })
+}
+
+fn parse_type_def(json: &Json) -> Result<TypeDef, String> {
+    let ctors = arr(field(json, "ctors")?)?
+        .iter()
+        .map(|c| {
+            let fields = arr(field(c, "fields")?)?
+                .iter()
+                .map(|f| {
+                    Ok(FieldDef {
+                        name: string(field(f, "name")?)?,
+                        ty: parse_lean_ty(field(f, "type")?)?,
+                        pp: string(field(f, "pp")?)?,
+                        layout: parse_layout(field(f, "layout")?)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            if fields.len() != number(field(c, "arity")?)? as usize {
+                return Err("a constructor's layout does not cover its fields".to_owned());
+            }
+            Ok(CtorDef { name: string(field(c, "name")?)?, ctor: parse_ctor(field(c, "ctor")?)?, fields })
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(TypeDef {
+        name: string(field(json, "name")?)?,
+        ir: Ty::parse(field(json, "ir")?)?,
+        structure: boolean(field(json, "structure")?)?,
+        trivial: field(json, "trivial")?.as_u32(),
+        doc: json.get("doc").and_then(Json::as_str).unwrap_or_default().to_owned(),
+        ctors,
     })
 }

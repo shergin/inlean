@@ -196,6 +196,74 @@ def exportJson (d : IR.Decl) (exportName : Name) : MetaM Json := do
       ("retPp", Json.str (toString (← ppExpr ret))),
       ("doc", Json.str doc)]
 
+/--
+The inductive types of the snippet that occur in `ty`, added to `acc`, with the types their
+constructors' fields use. Only types without parameters and indices are collected: those can be
+given a Rust definition.
+-/
+partial def collectTypes (ty : Expr) (acc : Array Name) : MetaM (Array Name) := do
+  let ty ← whnfR ty
+  if ← isProp ty then return acc
+  let mut acc := acc
+  if let .const n _ := ty.getAppFn then
+    let env ← getEnv
+    if (env.getModuleIdxFor? n).isNone && !acc.contains n then
+      if let some (.inductInfo iv) := env.find? n then
+        if iv.numParams == 0 && iv.numIndices == 0 then
+          acc := acc.push n
+          for c in iv.ctors do
+            let ci ← getConstInfo c
+            acc ← forallTelescope ci.type fun xs _ =>
+              xs.foldlM (fun acc x => do collectTypes (← inferType x) acc) acc
+  for a in ty.getAppArgs do
+    if ← isType a then acc ← collectTypes a acc
+  return acc
+
+def layoutJson : Compiler.LCNF.CtorFieldInfo → Json
+  | .erased => tag "erased" #[]
+  | .void => tag "void" #[]
+  | .object i _ => tag "object" #[num i]
+  | .usize i => tag "usize" #[num i]
+  | .scalar sz offset ty => tag "scalar" #[num sz, num offset, tyJson (IR.toIRType ty)]
+  | .spilled .. => tag "spilled" #[]
+
+/-- An inductive type of the snippet: its constructors and where each field is stored. -/
+def typeDefJson (n : Name) : MetaM Json := do
+  let .inductInfo iv ← getConstInfo n | throwError "not an inductive type: {n}"
+  let ir := IR.toIRType (← Compiler.LCNF.nameToImpureType n)
+  let trivial ← Compiler.LCNF.hasTrivialStructure? n
+  let ctors ← iv.ctors.toArray.mapM fun c => do
+    let layout ← Compiler.LCNF.getCtorLayout c
+    let ci ← getConstInfo c
+    forallTelescope ci.type fun xs _ => do
+      let fields ← (xs.zip layout.fieldInfo).mapM fun (x, info) => do
+        let ld ← x.fvarId!.getDecl
+        return Json.mkObj [
+          ("name", Json.str ld.userName.toString),
+          ("type", ← typeJson ld.type),
+          ("pp", Json.str (toString (← ppExpr ld.type))),
+          ("layout", layoutJson info)]
+      let i := layout.ctorInfo
+      return Json.mkObj [
+        ("name", Json.str c.toString),
+        ("ctor", Json.arr #[num i.cidx, num i.size, num i.usize, num i.ssize, Json.str i.name.toString]),
+        ("arity", num xs.size),
+        ("fields", Json.arr fields)]
+  return Json.mkObj [
+    ("name", Json.str n.toString),
+    ("ir", tyJson ir),
+    ("structure", Json.bool (isStructure (← getEnv) n)),
+    ("trivial", match trivial with | some t => num t.fieldIdx | none => Json.null),
+    ("doc", Json.str ((← findDocString? (← getEnv) n).getD "")),
+    ("ctors", Json.arr ctors)]
+
+/-- The types of the snippet that the signature of `d` mentions, added to `acc`. -/
+def signatureTypes (d : IR.Decl) (acc : Array Name) : MetaM (Array Name) := do
+  let info ← getConstInfo d.name
+  forallBoundedTelescope info.type (some d.params.size) (whnfType := true) fun xs ret => do
+    let acc ← xs.foldlM (fun acc x => do collectTypes (← inferType x) acc) acc
+    collectTypes ret acc
+
 /-- Axioms a build may depend on. Everything else, `sorryAx` included, fails it. -/
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
@@ -259,13 +327,17 @@ unsafe def main (args : List String) : IO UInt32 := do
   let (decls, missing) := closure env (exported.map (·.1.name))
   let coreCtx : Core.Context := { fileName := path, fileMap := FileMap.ofString input }
   let coreState : Core.State := { env }
-  let ((exports, bad), _) ← (do
+  let ((exports, types, bad), _) ← (do
       let exports ← (exported.mapM fun (d, e) => exportJson d e).run'
+      let types ← (do
+        let names ← exported.foldlM (fun acc (d, _) => signatureTypes d acc) #[]
+        names.mapM typeDefJson : MetaM _).run'
       let bad ← violations
-      pure (exports, bad) : CoreM _).toIO coreCtx coreState
+      pure (exports, types, bad) : CoreM _).toIO coreCtx coreState
   finish [
     ("ok", Json.bool true),
     ("exports", Json.arr exports),
+    ("types", Json.arr types),
     ("decls", Json.arr (decls.map declJson)),
     ("missing", Json.arr (missing.map fun n => Json.str n.toString)),
     ("violations", Json.arr bad)]
