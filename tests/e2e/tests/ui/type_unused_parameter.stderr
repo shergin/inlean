@@ -1,0 +1,5 @@
+error: `taggedN` cannot be exported: the type `Tagged` does not use its parameter `t` in any field
+ --> tests/ui/type_unused_parameter.rs:6:9
+  |
+6 |     def taggedN (x : Tagged String) : Nat := x.n
+  |         ^^^^^^^

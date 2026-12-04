@@ -1,0 +1,5 @@
+error: `firstX` cannot be exported: two types of the block would both be the Rust type `Point`
+  --> tests/ui/type_same_rust_name.rs:14:9
+   |
+14 |     def firstX (p : A.Point) (q : B.Point) : Nat := p.x + q.y.toNat
+   |         ^^^^^^

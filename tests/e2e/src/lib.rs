@@ -238,3 +238,13 @@ pub mod text {
 pub mod math {
     inlean::lean_file!("lean/math.lean");
 }
+
+/// Structures and inductive types crossing into Rust, checked by `tests/types.rs`.
+pub mod types {
+    inlean::lean_file!("lean/types.lean");
+}
+
+/// Types with type parameters crossing into Rust, checked by `tests/generic.rs`.
+pub mod generic {
+    inlean::lean_file!("lean/generic.lean");
+}

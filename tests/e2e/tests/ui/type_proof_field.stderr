@@ -1,0 +1,5 @@
+error: `posValue` cannot be exported: the type `Pos` has a proof as a field (`h : n > 0`), which a Rust value cannot carry
+ --> tests/ui/type_proof_field.rs:7:9
+  |
+7 |     def posValue (p : Pos) : Nat := p.n
+  |         ^^^^^^^^

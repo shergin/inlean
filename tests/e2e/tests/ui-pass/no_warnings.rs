@@ -16,7 +16,29 @@ inlean::lean! {
       if b && c == 'x' then a else 0
 }
 
+// Generated structs, enums and their conversions, used by value and nested.
+inlean::lean! {
+    structure Pt where
+      x : UInt32
+      w : Float
+      tag : String
+
+    inductive Col
+      | red
+      | green
+
+    @[export pt_sum]
+    def ptSum (p : Pt) (c : Col) : UInt32 := match c with
+      | .red => p.x
+      | .green => p.x + 1
+
+    @[export mk_pt]
+    def mkPt (x : UInt32) : Array Pt := #[{ x := x, w := 1.5, tag := "t" }]
+}
+
 fn main() {
+    assert_eq!(pt_sum(Pt { x: 3, w: 0.0, tag: String::new() }, Col::Green), 4);
+    assert_eq!(mk_pt(2)[0].x, 2);
     assert_eq!(unread(3, 1), 0);
     assert_eq!(uses_all(7, true, 'x'), 7);
     assert_eq!(ident8(9), 9);
