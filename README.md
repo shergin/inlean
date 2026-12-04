@@ -71,6 +71,7 @@ Lean file: blocks do not see each other's definitions. These types can cross the
 | `Array α` | `&[T]` | `Vec<T>` |
 | `Option α` | `Option<T>` | `Option<T>` |
 | `α × β` | `(A, B)` | `(A, B)` |
+| a structure or inductive type of the block | `&` a generated Rust type | the generated type |
 
 Nested types use the result form, so `Array String` is `&[String]`. Values are copied in and
 out. `inlean::Nat` converts to integer types with `TryFrom`, prints, parses, compares and
@@ -81,10 +82,6 @@ inlean::lean!(r#"
 @[export repeat_word]
 def repeatWord (word : String) (n : Nat) : String :=
   " ".intercalate (List.replicate n word)
-
-@[export lengths]
-def lengths (words : Array String) : Array Nat :=
-  words.map String.length
 
 @[export longest]
 def longest (words : Array String) : Option (Nat × String) :=
@@ -97,9 +94,55 @@ def longest (words : Array String) : Option (Nat × String) :=
 fn main() {
     let words = vec!["ab".to_string(), "λean".to_string(), "c".to_string()];
     println!("{}", repeat_word("ho", 3u32));    // ho ho ho
-    println!("{:?}", lengths(&words));          // [2, 4, 1]
     if let Some((n, w)) = longest(&words) {
         println!("{w} has {n} characters");     // λean has 4 characters
+    }
+}
+```
+
+A `structure` declared in the block becomes a `pub struct` with public fields; any other
+inductive type (a type defined by its constructors) becomes a `pub enum` with named-field
+variants. Fields are `snake_case`, variants `UpperCamelCase`. The types derive `Clone`, `Debug`
+and `PartialEq`, keep Lean's doc comments, and use `Box` where a type contains itself. Type
+parameters make them generic: `structure Pair (α β : Type)` is `Pair<T0, T1>`, and
+`Pair Nat String` in a signature is `Pair<Nat, String>`.
+
+```rust
+inlean::lean!(r#"
+inductive Priority where
+  | low | high
+
+/-- A job in a queue. -/
+structure Job where
+  title : String
+  priority : Priority
+  minutes : UInt32
+
+inductive Tree (α : Type) where
+  | leaf
+  | node (left : Tree α) (value : α) (right : Tree α)
+
+def Tree.insert (t : Tree UInt32) (x : UInt32) : Tree UInt32 :=
+  match t with
+  | .leaf => .node .leaf x .leaf
+  | .node l v r => if x < v then .node (l.insert x) v r else .node l v (r.insert x)
+
+@[export escalate]
+def escalate (j : Job) : Job :=
+  if j.minutes > 60 then { j with priority := .high } else j
+
+@[export by_minutes]
+def byMinutes (js : Array Job) : Tree UInt32 :=
+  js.foldl (fun t j => t.insert j.minutes) .leaf
+"#);
+
+fn main() {
+    let job = Job { title: "backup".into(), priority: Priority::Low, minutes: 90 };
+    let job = escalate(&job);
+    assert_eq!(job.priority, Priority::High);
+    match by_minutes(&[job.clone(), Job { minutes: 30, ..job }]) {
+        Tree::Node { left, value, .. } => println!("root {value}, left {left:?}"),
+        Tree::Leaf => println!("empty"),
     }
 }
 ```
@@ -107,13 +150,14 @@ fn main() {
 Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
 a message and continues. Lean rejects `@&` (borrowed) parameters on exports.
 
-Not yet at the boundary: your own structures and inductive types, `Int`, `List`, `ByteArray`.
-Not yet inside a block: `Std.HashMap`, `ByteArray`, thunks, `Float.toString`, IO. A block that
-reaches a missing runtime primitive fails to compile and names it. An unsupported type at the
-boundary fails like this:
+Not yet at the boundary: `Int`, `List`, `ByteArray`, and types with parameters that are not
+types (`Vec3 (n : Nat)`), indexed types, types with a parameter no field uses, and types with a
+proof as a field (the build fails and names the field). Not yet inside a block:
+`Std.HashMap`, `ByteArray`, thunks, `Float.toString`, IO. A block that reaches a missing
+runtime primitive fails to compile and names it. An unsupported boundary type fails like this:
 
 ```
-error: `negate` takes `x : Int`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, String, and Array, Option and pairs of these)
+error: `negate` takes `x : Int`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, String, structures and inductive types of the block, and Array, Option and pairs of these)
  --> src/main.rs:3:9
   |
 3 |     def negate (x : Int) : Int := -x
@@ -135,22 +179,8 @@ the example above, has none of these limits.
 For anything longer, keep the Lean in its own file. A `.lean` file gets Lean's own editor
 support (goals, hovers, errors as you type) if a `lean-toolchain` file containing
 `leanprover/lean4:v4.36.0` sits in or above its directory. The path is relative to the crate's
-`Cargo.toml`, and the crate is rebuilt when the file changes. For example,
-`inlean::lean_file!("src/popcount.lean")` with this file proves a bit trick on all 256 inputs:
-
-```lean
-@[export popcount8]
-def popcount8 (x : UInt8) : UInt8 :=
-  let a := x - (x >>> 1 &&& (0x55 : UInt8))
-  let b := (a &&& (0x33 : UInt8)) + (a >>> 2 &&& (0x33 : UInt8))
-  b + (b >>> 4) &&& (0x0F : UInt8)
-
-def bit (x i : UInt8) : UInt8 := x >>> i &&& 1
-def popcountSlow (x : UInt8) : UInt8 :=
-  bit x 0 + bit x 1 + bit x 2 + bit x 3 + bit x 4 + bit x 5 + bit x 6 + bit x 7
-
-theorem popcount8_correct : ∀ x : UInt8, popcount8 x = popcountSlow x := by decide +kernel
-```
+`Cargo.toml`, and the crate is rebuilt when the file changes:
+`inlean::lean_file!("src/proofs.lean")`.
 
 ## What fails the build
 
