@@ -20,16 +20,25 @@ env:
 
 jobs:
   test:
-    name: test (${{ matrix.rust }})
-    # Only macOS on ARM64 has ever been run. `macos-26` is the ARM64 image that `macos-latest`
-    # points to; it is named explicitly so the image does not change under the workflow.
-    runs-on: macos-26
+    name: test (${{ matrix.os }}, ${{ matrix.rust }})
+    # macOS on ARM64 has been run; Linux on x86-64 is here too, but had not been run yet when
+    # it was added. `macos-26` is the ARM64 image that `macos-latest` points to; both images
+    # are named explicitly so that they do not change under the workflow.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
+        os: [macos-26, ubuntu-24.04]
         # The current stable release, and the MSRV from `rust-version` in Cargo.toml.
         rust: [stable, "1.88.0"]
+        include:
+          # The name Lean's release archives give each machine (`ARCHIVES` in
+          # crates/inlean-codegen/src/toolchain.rs).
+          - os: macos-26
+            lean-platform: darwin_aarch64
+          - os: ubuntu-24.04
+            lean-platform: linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -40,24 +49,38 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Find the pinned Lean version
+      # Where inlean downloads Lean to, as `cache_dir` in crates/inlean-codegen/src/paths.rs
+      # chooses it when INLEAN_CACHE_DIR is not set.
+      - name: Find the pinned Lean version and where its toolchain goes
         id: lean
         run: |
-          version=$(sed -n 's/^const LEAN_VERSION: &str = "\(.*\)";$/\1/p' crates/inlean-codegen/build.rs)
+          version=$(sed -n 's/^pub const LEAN_VERSION: &str = "\(.*\)";$/\1/p' crates/inlean-codegen/src/toolchain.rs)
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$RUNNER_OS" = macOS ]; then
+            cache="$HOME/Library/Caches/inlean"
+          else
+            cache="${XDG_CACHE_HOME:-$HOME/.cache}/inlean"
+          fi
+          echo "toolchain=$cache/toolchains/lean-$version-${{ matrix.lean-platform }}" >> "$GITHUB_OUTPUT"
+
+      # Downloading Lean needs curl, tar, and zstd for the smaller archive or else unzip for
+      # the zip one. The Ubuntu image has curl, tar and unzip; zstd is installed if missing.
+      - name: Install zstd
+        if: runner.os == 'Linux'
+        run: command -v zstd || { sudo apt-get update && sudo apt-get install --yes zstd; }
 
       # The Lean toolchain (about 640 MB to download, 2.3 GB unpacked) is cached on its own,
       # so that a change to Cargo.lock or the Rust toolchain does not download it again. The
-      # key does not mention Rust, so both jobs share one entry; when both miss, both
-      # download and only the first one to finish saves.
+      # key does not mention Rust, so both jobs of a system share one entry; when both miss,
+      # both download and only the first one to finish saves.
       - name: Cache the Lean toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/Library/Caches/inlean/toolchains/lean-${{ steps.lean.outputs.version }}-darwin_aarch64
-          key: lean-${{ steps.lean.outputs.version }}-darwin_aarch64-${{ hashFiles('crates/inlean-codegen/build.rs') }}
+          path: ${{ steps.lean.outputs.toolchain }}
+          key: lean-${{ steps.lean.outputs.version }}-${{ matrix.lean-platform }}-${{ hashFiles('crates/inlean-codegen/src/toolchain.rs') }}
 
-      # Lean's results (~/Library/Caches/inlean/results, the compiled library and drivers)
+      # Lean's results (`results` beside the toolchains, the compiled library and drivers)
       # are deliberately not cached. Their key (`key` in crates/inlean-codegen/src/lean.rs)
       # hashes the result format, the Lean version, the driver, the library and the snippet,
       # so a hit is unlikely to be wrong, but every hit skips Lean: a cached run would only
@@ -81,3 +104,18 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --no-fail-fast
+
+      # The published crates, once per workflow; neither needs Lean. Packaging builds each
+      # crate from its tarball, which catches a file the `include` lists leave out. These run
+      # even when the tests failed, so that both results are known.
+      - name: Package
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.rust == 'stable' }}
+        run: cargo package --workspace --exclude demo --exclude inlean-e2e
+
+      # As docs.rs builds them: DOCS_RS forbids downloading Lean, and a warning is an error.
+      - name: Build the docs
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.rust == 'stable' }}
+        env:
+          DOCS_RS: "1"
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps -p inlean -p inlean-macros -p inlean-codegen -p inlean-runtime
