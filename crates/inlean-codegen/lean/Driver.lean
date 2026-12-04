@@ -158,14 +158,17 @@ def closure (env : Environment) (roots : Array Name) : Array IR.Decl × Array Na
   return (decls, missing)
 
 /-- A Lean type as the Rust side needs it to choose a wrapper type. -/
-partial def typeJson (ty : Expr) : MetaM Json := do
+partial def typeJson (ty : Expr) (params : Array Expr := #[]) : MetaM Json := do
   let ty ← whnfR ty
+  -- A type parameter of the type being described, by position.
+  if let some i := params.idxOf? ty then
+    return Json.mkObj [("kind", "param"), ("index", num i)]
   if ← isProp ty then
     return Json.mkObj [("kind", "proof")]
   match ty.getAppFn with
   | .const n _ =>
     let args ← ty.getAppArgs.mapM fun a => do
-      if ← isType a then typeJson a else pure (Json.mkObj [("kind", "term")])
+      if ← isType a then typeJson a params else pure (Json.mkObj [("kind", "term")])
     return Json.mkObj [("kind", "const"), ("name", Json.str n.toString), ("args", Json.arr args)]
   | .sort .. => return Json.mkObj [("kind", "sort")]
   | .forallE .. => return Json.mkObj [("kind", "fun")]
@@ -198,8 +201,8 @@ def exportJson (d : IR.Decl) (exportName : Name) : MetaM Json := do
 
 /--
 The inductive types of the snippet that occur in `ty`, added to `acc`, with the types their
-constructors' fields use. Only types without parameters and indices are collected: those can be
-given a Rust definition.
+constructors' fields use. Only types without indices whose parameters are all types are
+collected: those can be given a Rust definition.
 -/
 partial def collectTypes (ty : Expr) (acc : Array Name) : MetaM (Array Name) := do
   let ty ← whnfR ty
@@ -209,12 +212,15 @@ partial def collectTypes (ty : Expr) (acc : Array Name) : MetaM (Array Name) := 
     let env ← getEnv
     if (env.getModuleIdxFor? n).isNone && !acc.contains n then
       if let some (.inductInfo iv) := env.find? n then
-        if iv.numParams == 0 && iv.numIndices == 0 then
+        -- Parameters must be types: those become generic parameters in Rust.
+        let typeParams ← forallBoundedTelescope iv.type (some iv.numParams) fun ps _ =>
+          ps.allM fun p => do return (← whnf (← inferType p)).isSort
+        if typeParams && iv.numIndices == 0 then
           acc := acc.push n
           for c in iv.ctors do
             let ci ← getConstInfo c
             acc ← forallTelescope ci.type fun xs _ =>
-              xs.foldlM (fun acc x => do collectTypes (← inferType x) acc) acc
+              (xs.extract iv.numParams xs.size).foldlM (fun acc x => do collectTypes (← inferType x) acc) acc
   for a in ty.getAppArgs do
     if ← isType a then acc ← collectTypes a acc
   return acc
@@ -235,12 +241,15 @@ def typeDefJson (n : Name) : MetaM Json := do
   let ctors ← iv.ctors.toArray.mapM fun c => do
     let layout ← Compiler.LCNF.getCtorLayout c
     let ci ← getConstInfo c
-    forallTelescope ci.type fun xs _ => do
+    forallTelescope ci.type fun all _ => do
+      -- The constructor's type starts with the parameters of the inductive type.
+      let params := all.extract 0 iv.numParams
+      let xs := all.extract iv.numParams all.size
       let fields ← (xs.zip layout.fieldInfo).mapM fun (x, info) => do
         let ld ← x.fvarId!.getDecl
         return Json.mkObj [
           ("name", Json.str ld.userName.toString),
-          ("type", ← typeJson ld.type),
+          ("type", ← typeJson ld.type params),
           ("pp", Json.str (toString (← ppExpr ld.type))),
           ("layout", layoutJson info)]
       let i := layout.ctorInfo
@@ -253,6 +262,8 @@ def typeDefJson (n : Name) : MetaM Json := do
     ("name", Json.str n.toString),
     ("ir", tyJson ir),
     ("structure", Json.bool (isStructure (← getEnv) n)),
+    ("params", ← forallBoundedTelescope iv.type (some iv.numParams) fun ps _ =>
+      Json.arr <$> ps.mapM fun p => do return Json.str (← p.fvarId!.getDecl).userName.toString),
     ("trivial", match trivial with | some t => num t.fieldIdx | none => Json.null),
     ("doc", Json.str ((← findDocString? (← getEnv) n).getD "")),
     ("ctors", Json.arr ctors)]

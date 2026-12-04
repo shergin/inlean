@@ -185,6 +185,8 @@ pub struct Decl {
 pub enum LeanTy {
     /// A type constant applied to type arguments, such as `UInt32` or `Array UInt8`.
     Const(String, Vec<LeanTy>),
+    /// In the definition of a type: its type parameter with this index.
+    Param(u32),
     /// A proposition: the parameter is a proof.
     Proof,
     /// A universe: the parameter is a type.
@@ -254,6 +256,8 @@ pub struct TypeDef {
     pub name: String,
     /// How Lean represents a value of the type, unless `trivial` says otherwise.
     pub ir: Ty,
+    /// The names of its type parameters.
+    pub params: Vec<String>,
     /// Declared with `structure`.
     pub structure: bool,
     /// For a type with one constructor and one stored field, the index of that field: Lean
@@ -445,6 +449,7 @@ fn parse_lean_ty(json: &Json) -> Result<LeanTy, String> {
             string(field(json, "name")?)?,
             arr(field(json, "args")?)?.iter().map(parse_lean_ty).collect::<Result<_, _>>()?,
         ),
+        Some("param") => LeanTy::Param(number(field(json, "index")?)?),
         Some("proof") => LeanTy::Proof,
         Some("sort") => LeanTy::Sort,
         Some("fun") => LeanTy::Fun,
@@ -513,6 +518,10 @@ fn parse_type_def(json: &Json) -> Result<TypeDef, String> {
     Ok(TypeDef {
         name: string(field(json, "name")?)?,
         ir: Ty::parse(field(json, "ir")?)?,
+        params: match json.get("params") {
+            Some(params) => arr(params)?.iter().map(string).collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        },
         structure: boolean(field(json, "structure")?)?,
         trivial: field(json, "trivial")?.as_u32(),
         doc: json.get("doc").and_then(Json::as_str).unwrap_or_default().to_owned(),

@@ -81,13 +81,16 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface>
             let pair = format!("({}, {})", nested(0)?, nested(1)?);
             converted(pair.clone(), pair, Ty::Obj)
         }
-        (name, 0) => {
+        (name, count) => {
             // A type of the snippet, which gets a Rust definition of its own.
-            let def = module.types.iter().find(|t| t.name == name)?;
-            let rust = rust_type_name(def).ok()?;
-            converted(rust.clone(), rust, representation(def, rt, module)?)
+            let def = module.types.iter().find(|t| t.name == name && t.params.len() == count)?;
+            let mut rust = rust_type_name(def).ok()?;
+            if count != 0 {
+                let arguments = (0..count).map(nested).collect::<Option<Vec<_>>>()?;
+                rust = format!("{rust}<{}>", arguments.join(", "));
+            }
+            converted(rust.clone(), rust, representation(def, args, rt, module)?)
         }
-        _ => None,
     }
 }
 
@@ -155,12 +158,30 @@ fn stored(ctor: &CtorDef) -> impl Iterator<Item = &FieldDef> {
     ctor.fields.iter().filter(|f| f.layout != Layout::Erased)
 }
 
-/// The IR type of a value of the type: its own, or for a trivial structure that of its field.
-fn representation(def: &TypeDef, rt: &str, module: &Module) -> Option<Ty> {
+/// `ty` with the type parameters replaced by `args`.
+fn substitute(ty: &LeanTy, args: &[LeanTy]) -> LeanTy {
+    match ty {
+        LeanTy::Param(i) => args.get(*i as usize).cloned().unwrap_or(LeanTy::Other),
+        LeanTy::Const(name, inner) => LeanTy::Const(name.clone(), inner.iter().map(|t| substitute(t, args)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The IR type of a value of the type applied to `args`: its own, or for a trivial structure
+/// that of its field.
+fn representation(def: &TypeDef, args: &[LeanTy], rt: &str, module: &Module) -> Option<Ty> {
     match def.trivial {
-        Some(index) => surface(&def.ctors.first()?.fields.get(index as usize)?.ty, rt, module).map(|s| s.ir),
+        Some(index) => {
+            let field = &def.ctors.first()?.fields.get(index as usize)?.ty;
+            surface(&substitute(field, args), rt, module).map(|s| s.ir)
+        }
         None => Some(def.ir),
     }
+}
+
+/// The Rust name of type parameter `index` of a generated type.
+fn generic_name(index: usize) -> String {
+    format!("T{index}")
 }
 
 /// An unboxed scalar of IR type `ty` read out of the object `object`.
@@ -213,21 +234,31 @@ fn reaches(module: &Module, from: &LeanTy, to: &str, seen: &mut Vec<String>) -> 
 /// A type that can contain `container` again is boxed, unless a `Vec` already puts it on
 /// the heap.
 fn field_type(ty: &LeanTy, container: &str, on_heap: bool, rt: &str, module: &Module) -> Option<String> {
+    if let LeanTy::Param(index) = ty {
+        return Some(generic_name(*index as usize));
+    }
     let LeanTy::Const(name, args) = ty else { return None };
     let nested = |i: usize, on_heap: bool| field_type(args.get(i)?, container, on_heap, rt, module);
     Some(match (name.as_str(), args.len()) {
         ("Array", 1) => format!("::std::vec::Vec<{}>", nested(0, true)?),
         ("Option", 1) => format!("::core::option::Option<{}>", nested(0, on_heap)?),
         ("Prod", 2) => format!("({}, {})", nested(0, on_heap)?, nested(1, on_heap)?),
-        _ => {
-            let owned = surface(ty, rt, module)?.owned;
-            let user_type = module.types.iter().any(|t| t.name == *name);
-            if user_type && !on_heap && reaches(module, ty, container, &mut Vec::new()) {
-                format!("::std::boxed::Box<{owned}>")
-            } else {
-                owned
+        (name, count) => match module.types.iter().find(|t| t.name == name && t.params.len() == count) {
+            Some(def) => {
+                let mut rust = rust_type_name(def).ok()?;
+                if count != 0 {
+                    // A type argument sits behind the type that takes it, never inline in ours.
+                    let arguments = (0..count).map(|i| nested(i, true)).collect::<Option<Vec<_>>>()?;
+                    rust = format!("{rust}<{}>", arguments.join(", "));
+                }
+                if !on_heap && reaches(module, ty, container, &mut Vec::new()) {
+                    format!("::std::boxed::Box<{rust}>")
+                } else {
+                    rust
+                }
             }
-        }
+            None => surface(ty, rt, module)?.owned,
+        },
     })
 }
 
@@ -347,6 +378,15 @@ fn read(ctor: &CtorDef, field: &Field, rt: &str) -> String {
     }
 }
 
+/// Whether `ty` mentions type parameter `index`.
+fn mentions(ty: &LeanTy, index: u32) -> bool {
+    match ty {
+        LeanTy::Param(i) => *i == index,
+        LeanTy::Const(_, args) => args.iter().any(|arg| mentions(arg, index)),
+        _ => false,
+    }
+}
+
 /// The Rust definition of one type of the snippet, with its conversions.
 fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String> {
     let name = rust_type_name(def)?;
@@ -360,6 +400,17 @@ fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String
     }
     let _ = writeln!(out, "#[derive(Clone, Debug, PartialEq)]");
     let is_struct = def.structure && ctors.len() == 1;
+    // `<T0, T1>` after the type's name, and the same with a bound after `impl`.
+    let generics = |bound: &str| match def.params.len() {
+        0 => String::new(),
+        count => format!("<{}>", (0..count).map(|i| generic_name(i) + bound).collect::<Vec<_>>().join(", ")),
+    };
+    for (i, param) in def.params.iter().enumerate() {
+        let used = ctors.iter().flat_map(|(_, fields)| fields).any(|f| mentions(&f.def.ty, i as u32));
+        if !used {
+            return Err(format!("the type `{}` does not use its parameter `{param}` in any field", def.name));
+        }
+    }
     let named = |fields: &[Field]| fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
     // The pattern or expression of a constructor with its fields under their names.
     let shape = |ctor: &CtorDef, fields: &[Field]| {
@@ -371,13 +422,13 @@ fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String
         }
     };
     if is_struct {
-        let _ = writeln!(out, "pub struct {name} {{");
+        let _ = writeln!(out, "pub struct {name}{} {{", generics(""));
         for field in &ctors[0].1 {
             let _ = writeln!(out, "    pub {}: {},", field.name, field.ty);
         }
         let _ = writeln!(out, "}}");
     } else {
-        let _ = writeln!(out, "pub enum {name} {{");
+        let _ = writeln!(out, "pub enum {name}{} {{", generics(""));
         for (ctor, fields) in &ctors {
             let variant = upper_camel_case(last_component(&ctor.name));
             if !is_plain_identifier(&variant) {
@@ -393,7 +444,7 @@ fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String
         let _ = writeln!(out, "}}");
     }
 
-    let _ = writeln!(out, "impl {rt}::ToLean for {name} {{");
+    let _ = writeln!(out, "impl{} {rt}::ToLean for {name}{} {{", generics(&format!(": {rt}::ToLean")), generics(""));
     let _ = writeln!(out, "    fn to_lean(&self) -> {rt}::Obj {{");
     let _ = writeln!(out, "        #[allow(unused_unsafe)]");
     let _ = writeln!(out, "        unsafe {{");
@@ -410,7 +461,7 @@ fn definition(def: &TypeDef, rt: &str, module: &Module) -> Result<String, String
     }
     let _ = writeln!(out, "        }}\n    }}\n}}");
 
-    let _ = writeln!(out, "impl {rt}::FromLean for {name} {{");
+    let _ = writeln!(out, "impl{} {rt}::FromLean for {name}{} {{", generics(&format!(": {rt}::FromLean")), generics(""));
     let _ = writeln!(out, "    unsafe fn from_lean(object: {rt}::Obj) -> Self {{");
     if let Some(index) = def.trivial {
         let field = &ctors[0].1[index as usize];
