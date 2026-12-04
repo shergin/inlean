@@ -10,6 +10,7 @@
 
 pub mod array;
 mod bignum;
+pub mod codec;
 pub mod int;
 pub mod math;
 pub mod misc;
@@ -20,6 +21,7 @@ pub mod string;
 mod types;
 
 pub use object::*;
+pub use codec::Codec;
 pub use types::{FromLean, Int, Nat, ParseIntError, ParseNatError, ToLean, TooLarge};
 
 /// Resolves the name of a function of Lean's C runtime, such as `lean_nat_add`, to the Rust
