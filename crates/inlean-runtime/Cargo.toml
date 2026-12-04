@@ -1,0 +1,7 @@
+[package]
+name = "inlean-runtime"
+description = "Runtime support for Rust code generated from Lean by inlean"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "inlean-macros"
+description = "Procedural macros of inlean"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+inlean-codegen.workspace = true

@@ -1,0 +1,115 @@
+//! The engine behind `inlean`'s macros: runs Lean on a snippet and translates the compiler
+//! IR of its exported functions to Rust.
+//!
+//! This crate is an implementation detail of `inlean`; depend on `inlean` instead.
+
+pub mod emit;
+pub mod ir;
+pub mod json;
+pub mod lean;
+pub mod sha256;
+
+pub use lean::Severity;
+
+/// Something to tell the user about a place in the snippet.
+#[derive(Debug, Clone)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    /// 1-based line in the snippet, or 0 when the diagnostic is about the snippet as a whole.
+    pub line: u32,
+    /// 0-based column in characters.
+    pub col: u32,
+    /// Exclusive end, when Lean gave a range.
+    pub end: Option<(u32, u32)>,
+    pub message: String,
+}
+
+/// The Rust code for a snippet, with the warnings Lean had about it.
+#[derive(Debug, Clone)]
+pub struct Expansion {
+    pub code: String,
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Why a snippet has no expansion.
+#[derive(Debug, Clone)]
+pub enum Failure {
+    /// The snippet is wrong, or uses something that is not supported; says where.
+    Rejected(Vec<Diagnostic>),
+    /// Lean could not be run at all.
+    Unavailable(String),
+}
+
+fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
+    match kind {
+        "sorry" => format!("`{decl}` depends on `sorry`"),
+        "axiom" if detail.contains("native_decide") => {
+            format!("`{decl}` is proved with `native_decide`, which trusts Lean's compiler instead of its kernel")
+        }
+        "axiom" if decl == detail => format!("`{decl}` is an axiom; only `propext`, `Classical.choice` and `Quot.sound` are accepted"),
+        "axiom" => format!("`{decl}` depends on the axiom `{detail}`; only `propext`, `Classical.choice` and `Quot.sound` are accepted"),
+        "unsafe" => format!("`{decl}` is `unsafe`"),
+        "implemented_by" => format!("`{decl}` is `@[implemented_by {detail}]`: what would run is not what the proofs are about"),
+        "extern" => format!("`{decl}` is `@[extern]`: there is no Lean code to translate"),
+        "init" => format!("`{decl}` is an initializer, which cannot run in generated Rust"),
+        other => format!("`{decl}` is not accepted ({other})"),
+    }
+}
+
+/// Checks `snippet` with Lean and translates it.
+///
+/// `module_name` names the hidden module of the expansion; it must be unique among the
+/// expansions that share a Rust module. `runtime` is the path the generated code uses for
+/// the runtime crate.
+pub fn expand(snippet: &str, module_name: &str, runtime: &str) -> Result<Expansion, Failure> {
+    let report = lean::check(snippet).map_err(Failure::Unavailable)?;
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    for m in &report.messages {
+        let diagnostic = Diagnostic { severity: m.severity, line: m.line, col: m.col, end: m.end, message: m.text.clone() };
+        match m.severity {
+            Severity::Error => errors.push(diagnostic),
+            // Reported below as an error, at the declaration, with the other policy violations.
+            Severity::Warning if m.kind == "hasSorry" => {}
+            Severity::Warning => warnings.push(diagnostic),
+            Severity::Info => {}
+        }
+    }
+    let result = &report.result;
+    if result.get("ok").and_then(json::Json::as_bool) != Some(true) {
+        if errors.is_empty() {
+            return Err(Failure::Unavailable("Lean rejected the snippet without saying why".to_owned()));
+        }
+        return Err(Failure::Rejected(errors));
+    }
+    let field = |v: &json::Json, key: &str| v.get(key).and_then(json::Json::as_str).unwrap_or_default().to_owned();
+    for v in result.get("violations").and_then(json::Json::as_arr).unwrap_or_default() {
+        let number = |key: &str| v.get(key).and_then(json::Json::as_u32).unwrap_or(0);
+        errors.push(Diagnostic {
+            severity: Severity::Error,
+            line: number("line"),
+            col: number("col"),
+            end: Some((number("endLine"), number("endCol"))),
+            message: violation_message(&field(v, "decl"), &field(v, "kind"), &field(v, "detail")),
+        });
+    }
+    for name in result.get("missing").and_then(json::Json::as_arr).unwrap_or_default() {
+        let name = name.as_str().unwrap_or_default();
+        errors.push(whole(format!("Lean has no compiled code for `{name}`")));
+    }
+    if !errors.is_empty() {
+        return Err(Failure::Rejected(errors));
+    }
+    let module = ir::Module::from_json(result)
+        .map_err(|e| Failure::Unavailable(format!("cannot read Lean's output: {e}")))?;
+    match emit::emit(&module, module_name, runtime) {
+        Ok(code) => Ok(Expansion { code, warnings }),
+        Err(unsupported) => Err(Failure::Rejected(
+            unsupported.into_iter().map(|u| whole(format!("`{}` {}", u.decl, u.message))).collect(),
+        )),
+    }
+}
+
+fn whole(message: String) -> Diagnostic {
+    Diagnostic { severity: Severity::Error, line: 0, col: 0, end: None, message }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "inlean-codegen"
+description = "Runs Lean on a snippet and translates its compiler IR to Rust; the engine behind inlean's macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+include = ["src/**", "lean/**", "build.rs"]
+
+[dependencies]
+inlean-runtime.workspace = true

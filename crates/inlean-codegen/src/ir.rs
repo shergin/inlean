@@ -1,0 +1,419 @@
+//! Lean's compiler IR (`Lean.IR.Decl`) as printed by the driver, and the Lean-level
+//! signatures of exported functions.
+
+use crate::json::Json;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ty {
+    U8,
+    U16,
+    U32,
+    U64,
+    Usize,
+    F64,
+    F32,
+    /// A proof, a type, or anything else without a run-time value.
+    Erased,
+    /// A pointer to a heap object.
+    Obj,
+    /// A pointer to a heap object, or a scalar boxed in the pointer bits.
+    TObj,
+    /// A scalar boxed in the pointer bits.
+    Tagged,
+    /// The state token of `BaseIO`, not passed at run time.
+    Void,
+    Struct,
+    Union,
+}
+
+impl Ty {
+    fn parse(json: &Json) -> Result<Ty, String> {
+        Ok(match json.as_str() {
+            Some("u8") => Ty::U8,
+            Some("u16") => Ty::U16,
+            Some("u32") => Ty::U32,
+            Some("u64") => Ty::U64,
+            Some("usize") => Ty::Usize,
+            Some("f64") => Ty::F64,
+            Some("f32") => Ty::F32,
+            Some("erased") => Ty::Erased,
+            Some("obj") => Ty::Obj,
+            Some("tobj") => Ty::TObj,
+            Some("tagged") => Ty::Tagged,
+            Some("void") => Ty::Void,
+            Some("struct") => Ty::Struct,
+            Some("union") => Ty::Union,
+            _ => return Err(format!("unknown IR type {json:?}")),
+        })
+    }
+
+    /// The Rust type of an unboxed scalar, or `None` for a type that needs the object runtime.
+    pub fn scalar(self) -> Option<&'static str> {
+        Some(match self {
+            Ty::U8 => "u8",
+            Ty::U16 => "u16",
+            Ty::U32 => "u32",
+            Ty::U64 => "u64",
+            Ty::Usize => "usize",
+            Ty::F64 => "f64",
+            Ty::F32 => "f32",
+            _ => return None,
+        })
+    }
+
+    pub fn is_int(self) -> bool {
+        matches!(self, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Usize)
+    }
+
+    /// The name Lean prints for this type in IR dumps.
+    pub fn lean_name(self) -> &'static str {
+        match self {
+            Ty::U8 => "u8",
+            Ty::U16 => "u16",
+            Ty::U32 => "u32",
+            Ty::U64 => "u64",
+            Ty::Usize => "usize",
+            Ty::F64 => "float",
+            Ty::F32 => "float32",
+            Ty::Erased => "erased",
+            Ty::Obj => "obj",
+            Ty::TObj => "tobj",
+            Ty::Tagged => "tagged",
+            Ty::Void => "void",
+            Ty::Struct => "struct",
+            Ty::Union => "union",
+        }
+    }
+}
+
+pub type Var = u32;
+pub type JoinPoint = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arg {
+    Var(Var),
+    Erased,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub var: Var,
+    pub ty: Ty,
+    pub borrow: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Ctor {
+    pub cidx: u32,
+    pub size: u32,
+    pub usize: u32,
+    pub ssize: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum Expr {
+    Ctor(Ctor, Vec<Arg>),
+    Reset(u32, Var),
+    Reuse(Var, Ctor, bool, Vec<Arg>),
+    Proj(u32, Var),
+    UProj(u32, Var),
+    SProj(u32, u32, Var),
+    /// Full application of the function with this symbol.
+    Fap(String, Vec<Arg>),
+    /// Partial application: a closure.
+    Pap(String, Vec<Arg>),
+    /// Application of a closure.
+    Ap(Var, Vec<Arg>),
+    Box(Ty, Var),
+    Unbox(Var),
+    /// A numeral in decimal. Its type says whether it is a machine integer or a `Nat`.
+    Num(String),
+    Str(String),
+    IsShared(Var),
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let(Var, Ty, Expr),
+    /// A join point: `body` runs when a later statement of the same block jumps to it.
+    JoinPoint(JoinPoint, Vec<Param>, Block),
+    Set(Var, u32, Arg),
+    SetTag(Var, u32),
+    USet(Var, u32, Var),
+    SSet(Var, u32, u32, Var, Ty),
+    Inc { var: Var, n: u32, check: bool, persistent: bool },
+    Dec { var: Var, n: u32, check: bool, persistent: bool },
+    Del(Var),
+}
+
+#[derive(Debug, Clone)]
+pub enum Terminator {
+    /// Branch on a constructor index. An alternative without an index is the default.
+    Case { var: Var, ty: Ty, alts: Vec<(Option<u32>, Block)> },
+    Ret(Arg),
+    Jmp(JoinPoint, Vec<Arg>),
+    Unreachable,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub term: Terminator,
+}
+
+#[derive(Debug, Clone)]
+pub enum DeclKind {
+    Fn(Block),
+    /// Implemented outside Lean. The string is the C symbol, if Lean names one.
+    Extern(Option<String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Decl {
+    /// The Lean name, for messages.
+    pub name: String,
+    /// The mangled symbol: unique, a valid identifier, and how other declarations refer to it.
+    pub sym: String,
+    pub params: Vec<Param>,
+    pub ret: Ty,
+    pub kind: DeclKind,
+}
+
+/// A Lean type as far as a wrapper signature needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeanTy {
+    /// A type constant applied to type arguments, such as `UInt32` or `Array UInt8`.
+    Const(String, Vec<LeanTy>),
+    /// A proposition: the parameter is a proof.
+    Proof,
+    /// A universe: the parameter is a type.
+    Sort,
+    Fun,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportParam {
+    pub name: String,
+    pub ty: LeanTy,
+    /// The type as Lean prints it.
+    pub pp: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Export {
+    pub decl: String,
+    pub sym: String,
+    /// The name given in `@[export name]`.
+    pub export: String,
+    pub params: Vec<ExportParam>,
+    pub ret: LeanTy,
+    pub ret_pp: String,
+    pub doc: String,
+}
+
+/// Everything the driver reports about one snippet that elaborated without errors.
+#[derive(Debug, Clone, Default)]
+pub struct Module {
+    pub exports: Vec<Export>,
+    /// The exported functions and everything they reach, standard library included.
+    pub decls: Vec<Decl>,
+}
+
+impl Module {
+    pub fn decl(&self, sym: &str) -> Option<&Decl> {
+        self.decls.iter().find(|d| d.sym == sym)
+    }
+
+    pub fn from_json(json: &Json) -> Result<Module, String> {
+        let exports = arr(field(json, "exports")?)?.iter().map(parse_export).collect::<Result<_, _>>()?;
+        let decls = arr(field(json, "decls")?)?.iter().map(parse_decl).collect::<Result<_, _>>()?;
+        Ok(Module { exports, decls })
+    }
+}
+
+fn field<'a>(json: &'a Json, key: &str) -> Result<&'a Json, String> {
+    json.get(key).ok_or_else(|| format!("missing field `{key}`"))
+}
+
+fn arr(json: &Json) -> Result<&[Json], String> {
+    json.as_arr().ok_or_else(|| format!("expected an array, found {json:?}"))
+}
+
+fn string(json: &Json) -> Result<String, String> {
+    json.as_str().map(str::to_owned).ok_or_else(|| format!("expected a string, found {json:?}"))
+}
+
+fn number(json: &Json) -> Result<u32, String> {
+    json.as_u32().ok_or_else(|| format!("expected an index, found {json:?}"))
+}
+
+fn boolean(json: &Json) -> Result<bool, String> {
+    json.as_bool().ok_or_else(|| format!("expected a boolean, found {json:?}"))
+}
+
+/// The element at `index` of an instruction encoded as an array.
+fn at(items: &[Json], index: usize) -> Result<&Json, String> {
+    items.get(index).ok_or_else(|| format!("instruction too short: {items:?}"))
+}
+
+fn parse_arg(json: &Json) -> Result<Arg, String> {
+    if json.is_null() {
+        Ok(Arg::Erased)
+    } else {
+        number(json).map(Arg::Var)
+    }
+}
+
+fn parse_args(json: &Json) -> Result<Vec<Arg>, String> {
+    arr(json)?.iter().map(parse_arg).collect()
+}
+
+fn parse_params(json: &Json) -> Result<Vec<Param>, String> {
+    arr(json)?
+        .iter()
+        .map(|p| {
+            let p = arr(p)?;
+            Ok(Param { var: number(at(p, 0)?)?, ty: Ty::parse(at(p, 1)?)?, borrow: boolean(at(p, 2)?)? })
+        })
+        .collect()
+}
+
+fn parse_ctor(json: &Json) -> Result<Ctor, String> {
+    let c = arr(json)?;
+    Ok(Ctor {
+        cidx: number(at(c, 0)?)?,
+        size: number(at(c, 1)?)?,
+        usize: number(at(c, 2)?)?,
+        ssize: number(at(c, 3)?)?,
+        name: string(at(c, 4)?)?,
+    })
+}
+
+fn parse_expr(json: &Json) -> Result<Expr, String> {
+    let e = arr(json)?;
+    let tag = at(e, 0)?.as_str().ok_or("expression without a tag")?;
+    Ok(match tag {
+        "ctor" => Expr::Ctor(parse_ctor(at(e, 1)?)?, parse_args(at(e, 2)?)?),
+        "reset" => Expr::Reset(number(at(e, 1)?)?, number(at(e, 2)?)?),
+        "reuse" => Expr::Reuse(number(at(e, 1)?)?, parse_ctor(at(e, 2)?)?, boolean(at(e, 3)?)?, parse_args(at(e, 4)?)?),
+        "proj" => Expr::Proj(number(at(e, 1)?)?, number(at(e, 2)?)?),
+        "uproj" => Expr::UProj(number(at(e, 1)?)?, number(at(e, 2)?)?),
+        "sproj" => Expr::SProj(number(at(e, 1)?)?, number(at(e, 2)?)?, number(at(e, 3)?)?),
+        "fap" => Expr::Fap(string(at(e, 1)?)?, parse_args(at(e, 2)?)?),
+        "pap" => Expr::Pap(string(at(e, 1)?)?, parse_args(at(e, 2)?)?),
+        "ap" => Expr::Ap(number(at(e, 1)?)?, parse_args(at(e, 2)?)?),
+        "box" => Expr::Box(Ty::parse(at(e, 1)?)?, number(at(e, 2)?)?),
+        "unbox" => Expr::Unbox(number(at(e, 1)?)?),
+        "num" => Expr::Num(string(at(e, 1)?)?),
+        "str" => Expr::Str(string(at(e, 1)?)?),
+        "isShared" => Expr::IsShared(number(at(e, 1)?)?),
+        _ => return Err(format!("unknown expression `{tag}`")),
+    })
+}
+
+fn parse_block(json: &Json) -> Result<Block, String> {
+    let items = arr(json)?;
+    let (last, init) = items.split_last().ok_or("empty block")?;
+    let mut stmts = Vec::with_capacity(init.len());
+    for item in init {
+        let s = arr(item)?;
+        let tag = at(s, 0)?.as_str().ok_or("statement without a tag")?;
+        stmts.push(match tag {
+            "let" => Stmt::Let(number(at(s, 1)?)?, Ty::parse(at(s, 2)?)?, parse_expr(at(s, 3)?)?),
+            "jp" => Stmt::JoinPoint(number(at(s, 1)?)?, parse_params(at(s, 2)?)?, parse_block(at(s, 3)?)?),
+            "set" => Stmt::Set(number(at(s, 1)?)?, number(at(s, 2)?)?, parse_arg(at(s, 3)?)?),
+            "setTag" => Stmt::SetTag(number(at(s, 1)?)?, number(at(s, 2)?)?),
+            "uset" => Stmt::USet(number(at(s, 1)?)?, number(at(s, 2)?)?, number(at(s, 3)?)?),
+            "sset" => Stmt::SSet(
+                number(at(s, 1)?)?,
+                number(at(s, 2)?)?,
+                number(at(s, 3)?)?,
+                number(at(s, 4)?)?,
+                Ty::parse(at(s, 5)?)?,
+            ),
+            "inc" | "dec" => {
+                let (var, n) = (number(at(s, 1)?)?, number(at(s, 2)?)?);
+                let (check, persistent) = (boolean(at(s, 3)?)?, boolean(at(s, 4)?)?);
+                if tag == "inc" {
+                    Stmt::Inc { var, n, check, persistent }
+                } else {
+                    Stmt::Dec { var, n, check, persistent }
+                }
+            }
+            "del" => Stmt::Del(number(at(s, 1)?)?),
+            _ => return Err(format!("unknown statement `{tag}`")),
+        });
+    }
+    let t = arr(last)?;
+    let tag = at(t, 0)?.as_str().ok_or("terminator without a tag")?;
+    let term = match tag {
+        "case" => {
+            let alts = arr(at(t, 4)?)?
+                .iter()
+                .map(|alt| {
+                    let alt = arr(alt)?;
+                    let cidx = at(alt, 0)?;
+                    let cidx = if cidx.is_null() { None } else { Some(number(cidx)?) };
+                    Ok((cidx, parse_block(at(alt, 1)?)?))
+                })
+                .collect::<Result<_, String>>()?;
+            Terminator::Case { var: number(at(t, 1)?)?, ty: Ty::parse(at(t, 2)?)?, alts }
+        }
+        "ret" => Terminator::Ret(parse_arg(at(t, 1)?)?),
+        "jmp" => Terminator::Jmp(number(at(t, 1)?)?, parse_args(at(t, 2)?)?),
+        "unreachable" => Terminator::Unreachable,
+        _ => return Err(format!("block ends in `{tag}`, which is not a terminator")),
+    };
+    Ok(Block { stmts, term })
+}
+
+fn parse_decl(json: &Json) -> Result<Decl, String> {
+    let kind = match json.get("body") {
+        Some(body) => DeclKind::Fn(parse_block(body)?),
+        None => DeclKind::Extern(field(json, "extern")?.as_str().map(str::to_owned)),
+    };
+    Ok(Decl {
+        name: string(field(json, "name")?)?,
+        sym: string(field(json, "sym")?)?,
+        params: parse_params(field(json, "params")?)?,
+        ret: Ty::parse(field(json, "type")?)?,
+        kind,
+    })
+}
+
+fn parse_lean_ty(json: &Json) -> Result<LeanTy, String> {
+    Ok(match field(json, "kind")?.as_str() {
+        Some("const") => LeanTy::Const(
+            string(field(json, "name")?)?,
+            arr(field(json, "args")?)?.iter().map(parse_lean_ty).collect::<Result<_, _>>()?,
+        ),
+        Some("proof") => LeanTy::Proof,
+        Some("sort") => LeanTy::Sort,
+        Some("fun") => LeanTy::Fun,
+        _ => LeanTy::Other,
+    })
+}
+
+fn parse_export(json: &Json) -> Result<Export, String> {
+    let params = arr(field(json, "params")?)?
+        .iter()
+        .map(|p| {
+            Ok(ExportParam {
+                name: string(field(p, "name")?)?,
+                ty: parse_lean_ty(field(p, "type")?)?,
+                pp: string(field(p, "pp")?)?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Export {
+        decl: string(field(json, "decl")?)?,
+        sym: string(field(json, "sym")?)?,
+        export: string(field(json, "export")?)?,
+        params,
+        ret: parse_lean_ty(field(json, "ret")?)?,
+        ret_pp: string(field(json, "retPp")?)?,
+        doc: string(field(json, "doc")?)?,
+    })
+}

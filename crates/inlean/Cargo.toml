@@ -1,0 +1,11 @@
+[package]
+name = "inlean"
+description = "Inline Lean 4 in Rust, checked by Lean and compiled to Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+inlean-macros.workspace = true
+inlean-runtime.workspace = true

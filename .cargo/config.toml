@@ -1,0 +1,3 @@
+# Development only: use the Lean toolchain unpacked next to the workspace.
+[env]
+INLEAN_LEAN_TOOLCHAIN = { value = ".toolchain/lean-4.36.0-darwin_aarch64", relative = true }

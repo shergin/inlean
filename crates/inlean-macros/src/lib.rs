@@ -1,0 +1,137 @@
+//! The macros of `inlean`. Use them through the `inlean` crate, whose runtime their
+//! expansions refer to.
+
+mod source;
+
+use inlean_codegen::{Diagnostic, Failure, Severity};
+use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
+use source::{Source, Spans};
+
+/// The path generated code uses for the runtime.
+const RUNTIME: &str = "::inlean::__rt";
+
+/// Lean code, checked by Lean when the crate is compiled and translated to Rust.
+///
+/// Every `@[export name]` function of the block becomes a Rust function `name`, public in
+/// the module the macro is used in. Each block is a separate Lean file: blocks do not see
+/// each other's declarations. The build fails, with the error at the offending line, if Lean
+/// reports an error or if a declaration depends on `sorry` or on an axiom other than
+/// `propext`, `Classical.choice` and `Quot.sound`.
+///
+/// The block must lex as Rust. Unicode operators, primes in names (`x'`), `//`, backslash,
+/// backtick and an odd number of apostrophes in a comment do not; pass such code as a raw
+/// string instead, `lean!(r#" ... "#)`, or keep it in a file and use [`lean_file!`].
+#[proc_macro]
+pub fn lean(input: TokenStream) -> TokenStream {
+    let token_key = input.to_string();
+    match source::from_macro_input(input) {
+        Ok(source) => expand(&source, Some(&token_key)),
+        Err(reason) => match cached_by_tokens(&token_key) {
+            Some(code) => code,
+            // An editor's macro server does not give macros their source text. An empty
+            // expansion there keeps the editor quiet; the compiler reports the real result.
+            None if in_editor() => TokenStream::new(),
+            None => compile_error(&reason, Span::call_site(), Span::call_site()),
+        },
+    }
+}
+
+/// Like [`lean!`], for Lean code kept in a file: `lean_file!("src/proofs.lean")`.
+///
+/// The path is relative to the directory of the crate's `Cargo.toml`. A file can be edited
+/// with Lean's own tooling, and is free of the lexical limits of [`lean!`].
+#[proc_macro]
+pub fn lean_file(input: TokenStream) -> TokenStream {
+    match source::from_file(input) {
+        Ok((source, path)) => {
+            let mut out = expand(&source, None);
+            // Makes the compiler rebuild the crate when the file changes.
+            let tracking = format!("const _: &[u8] = ::core::include_bytes!({path:?});");
+            out.extend(tracking.parse::<TokenStream>().expect("valid tokens"));
+            out
+        }
+        Err(reason) => compile_error(&reason, Span::call_site(), Span::call_site()),
+    }
+}
+
+fn in_editor() -> bool {
+    std::env::var_os("RUST_ANALYZER_INTERNALS_DO_NOT_USE").is_some()
+}
+
+fn by_tokens_path(token_key: &str) -> Option<std::path::PathBuf> {
+    let dir = inlean_codegen::lean::cache_dir().ok()?;
+    let digest = inlean_codegen::sha256::hex_digest_of_parts(&[inlean_codegen::lean::LEAN_VERSION.as_bytes(), token_key.as_bytes()]);
+    Some(dir.join("by-tokens").join(format!("{digest}.rs")))
+}
+
+/// The last expansion of a block with these tokens, for when its text cannot be recovered.
+fn cached_by_tokens(token_key: &str) -> Option<TokenStream> {
+    std::fs::read_to_string(by_tokens_path(token_key)?).ok()?.parse().ok()
+}
+
+fn expand(source: &Source, token_key: Option<&str>) -> TokenStream {
+    if in_editor() && !inlean_codegen::lean::is_cached(&source.text) {
+        // Never start Lean from an editor's macro server: it expands on every keystroke.
+        return token_key.and_then(cached_by_tokens).unwrap_or_default();
+    }
+    let digest = inlean_codegen::lean::key(&source.text);
+    let module_name = format!("__inlean_{}", &digest[..16]);
+    match inlean_codegen::expand(&source.text, &module_name, RUNTIME) {
+        Ok(expansion) => {
+            for warning in &expansion.warnings {
+                eprintln!("warning: {}\n  --> {}", warning.message, source.location(warning));
+            }
+            if let Some(path) = token_key.and_then(by_tokens_path) {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(path, &expansion.code);
+            }
+            expansion.code.parse().unwrap_or_else(|e| {
+                compile_error(&format!("inlean generated invalid Rust: {e}"), Span::call_site(), Span::call_site())
+            })
+        }
+        Err(Failure::Rejected(diagnostics)) => {
+            let mut out = TokenStream::new();
+            for d in diagnostics.iter().filter(|d| d.severity == Severity::Error) {
+                out.extend(diagnostic_error(source, d));
+            }
+            out
+        }
+        Err(Failure::Unavailable(reason)) => compile_error(&format!("inlean: {reason}"), Span::call_site(), Span::call_site()),
+    }
+}
+
+fn diagnostic_error(source: &Source, d: &Diagnostic) -> TokenStream {
+    let (start, end) = source.spans_of(d);
+    let message = match source.spans {
+        // The error can only be attached to the whole literal, so say where it is.
+        Spans::Whole(_) if d.line != 0 => format!("{}\n  --> {}", d.message, source.location(d)),
+        _ => d.message.clone(),
+    };
+    compile_error(&message, start, end)
+}
+
+/// `compile_error! { "message" }`, reported by the compiler from `start` to `end`.
+fn compile_error(message: &str, start: Span, end: Span) -> TokenStream {
+    let mut colon = Punct::new(':', Spacing::Joint);
+    colon.set_span(start);
+    let mut colon2 = Punct::new(':', Spacing::Alone);
+    colon2.set_span(start);
+    let mut bang = Punct::new('!', Spacing::Alone);
+    bang.set_span(start);
+    let mut body = Group::new(Delimiter::Brace, TokenTree::Literal(Literal::string(message)).into());
+    body.set_span(end);
+    [
+        TokenTree::Punct(colon.clone()),
+        TokenTree::Punct(colon2.clone()),
+        TokenTree::Ident(Ident::new("core", start)),
+        TokenTree::Punct(colon),
+        TokenTree::Punct(colon2),
+        TokenTree::Ident(Ident::new("compile_error", start)),
+        TokenTree::Punct(bang),
+        TokenTree::Group(body),
+    ]
+    .into_iter()
+    .collect()
+}
