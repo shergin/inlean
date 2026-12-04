@@ -234,10 +234,70 @@ pub unsafe fn float_scaleb(a: f64, b: Obj) -> f64 {
     value
 }
 
+
+
+fn of_i64(value: i64) -> Obj {
+    from_i64(value)
+}
+
+/// A fixed-width signed integer, given as its bits, as an `Int`.
+pub fn int8_to_int(a: u8) -> Obj {
+    of_i64(a as i8 as i64)
+}
+
+pub fn int16_to_int(a: u16) -> Obj {
+    of_i64(a as i16 as i64)
+}
+
+pub fn int32_to_int(a: u32) -> Obj {
+    of_i64(a as i32 as i64)
+}
+
+pub fn int64_to_int_sint(a: u64) -> Obj {
+    of_i64(a as i64)
+}
+
+pub fn isize_to_int(a: usize) -> Obj {
+    of_i64(a as isize as i64)
+}
+
+/// The lowest 64 bits of an integer in two's complement.
+unsafe fn low_bits(a: Obj) -> u64 {
+    let value = read(a);
+    let low = value.magnitude.first().copied().unwrap_or(0);
+    if value.negative {
+        low.wrapping_neg()
+    } else {
+        low
+    }
+}
+
+/// An `Int` reduced to a fixed width, as its bits.
+pub unsafe fn int8_of_int(a: Obj) -> u8 {
+    low_bits(a) as u8
+}
+
+pub unsafe fn int16_of_int(a: Obj) -> u16 {
+    low_bits(a) as u16
+}
+
+pub unsafe fn int32_of_int(a: Obj) -> u32 {
+    low_bits(a) as u32
+}
+
+pub unsafe fn int64_of_int(a: Obj) -> u64 {
+    low_bits(a)
+}
+
+pub unsafe fn isize_of_int(a: Obj) -> usize {
+    low_bits(a) as usize
+}
+
 /// The functions of this module that generated code may call, named as in `lean.h` without
 /// the `lean_` prefix.
 pub(crate) const OPS: &[&str] = &[
     "nat_to_int", "int_to_nat", "nat_abs", "int_neg", "int_neg_succ_of_nat", "int_add", "int_sub", "int_mul",
     "int_div", "int_div_exact", "int_mod", "int_ediv", "int_emod", "int_dec_eq", "int_dec_lt", "int_dec_le",
-    "int_dec_nonneg", "float_scaleb",
+    "int_dec_nonneg", "float_scaleb", "int8_to_int", "int16_to_int", "int32_to_int", "int64_to_int_sint",
+    "isize_to_int", "int8_of_int", "int16_of_int", "int32_of_int", "int64_of_int", "isize_of_int",
 ];
