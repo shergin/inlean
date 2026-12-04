@@ -218,3 +218,35 @@ impl<A: Codec, B: Codec> Pair<A, B> {
         }
     }
 }
+
+/// Lean's `Except ε α` as a `Result`. Lean names the error type first, Rust the value type.
+pub struct Except<E, A>(PhantomData<(E, A)>);
+
+impl<E: Codec, A: Codec> Codec for Except<E, A> {
+    type Rust = Result<A::Rust, E::Rust>;
+
+    fn to_lean(value: &Self::Rust) -> Obj {
+        // `Except.error` is constructor 0 and `Except.ok` constructor 1, each with one field.
+        let (tag, field) = match value {
+            Err(error) => (0, E::to_lean(error)),
+            Ok(value) => (1, A::to_lean(value)),
+        };
+        unsafe {
+            let object = o::alloc_ctor(tag, 1, 0, 0);
+            o::ctor_set(object, 0, field);
+            object
+        }
+    }
+
+    unsafe fn from_lean(object: Obj) -> Self::Rust {
+        let field = o::ctor_get(object, 0);
+        inc(field);
+        let ok = o::obj_tag(object) == 1;
+        dec(object);
+        if ok {
+            Ok(A::from_lean(field))
+        } else {
+            Err(E::from_lean(field))
+        }
+    }
+}

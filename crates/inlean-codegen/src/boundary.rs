@@ -124,6 +124,15 @@ fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
                 codec: format!("{rt}::codec::Option<{}>", item.codec),
             })
         }
+        ("Unit" | "PUnit", 0) => plain("()".to_owned()),
+        ("Except", 2) => {
+            // `Except ε α` is `Result<α, ε>`: the two languages order the types differently.
+            let (error, value) = (nested(0, on_heap)?, nested(1, on_heap)?);
+            Some(Mapping {
+                rust: format!("::core::result::Result<{}, {}>", value.rust, error.rust),
+                codec: format!("{rt}::codec::Except<{}, {}>", error.codec, value.codec),
+            })
+        }
         ("Prod", 2) => {
             let (first, second) = (nested(0, on_heap)?, nested(1, on_heap)?);
             Some(Mapping {
@@ -209,6 +218,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
         ("Std.HashMap", _) | ("Std.HashSet", _) => converted(format!("&{rust}"), Ty::Obj, by_codec("{}")),
         ("Option", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
         ("Prod", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
+        ("Except", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
         _ => {
             let def = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len())?;
             // Taken by reference, like slices: the value is only read.
@@ -218,7 +228,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option and pairs of these";
+                               structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option, Except and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
