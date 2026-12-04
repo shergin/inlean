@@ -1,0 +1,47 @@
+# Lean values are Rust values
+
+A function written in Lean takes and returns the types a Rust program already uses: `Vec`,
+`String`, `HashMap`, `Result`, plain structs and enums. Those values work with the rest of
+the Rust ecosystem as they are.
+
+## Why
+
+A boundary that speaks its own types pushes a conversion layer onto every caller. The layer
+is where the mistakes go, and it makes the verified function a guest in the program instead
+of a part of it.
+
+## Consequences
+
+- The Rust type in a signature is the one a Rust programmer would have chosen for that
+  data, with Rust's naming: `snake_case` fields and parameters, `UpperCamelCase` variants.
+- A structure or inductive type declared in a block becomes a Rust struct or enum with
+  public fields and the derives Rust code expects.
+- Several Lean types may share one Rust type. The conversion is chosen from the Lean type.
+- A value moves across the boundary without a copy whenever Lean's representation of it is
+  the same Rust value.
+- Where a standard Rust type and a Lean type mean the same thing, the Lean side may be
+  *implemented by* the Rust type. See [the tensions](tensions.md).
+
+## Not this
+
+- Wrapper types that a caller has to learn in order to pass ordinary data.
+- Handles to Lean objects in a public signature.
+- Running existing Lean programs. inlean is for Lean written as part of a Rust program;
+  it has no IO, no tasks and no interface for other languages.
+
+## Held by
+
+`tests/e2e/tests/boundary.rs`, `types.rs`, `generic.rs`, `maps.rs`, `keys.rs` and
+`except.rs` pass Rust values in and read Lean's results back for every supported type, and
+compare both directions with what Lean itself computes.
+
+## Spelled today
+
+`Nat` and `Int` are `inlean::Nat` and `inlean::Int`, which convert from and to the machine
+integers. `String`, `ByteArray` and `FloatArray` move. `Array` and `List` are slices in and
+`Vec` out. `Except` is `Result`. `Std.HashMap` and `Std.HashSet` are the `std` collections.
+Conversions are the `Codec` types of `inlean-runtime`.
+
+---
+
+Principle 2 of five. [All principles](README.md).

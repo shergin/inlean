@@ -22,7 +22,7 @@ by cargo, into ordinary Rust, and its values appear as Rust types that work with
 ecosystem. Running existing Lean programs is not the goal.
 
 The principles that guide the project, and how conflicts between them are decided, are in
-[docs/principles.md](docs/principles.md). This document describes how the pieces work.
+[docs/principles/](docs/principles/README.md). This document describes how the pieces work.
 
 ## Status
 
