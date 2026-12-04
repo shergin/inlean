@@ -235,16 +235,17 @@ enum Vendoring {
     Check,
 }
 
-fn vendoring() -> Vendoring {
+fn vendoring() -> Result<Vendoring, String> {
     // Only for the packages being built for their own sake, never for their dependencies,
     // whose sources are not ours to write to or to judge.
     if std::env::var_os("CARGO_PRIMARY_PACKAGE").is_none() {
-        return Vendoring::Read;
+        return Ok(Vendoring::Read);
     }
     match std::env::var("INLEAN_VENDOR").as_deref() {
-        Ok("check") => Vendoring::Check,
-        Ok("") | Ok("0") | Err(_) => Vendoring::Read,
-        Ok(_) => Vendoring::Write,
+        Ok("check") => Ok(Vendoring::Check),
+        Ok("1") => Ok(Vendoring::Write),
+        Ok("") | Ok("0") | Err(_) => Ok(Vendoring::Read),
+        Ok(other) => Err(format!("INLEAN_VENDOR is `{other}`; it must be `1` to write committed results or `check` to verify them")),
     }
 }
 
@@ -268,7 +269,7 @@ pub fn is_cached(snippet: &str) -> bool {
 /// Elaborates `snippet` with Lean, or returns what Lean said about the same text before:
 /// a result committed with the crate, or one in this machine's cache.
 pub fn check(snippet: &str) -> Result<Report, String> {
-    let mode = vendoring();
+    let mode = vendoring()?;
     let vendored = vendored_path(snippet);
     let committed = vendored.as_ref().and_then(|path| fs::read_to_string(path).ok());
     if mode == Vendoring::Read {
