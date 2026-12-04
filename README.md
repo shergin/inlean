@@ -168,14 +168,14 @@ fn main() {
 
 ### Two maps
 
-`Std.HashMap` is Lean's own implementation, verified in Lean and translated like any other
-code. `Inlean.Map`, from `import Inlean`, keeps its entries in a Rust `HashMap` and lists them in
-insertion order. It has `insert`, `get?`, `getD`, `contains`, `erase`, `size`, `isEmpty`,
-`toList`, `toArray`, `keys`, `values`, `fold`, `ofList` and `ofArray`; `{}` is the empty map.
-Proofs about it are proofs about a list of entries (`toList_insert`, `toList_erase`, `get?_eq`,
-`size_eq`). It is trusted, not verified: its Rust implementation is tested against that Lean
-model. `#eval` cannot run it. Pick `Std.HashMap` when the map's own code must be verified, and
-`Inlean.Map` when you want Rust's map or insertion order. At the boundary both are `HashMap`.
+`Std.HashMap` is Lean's own verified implementation, translated like any other code.
+`Inlean.Map`, from `import Inlean`, keeps its entries in a Rust `HashMap`, in insertion order.
+It has `insert`, `insertMany`, `get?`, `getD`, `contains`, `erase`, `filter`, `mapValues`,
+`modify`, `alter`, `size`, `isEmpty`, `toList`, `toArray`, `keys`, `values`, `fold`, `ofList`,
+`ofArray`; `{}` is the empty map. Proofs use lookup lemmas (`get?_insert_self`, `get?_erase_of_ne`,
+...) or its model, a list of entries (`toList_*`). It is trusted, not verified: its Rust code is
+tested against that model. `#eval` cannot run it. Pick `Std.HashMap` when the map's own code
+must be verified, `Inlean.Map` for Rust's map or insertion order. Both cross as `HashMap`.
 
 ```rust
 inlean::lean!(r#"
