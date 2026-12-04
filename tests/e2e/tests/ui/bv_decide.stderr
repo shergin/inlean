@@ -1,4 +1,4 @@
-error: `saturatingDouble_ge` is proved with `bv_decide`, which trusts Lean's compiler instead of its kernel
+error: `saturatingDouble_ge` is proved with `bv_decide`, which trusts Lean's compiler instead of its kernel; to accept such proofs, set `trust-compiler = true` under `[package.metadata.inlean]` in Cargo.toml
  --> tests/ui/bv_decide.rs:8:13
   |
 8 |     theorem saturatingDouble_ge (x : UInt32) : x <= saturatingDouble x := by

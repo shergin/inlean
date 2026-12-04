@@ -1,4 +1,4 @@
-error: `square_ten` is proved with `native_decide`, which trusts Lean's compiler instead of its kernel
+error: `square_ten` is proved with `native_decide`, which trusts Lean's compiler instead of its kernel; to accept such proofs, set `trust-compiler = true` under `[package.metadata.inlean]` in Cargo.toml
  --> tests/ui/native_decide.rs:5:13
   |
 5 |     theorem square_ten : square 10 = 100 := by native_decide
