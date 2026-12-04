@@ -15,8 +15,8 @@ every operation, iteration included; a trusted type whose model the implementati
 match exactly is not acceptable.
 
 **Zero setup against a small footprint (1 and 5).** No manual step means the first build
-downloads Lean, which is large. The planned answer is results stored with the package, so
-that only the author of a block needs Lean.
+of a changed block downloads Lean, which is large. Results committed with a crate keep that
+cost to the author: whoever builds the crate or depends on it needs no Lean.
 
 **More types against no partial support (2 and 4).** Every type added to the boundary has
 cases that are awkward. The rule: a type is supported in full or rejected by name. A type

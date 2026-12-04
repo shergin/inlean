@@ -15,7 +15,8 @@ function should not be paid by the whole build.
   allow.
 - Code over plain scalars expands to safe Rust that calls nothing but small inline
   functions.
-- Lean is needed to build, never to run.
+- Lean is needed to check a block that has changed, never to run the program, and not to
+  build a crate whose results are committed.
 - The macro and the runtime depend on no third-party crate.
 
 ## Not this
@@ -24,12 +25,15 @@ function should not be paid by the whole build.
 - A runtime that has to be started, configured or shut down.
 - Features in the runtime that only a standalone Lean program would need.
 
-## Not yet true
+## Who needs Lean
 
-Building a crate that uses `lean!` still needs Lean on the build machine, and so does
-building anything that depends on such a crate. Results of Lean stored in the repository
-and shipped with the package would remove that. It is the largest gap between this
-principle and the code.
+The author of a block needs Lean; nobody downstream does. A crate keeps what Lean said about
+its blocks in a directory committed with it, and a build uses those results when they are
+there. The author's continuous integration checks them against Lean, so a committed result is
+never older than the block it belongs to.
+
+A result committed with a crate is trusted by whoever builds that crate, in the way generated
+code checked into a repository is. The check in the author's CI is what earns that trust.
 
 ## Held by
 

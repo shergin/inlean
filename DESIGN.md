@@ -53,7 +53,7 @@ Works today, end to end:
   structs and enums.
 
 Not built yet: the string primitives outside `lean.h` (a snippet that reaches a
-missing primitive fails to compile and names it), the committed cache.
+missing primitive fails to compile and names it).
 
 ## What changed from the brief, and why
 
@@ -338,6 +338,31 @@ Planned: unboxed arrays of the other scalar types, and optional features for `nu
 `serde`.
 
 Objects are not `Send`: counts are not atomic. A wrapper type is therefore tied to its thread.
+
+## Committed results
+
+What Lean says about a block depends only on the block's text and the Lean release. A crate
+can keep those results in `.inlean/` next to its `Cargo.toml` and commit them:
+
+| | |
+| --- | --- |
+| default | a committed result is used if there is one; otherwise the local cache, otherwise Lean |
+| `INLEAN_VENDOR=1` | every block's result is written to `.inlean/` |
+| `INLEAN_VENDOR=check` | the build fails if a block's committed result is missing or differs from Lean's |
+
+With the directory committed and shipped in the package, building the crate needs no Lean:
+not for people who depend on it, not on docs.rs, not offline. The build script already treats a
+missing toolchain as no error, so such a build never downloads anything.
+
+The variable only affects the packages being built for their own sake, not their
+dependencies. It is read through `option_env!` in the expansion, so changing it makes the
+compiler expand the blocks again. A file is named by a hash of the block's text, the Lean
+release and a format version, and not by anything in inlean's own sources, so a published
+crate still finds its results when built with a later patch release of inlean. Stale files are
+not removed: delete the directory and run with `INLEAN_VENDOR=1` to start clean.
+
+The intended routine: the author runs `INLEAN_VENDOR=1 cargo build` before committing, and CI
+runs `INLEAN_VENDOR=check cargo build`.
 
 ## Trust
 
