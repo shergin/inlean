@@ -162,7 +162,7 @@ pub fn shr(a: &[u64], bits: usize) -> Vec<u64> {
     }
     let a = &a[limbs..];
     if bits == 0 {
-        return a.to_vec();
+        return trim(a.to_vec());
     }
     let mut out = Vec::with_capacity(a.len());
     for (i, &x) in a.iter().enumerate() {

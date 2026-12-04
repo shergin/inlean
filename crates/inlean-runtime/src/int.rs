@@ -26,7 +26,10 @@ unsafe fn read(o: Obj) -> Signed {
     }
 }
 
-fn write(value: Signed) -> Obj {
+fn write(mut value: Signed) -> Obj {
+    while value.magnitude.last() == Some(&0) {
+        value.magnitude.pop();
+    }
     let negative = value.negative && !value.magnitude.is_empty();
     if let [] | [_] = value.magnitude.as_slice() {
         let magnitude = value.magnitude.first().copied().unwrap_or(0) as i128;

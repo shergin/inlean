@@ -1,5 +1,0 @@
-error: `half` uses a float literal, which cannot be translated yet
- --> tests/ui/float_literal.rs:3:9
-  |
-3 |     def half (x : Float) : Float := x * 0.5
-  |         ^^^^

@@ -52,7 +52,11 @@ unsafe fn limbs<'a>(o: Obj, small: &'a mut [u64; 1]) -> &'a [u64] {
     }
 }
 
-fn from_limbs(limbs: Vec<u64>) -> Obj {
+fn from_limbs(mut limbs: Vec<u64>) -> Obj {
+    // Equal numbers must have equal representations, whatever produced the limbs.
+    while limbs.last() == Some(&0) {
+        limbs.pop();
+    }
     match limbs.as_slice() {
         [] => box_(0),
         [single] if *single <= MAX_SMALL as u64 => box_(*single as usize),
