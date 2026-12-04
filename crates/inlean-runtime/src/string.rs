@@ -179,6 +179,22 @@ pub unsafe fn string_utf8_extract(s: Obj, begin: Obj, end: Obj) -> Obj {
     mk_string(&text[begin..end])
 }
 
+/// The text between two valid positions.
+pub unsafe fn string_utf8_extract_fast(s: Obj, begin: Obj, end: Obj) -> Obj {
+    let (begin, end) = (unbox(begin), unbox(end));
+    mk_string(text(s).get(begin..end).unwrap_or(""))
+}
+
+/// Appends `n` copies of a character. Consumes `s`.
+pub unsafe fn string_pushn(s: Obj, c: u32, n: Obj) -> Obj {
+    let Some(n) = index(n) else {
+        panic!("inlean: out of memory: the string is too large");
+    };
+    let (s, text) = exclusive(s);
+    text.extend(std::iter::repeat_n(crate::char_of_u32(c), n));
+    s
+}
+
 pub unsafe fn string_dec_eq(s1: Obj, s2: Obj) -> u8 {
     (text(s1) == text(s2)) as u8
 }
@@ -236,5 +252,5 @@ pub(crate) const OPS: &[&str] = &[
     "string_utf8_get", "string_utf8_get_fast", "string_get_byte_fast", "string_uget_byte_fast",
     "string_utf8_next", "string_utf8_next_fast", "string_utf8_prev", "string_utf8_set", "string_utf8_at_end",
     "string_utf8_extract", "string_dec_eq", "string_dec_lt", "string_compare", "string_memcmp",
-    "string_of_usize", "string_hash",
+    "string_of_usize", "string_hash", "string_utf8_extract_fast", "string_pushn",
 ];
