@@ -54,11 +54,14 @@ pub fn lean_file(input: TokenStream) -> TokenStream {
     }
 }
 
+/// The `Cargo.toml` of the crate being compiled.
+fn manifest_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("CARGO_MANIFEST_DIR").map(|dir| std::path::Path::new(&dir).join("Cargo.toml"))
+}
+
 /// The options of the crate being compiled, from its `Cargo.toml`.
 fn crate_options() -> inlean_codegen::Options {
-    let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
-        .map(|dir| std::path::Path::new(&dir).join("Cargo.toml"))
-        .and_then(|path| std::fs::read_to_string(path).ok());
+    let manifest = manifest_path().and_then(|path| std::fs::read_to_string(path).ok());
     inlean_codegen::Options::from_manifest(&manifest.unwrap_or_default())
 }
 
@@ -97,7 +100,13 @@ fn expand(source: &Source, token_key: Option<&str>) -> TokenStream {
             }
             // Read with `option_env!` so that the compiler expands the block again when the
             // variable that selects what to do with committed results changes.
-            let code = format!("{}const _: ::core::option::Option<&str> = ::core::option_env!(\"INLEAN_VENDOR\");\n", expansion.code);
+            let mut code = format!("{}const _: ::core::option::Option<&str> = ::core::option_env!(\"INLEAN_VENDOR\");\n", expansion.code);
+            // The options come from the manifest, and cargo does not rebuild a crate when
+            // only its `[package.metadata]` changes. Including the file makes the compiler
+            // depend on it, so that turning an option off checks the blocks again.
+            if let Some(path) = manifest_path().filter(|path| path.exists()) {
+                code.push_str(&format!("const _: &[u8] = ::core::include_bytes!({:?});\n", path.display().to_string()));
+            }
             code.parse().unwrap_or_else(|e| {
                 compile_error(&format!("inlean generated invalid Rust: {e}"), Span::call_site(), Span::call_site())
             })
