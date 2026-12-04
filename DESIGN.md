@@ -15,6 +15,14 @@ inlean::lean! {
 assert_eq!(saturating_double(21), 42);
 ```
 
+## What this is for
+
+Seamless use of Lean from a Rust program: Lean code is built with the rest of the application,
+by cargo, into ordinary Rust, and its values appear as Rust types that work with the Rust
+ecosystem. Running existing Lean programs is not the goal. That decides most questions below:
+there is no IO, no tasks and no C interface, the runtime is written for Rust callers only, and
+effort goes into the boundary types rather than into coverage of Lean's standard library.
+
 ## Status
 
 Works today, end to end:
@@ -34,8 +42,12 @@ Works today, end to end:
   installed builds and runs the example on macOS ARM64 in 66 s. Linux and x86-64 use the same
   code but have not been run.
 
-Not built yet: heap objects (`Nat`, `String`, `Array`, structures, closures), float literals
-(they go through `Nat`), the committed cache.
+- Its own object runtime: reference-counted objects, structures and inductive types,
+  closures, lazily initialized constants and arbitrary-precision `Nat`. Lean code may use these
+  freely inside; `Nat` also crosses the boundary, as `inlean::Nat`.
+
+Not built yet: strings, arrays, `Int`, structures and collections in exported signatures, the
+committed cache.
 
 ## What changed from the brief, and why
 
@@ -90,7 +102,8 @@ Not built yet: heap objects (`Nat`, `String`, `Array`, structures, closures), fl
    exact text for the string and file forms and by token sequence for the token form, and
    otherwise expands to nothing. `cargo check` on save reports the real result.
 
-10. **Prior art exists and changes the plan for the object runtime.** See below.
+10. **Prior art exists.** Two projects already run Lean on a Rust runtime; see below for why
+    inlean still has its own.
 
 ## Prior art
 
@@ -105,10 +118,13 @@ on a Rust runtime, both Apache-2.0:
 
 Neither offers what this design is about: one dependency, no command, no Lake project, no
 `build.rs`, inline tokens, proofs checked by the ordinary `cargo build` with errors on the Rust
-line. That front end is the part worth building regardless. The object runtime and the
-translation of object code (milestones 5 and 6 below) are the part they already have. Before
-writing a runtime, evaluate `lungo-runtime` as a dependency: it is the larger and better tested
-of the two. The decision is open; it is the next thing to settle after the front end is done.
+line. Both runtimes are shaped by serving several host languages through a C interface, and more
+than half of lungo's is IO, tasks and a wire format.
+
+**Decision (2026-12-04): inlean has its own runtime.** It only has to serve Rust callers and
+pure functions, which makes it a fraction of the size, lets it be compiled with the application
+and inlined into it, and lets the boundary types be Rust types. Both projects are Apache-2.0 and
+remain a reference where Lean's C sources are not enough.
 
 ## Architecture
 
@@ -169,23 +185,57 @@ one `pub fn` wrapper per export beside it.
   as Lean's C emitter does with `goto _start`.
 - **Externs** map by name: `lean_<type>_<op>` is `rt::scalar::<type>::<op>`. Erased arguments
   are dropped, as in C. An extern the runtime lacks is a compile error naming it.
-- **Constants** (declarations without parameters) are functions for scalars. For objects they
-  will be `OnceLock` cells; Lean's own C backend now initializes closed terms lazily too
+- **Constants** (declarations without parameters) are functions for scalars and `OnceLock`
+  cells for objects. Lean's own C backend now initializes closed terms lazily too
   (`lean_obj_once`), so lazy initialization is equivalent.
-- **`IntN.ofNat <literal>`** is folded, because Lean leaves it as a run-time `Nat` conversion.
-- **Float literals** are not translated yet. `0.5` compiles to `Float.ofScientific 5 true 1`,
-  Lean code over `Nat`, lifted into a constant of its own. The plan is to have the driver
-  evaluate such scalar constants with Lean's interpreter and print their bits: exact by
-  construction, and it needs no `Nat` in the runtime.
+- **`IntN.ofNat <literal>`** is folded in safe Rust, because Lean leaves it as a run-time `Nat`
+  conversion.
+- **Float literals** make a snippet need the object runtime: `0.5` compiles to
+  `Float.ofScientific 5 true 1`, which is Lean code over `Nat`.
 - **Unsupported code** is reported once per exported function, at its name, with the first
   reason found on the way from it. A signature that cannot cross into Rust is reported instead
   of anything in the body.
 
-For objects the plan is a direct port of what Lean's C emitter does: `unsafe` calls into a
-runtime that mirrors `lean.h`, with the IR's own `inc`/`dec`. The stored IR has reset/reuse
-already expanded into `isShared`, `set` and `del`, which has no safe RAII equivalent, so a safe
-expansion would mean recompiling the standard library from an earlier phase. `#![forbid(unsafe_code)]`
-in a user crate does not reject `unsafe` in a proc macro's expansion (checked).
+### Objects
+
+A snippet whose functions use only unboxed scalars is emitted as safe Rust. Any other snippet
+is emitted whole in a second form: every function is an `unsafe fn` over `rt::Obj`, with the
+`inc`/`dec` instructions Lean's compiler placed, as its C emitter would write them. The stored
+IR has reset/reuse already expanded into `isShared`, `set` and `del`, which has no safe RAII
+equivalent, so a safe expansion would mean recompiling the standard library from an earlier
+phase. `#![forbid(unsafe_code)]` in a user crate does not reject `unsafe` in a proc macro's
+expansion (checked). The wrapper of an export is always a safe function.
+
+The runtime (`inlean-runtime`) follows `lean.h`:
+
+- **`Obj`** is a pointer to a header, or a number in the pointer bits with the lowest bit set.
+  The header is a reference count, a size, a field count and a tag. A count of zero marks a
+  persistent object, which is never counted, freed or updated in place.
+- **Freeing** uses a work list on the heap, so a long list does not overflow the stack.
+- **Constructor objects** hold object fields, then word-sized scalars, then other scalars; the
+  emitter passes field positions as Lean computed them, and the runtime turns them into byte
+  offsets for the target.
+- **Closures** hold a function pointer, its arity and the arguments fixed so far. `apply`
+  handles too few, exactly enough and too many arguments. Functions of more than 16 parameters
+  cannot be closures yet.
+- **Constants** that are objects are computed on first use in a `OnceLock`, made persistent,
+  and then shared by all threads.
+- **`Nat`** is a number in the pointer bits when it fits a word minus one bit, and otherwise a
+  heap object with 64-bit limbs. The arithmetic is in-tree and schoolbook (Knuth's algorithm D
+  for division): no dependency, fine for numbers of a few hundred digits, slow for thousands.
+- A debug build counts live objects per thread (`live_objects()`), so tests can assert that a
+  call leaves nothing behind.
+
+### The boundary
+
+The types in an export's signature are what "seamless" means in practice. `Nat` parameters are
+`impl Into<Nat>`, so a `u32`, a `u64`, a `Nat` or a `&Nat` can be passed; `Nat` results are
+`inlean::Nat`, which converts to the integer types with `TryFrom`, prints, parses, compares and
+hashes. Planned, in this order: `&str`/`String`, slices and `Vec` for arrays, `Option` and
+tuples, generated Rust structs and enums for Lean structures and inductive types, `Int`, and
+optional features for `num-bigint` and `serde`.
+
+Objects are not `Send`: counts are not atomic. A wrapper type is therefore tied to its thread.
 
 ## Trust
 
@@ -229,9 +279,9 @@ not unpacked: 2.3 GB on disk instead of 3.2 GB.
 3. Toolchain download and pruning. **Done on macOS ARM64**; to run on Linux and x86-64. Then the
    `trust-compiler` opt-in, and warnings through rustc instead of stderr.
 4. Committed cache: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI.
-5. Decision: adopt `lungo-runtime`, or write the runtime. Then objects: `Nat`, structures,
-   inductive types, closures, arrays, strings, and the standard library functions a block reaches.
-6. `String`, array and structure arguments and results on exports.
+5. Object runtime. **Core done**: objects, structures, closures, constants, `Nat`. Next:
+   strings, arrays, `Int`, then the remaining primitives as snippets need them.
+6. The boundary: strings, arrays, `Option`, tuples, generated structs and enums on exports.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
@@ -247,7 +297,7 @@ not unpacked: 2.3 GB on disk instead of 3.2 GB.
 ## Open decisions
 
 1. The name: `inlean`, or another.
-2. Runtime: build or adopt (milestone 5).
+2. Big-number arithmetic: keep the in-tree schoolbook code, or depend on `num-bigint`.
 3. Visibility of exports. Now: `pub` in the enclosing module, so a private module keeps them
    private. Alternative: a visibility prefix in the macro input.
 4. Lean's `panic!`: Lean prints a message and continues with a default value. For the intended
