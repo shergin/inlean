@@ -73,12 +73,14 @@ Rust programs already use:
 | `Array α`, `List α` | `&[T]` | `Vec<T>` |
 | `Option α` | `Option<T>` | `Option<T>` |
 | `α × β` | `(A, B)` | `(A, B)` |
+| `Except ε α` | `Result<T, E>` | `Result<T, E>` |
 | `Std.HashMap κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
 
-Nested types use the result form, so `Array String` is `&[String]`. A `String` or `Vec` passed
-by value is moved in without a copy, and a result is moved out when nothing in Lean still
-refers to it. Arrays and lists are converted element by element; a map or set is rebuilt
+Nested types use the result form, so `Array String` is `&[String]`. Lean names the error type
+of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`. A `String` or `Vec`
+passed by value is moved in without a copy, and a result is moved out when nothing in Lean
+still refers to it. Arrays and lists are converted element by element; a map or set is rebuilt
 through Lean's own constructors on each crossing. `inlean::Nat` and `inlean::Int` accept any
 unsigned or signed integer, convert back with `TryFrom`, and print, parse, compare and hash.
 They are not `Send`.
@@ -136,22 +138,32 @@ def Tree.insert (t : Tree UInt32) (x : UInt32) : Tree UInt32 :=
   | .leaf => .node .leaf x .leaf
   | .node l v r => if x < v then .node (l.insert x) v r else .node l v (r.insert x)
 
-@[export escalate]
-def escalate (j : Job) : Job :=
-  if j.minutes > 60 then { j with priority := .high } else j
-
 @[export by_minutes]
 def byMinutes (js : Array Job) : Tree UInt32 :=
   js.foldl (fun t j => t.insert j.minutes) .leaf
+
+inductive ParseError where
+  | empty
+  | badChar (pos : Nat) (c : Char)
+
+@[export parse_nat]
+def parseNat (s : String) : Except ParseError Nat := do
+  if s.isEmpty then throw .empty
+  let mut n := 0
+  for c in s.toList, i in [0:s.length] do
+    if !c.isDigit then throw (.badChar i c)
+    n := n * 10 + (c.toNat - '0'.toNat)
+  return n
 "#);
 
 fn main() {
-    let job = Job { title: "backup".into(), priority: Priority::Low, minutes: 90 };
-    let job = escalate(&job);
-    assert_eq!(job.priority, Priority::High);
+    let job = Job { title: "backup".into(), priority: Priority::High, minutes: 90 };
     match by_minutes(&[job.clone(), Job { minutes: 30, ..job }]) {
         Tree::Node { left, value, .. } => println!("root {value}, left {left:?}"),
         Tree::Leaf => println!("empty"),
+    }
+    if let Err(ParseError::BadChar { pos, c }) = parse_nat("12x") {
+        println!("{c:?} at {pos}"); // 'x' at 2
     }
 }
 ```
