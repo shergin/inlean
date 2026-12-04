@@ -263,3 +263,13 @@ pub mod maps {
 pub mod int_exports {
     inlean::lean_file!("lean/int_exports.lean");
 }
+
+/// Lists, byte and float arrays, maps and sets at the boundary, checked by `tests/boundary.rs`.
+pub mod boundary {
+    inlean::lean_file!("lean/boundary.lean");
+}
+
+/// Generated types as map and set keys, checked by `tests/keys.rs`.
+pub mod keys {
+    inlean::lean_file!("lean/keys.lean");
+}

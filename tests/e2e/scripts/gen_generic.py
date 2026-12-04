@@ -283,10 +283,11 @@ fn generic_types_agree_with_lean_in_both_directions_without_leaks() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
 }
 
-/// The generic definitions take any argument types with the conversions.
+/// The generic definitions take any argument types.
 #[test]
 fn generic_definitions() {
-    fn assert_traits<T: Clone + std::fmt::Debug + PartialEq + inlean::ToLean + inlean::FromLean>() {}
+    // Conversions are in hidden codec types chosen by the Lean type, not trait impls on these.
+    fn assert_traits<T: Clone + std::fmt::Debug + PartialEq>() {}
     assert_traits::<Box2<u8, String>>();
     assert_traits::<Wrapper<Wrapper<u64>>>();
     assert_traits::<GList<Nat>>();

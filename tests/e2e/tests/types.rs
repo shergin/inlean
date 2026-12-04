@@ -823,7 +823,8 @@ fn types_agree_with_lean_in_both_directions_without_leaks() {
 /// The definitions have the shapes the documentation promises.
 #[test]
 fn generated_definitions() {
-    fn assert_traits<T: Clone + std::fmt::Debug + PartialEq + inlean::ToLean + inlean::FromLean>() {}
+    // Conversions are in hidden codec types chosen by the Lean type, not trait impls on these.
+    fn assert_traits<T: Clone + std::fmt::Debug + PartialEq>() {}
     assert_traits::<AllScalars>();
     assert_traits::<Big>();
     assert_traits::<Shape>();

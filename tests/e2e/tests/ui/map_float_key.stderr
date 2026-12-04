@@ -1,0 +1,5 @@
+error: `countReadings` cannot be exported: a map or set at the boundary has a key type that holds a float or a map, which Rust cannot hash; convert it to an array of entries in Lean
+  --> tests/ui/map_float_key.rs:12:9
+   |
+12 |     def countReadings (m : Std.HashMap Reading Nat) : Nat := m.size
+   |         ^^^^^^^^^^^^^
