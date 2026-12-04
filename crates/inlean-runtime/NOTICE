@@ -1,0 +1,13 @@
+inlean-runtime contains code derived from Lean 4.
+
+Many functions of this crate are ports to Rust of the functions of the same names in the
+runtime of Lean 4, as declared and defined in its header `lean.h`, which carries this notice:
+
+    Copyright (c) 2019 Microsoft Corporation. All rights reserved.
+    Released under Apache 2.0 license as described in the file LICENSE.
+
+    Author: Leonardo de Moura
+
+Lean 4 is licensed under the Apache License, Version 2.0; a copy is in LICENSE-APACHE. The
+ported functions were translated from C to Rust and changed to fit Rust's types and the
+object layout of this crate. Lean's source is at https://github.com/leanprover/lean4.

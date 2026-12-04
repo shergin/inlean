@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-include = ["src/**", "lean/**"]
+repository.workspace = true
+include = ["src/**", "lean/**", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
 inlean-runtime.workspace = true

@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["lean", "lean4", "proof", "verification", "macro"]
+categories = ["development-tools", "compilers", "mathematics"]
 
 [dependencies]
 inlean-macros.workspace = true

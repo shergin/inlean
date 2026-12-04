@@ -26,8 +26,9 @@ linked into your program: the result is plain Rust that calls a small runtime cr
 The goal is seamless use of Lean from a Rust program: Lean code is built by cargo with the rest
 of the application, and its values appear as Rust types. Running existing Lean programs is not
 the goal. This is an early prototype, and the name is provisional. The five
-[principles](docs/principles/README.md) say what a user gets and decide trade-offs; the design,
-status and limits are described in detail in [DESIGN.md](DESIGN.md).
+[principles](https://github.com/shergin/inlean/blob/main/docs/principles/README.md) say what a
+user gets and decide trade-offs; the design, status and limits are described in detail in
+[DESIGN.md](https://github.com/shergin/inlean/blob/main/DESIGN.md).
 
 ## Using it and building
 
@@ -36,14 +37,18 @@ and a macOS or Linux build host, x86-64 or ARM64. Only macOS ARM64 has been run 
 
 Lean is needed by the author of a block, not by everyone who builds it: a crate that commits
 its results (see [Committed results](#committed-results)) builds with no Lean at all. The
-macro needs Lean 4.36.0, exactly that release. The author's first build looks for it in the
+macro looks for Lean only when a block has to run it: when the block has no committed result
+and no result in the local cache. It needs Lean 4.36.0, exactly that release, and looks in the
 directory named by `INLEAN_LEAN_TOOLCHAIN`, then in elan (Lean's toolchain manager), then in
-inlean's own cache directory, where it downloads the official release archive from GitHub.
-The download is 638 MB and takes 2.3 GB on disk; on a fast connection it takes about a minute
-(measured on macOS ARM64). The archive is checked against its published SHA-256 before it is
-unpacked. It happens once per machine, and only where a block has no committed result. To
-avoid it, install the toolchain with `elan toolchain install leanprover/lean4:v4.36.0` or point
-`INLEAN_LEAN_TOOLCHAIN` at one. To forbid it, set `INLEAN_OFFLINE=1` or use cargo's offline mode.
+inlean's own cache directory. If none has it, the macro downloads the official release archive
+from GitHub into the cache directory, and says so on stderr first. The download is 638 MB and
+takes 2.3 GB on disk; on a fast connection it takes about a minute (measured on macOS ARM64).
+The archive is checked against its published SHA-256 before it is unpacked. It happens once
+per machine. To avoid it, install the toolchain with
+`elan toolchain install leanprover/lean4:v4.36.0` or point `INLEAN_LEAN_TOOLCHAIN` at one. To
+forbid it, set `INLEAN_OFFLINE=1` or `CARGO_NET_OFFLINE=true`; cargo's `--offline` flag alone
+does not reach the macro. A block that needs Lean then fails with an error that says how to
+install it.
 
 After that, each block that Lean has not seen costs about 1.2 s of build time. Results are
 cached by the block's text, so an unchanged block costs nothing on rebuild. Under
@@ -252,11 +257,11 @@ error: `saturatingDouble_max` depends on `sorry`
 What is verified is your definitions: a theorem in a block is a theorem about them. What is
 trusted is everything that turns them into the Rust that runs: Lean's compiler, inlean's
 translator and runtime, and `Inlean.Map`
-([principle 3](docs/principles/3-what-you-proved-is-what-runs.md)). Differential tests cover
-that step: the suite compares the generated code with real Lean on roughly 35,000 results,
-including big-number arithmetic and string positions, and checks that calls leave no live
-objects behind. This is the same shape of trust as Lean's own native code, which goes through
-Lean's compiler, a C emitter and a C runtime.
+([principle 3](https://github.com/shergin/inlean/blob/main/docs/principles/3-what-you-proved-is-what-runs.md)).
+Differential tests cover that step: the suite compares the generated code with real Lean on
+roughly 35,000 results, including big-number arithmetic and string positions, and checks that
+calls leave no live objects behind. This is the same shape of trust as Lean's own native code,
+which goes through Lean's compiler, a C emitter and a C runtime.
 
 ## Committed results
 
@@ -272,8 +277,17 @@ By default a committed result is used when there is one; otherwise the local cac
 Lean. With `.inlean/` committed, building the crate, or anything that depends on it, needs no
 Lean and downloads nothing: not for downstream users, not on docs.rs, not offline. The author
 runs `INLEAN_VENDOR=1` before committing and CI runs `INLEAN_VENDOR=check`, so a committed result
-is never older than its block ([principle 5](docs/principles/5-lean-stays-out.md)). Stale
-files are not removed; to start clean, delete the directory and write it again.
+is never older than its block
+([principle 5](https://github.com/shergin/inlean/blob/main/docs/principles/5-lean-stays-out.md)).
+Stale files are not removed; to start clean, delete the directory and write it again.
+
+A crate published to crates.io has to carry `.inlean/` in its package. Cargo leaves the
+directory out when the crate is not in a git repository, since it then skips directories whose
+names start with a dot, and when the crate has an `include` list that does not name it.
+Packaging does not notice: the verification build of `cargo package` and `cargo publish` finds
+the missing results in the author's local cache. Check that `cargo package --list` lists the
+files in `.inlean/`, or run `INLEAN_VENDOR=check cargo package`, which fails if a block's
+result is missing from the package.
 
 ## Environment variables
 
@@ -287,4 +301,6 @@ files are not removed; to start clean, delete the directory and write it again.
 
 ## License
 
-MIT OR Apache-2.0.
+MIT OR Apache-2.0. `inlean-runtime` contains functions ported from the runtime of Lean 4
+(`lean.h`), which is under the Apache License 2.0; see its
+[NOTICE](https://github.com/shergin/inlean/blob/main/crates/inlean-runtime/NOTICE).

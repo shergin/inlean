@@ -7,6 +7,9 @@
 //!
 //! This crate is an implementation detail of `inlean`. Its API follows Lean's runtime, not
 //! Rust conventions, and changes with the pinned Lean release.
+//!
+//! The ported functions derive from Lean 4's `lean.h`, Copyright (c) 2019 Microsoft
+//! Corporation, under the Apache License 2.0; the crate's `NOTICE` file has the details.
 
 pub mod array;
 mod bignum;
