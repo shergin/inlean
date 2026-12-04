@@ -16,6 +16,7 @@ pub mod math;
 pub mod misc;
 pub mod nat;
 mod object;
+pub mod sarray;
 pub mod scalar;
 pub mod string;
 mod types;
@@ -36,7 +37,7 @@ pub fn resolve(c_symbol: &str) -> Option<String> {
         return Some(format!("math::{c_symbol}"));
     }
     let name = c_symbol.strip_prefix("lean_")?;
-    [("nat", nat::OPS), ("string", string::OPS), ("array", array::OPS), ("misc", misc::OPS), ("int", int::OPS)]
+    [("nat", nat::OPS), ("string", string::OPS), ("array", array::OPS), ("misc", misc::OPS), ("int", int::OPS), ("sarray", sarray::OPS)]
         .into_iter()
         .find(|(_, ops)| ops.contains(&name))
         .map(|(module, _)| format!("{module}::{name}"))

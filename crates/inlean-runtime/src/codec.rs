@@ -176,3 +176,33 @@ impl<C: Codec> Codec for Boxed<C> {
         Box::new(C::from_lean(object))
     }
 }
+
+/// Lean's `ByteArray` as a `Vec<u8>`.
+pub struct ByteArray;
+
+impl Codec for ByteArray {
+    type Rust = Vec<u8>;
+
+    fn to_lean(value: &Vec<u8>) -> Obj {
+        crate::sarray::byte_array_from_vec(value.clone())
+    }
+
+    unsafe fn from_lean(object: Obj) -> Vec<u8> {
+        crate::sarray::byte_array_into_vec(object)
+    }
+}
+
+/// Lean's `FloatArray` as a `Vec<f64>`.
+pub struct FloatArray;
+
+impl Codec for FloatArray {
+    type Rust = Vec<f64>;
+
+    fn to_lean(value: &Vec<f64>) -> Obj {
+        crate::sarray::float_array_from_vec(value.clone())
+    }
+
+    unsafe fn from_lean(object: Obj) -> Vec<f64> {
+        crate::sarray::float_array_into_vec(object)
+    }
+}

@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 pub const MAX_CTOR_TAG: u8 = 243;
 pub const TAG_CLOSURE: u8 = 245;
 pub const TAG_ARRAY: u8 = 246;
+pub const TAG_SARRAY: u8 = 248;
 pub const TAG_STRING: u8 = 249;
 pub const TAG_MPZ: u8 = 250;
 
@@ -68,6 +69,13 @@ impl Obj {
     #[inline(always)]
     pub(crate) fn header(self) -> *mut Header {
         self.0
+    }
+}
+
+impl Header {
+    /// The kind-specific byte of the header.
+    pub(crate) fn other(&self) -> u8 {
+        self.other
     }
 }
 
@@ -207,6 +215,7 @@ pub unsafe fn free_object(o: Obj) {
             deallocate(o.0, closure_size((*closure).num_fixed as usize));
         }
         TAG_ARRAY => crate::array::free(o),
+        TAG_SARRAY => crate::sarray::free(o),
         TAG_STRING => crate::string::free(o),
         TAG_MPZ => crate::nat::free_big(o),
         tag => unreachable!("inlean: object of unknown kind {tag}"),

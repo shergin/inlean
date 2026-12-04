@@ -235,11 +235,14 @@ pub fn string_of_usize(n: usize) -> Obj {
     mk_string(&n.to_string())
 }
 
-/// Lean's string hash: MurmurHash64A with seed 11.
 pub unsafe fn string_hash(s: Obj) -> u64 {
+    hash_bytes(text(s).as_bytes())
+}
+
+/// Lean's hash of a string or a byte array: MurmurHash64A with seed 11.
+pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
     const M: u64 = 0xc6a4a7935bd1e995;
     const R: u32 = 47;
-    let bytes = text(s).as_bytes();
     let mut h: u64 = 11 ^ (bytes.len() as u64).wrapping_mul(M);
     let mut chunks = bytes.chunks_exact(8);
     for chunk in &mut chunks {
