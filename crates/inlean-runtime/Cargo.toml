@@ -5,3 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+[dev-dependencies]
+# For the Lean toolchain the oracle tests run; a dev-dependency cycle is fine for cargo.
+inlean-codegen = { path = "../inlean-codegen" }

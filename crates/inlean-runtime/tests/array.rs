@@ -1,0 +1,157 @@
+//! Arrays: in-place updates of unshared arrays, copies of shared ones, bounds, and
+//! reference counting of the elements.
+
+use inlean_runtime::array::*;
+use inlean_runtime::{box_, dec, inc, is_scalar, live_objects, unbox, Nat, Obj};
+
+fn big(text: &str) -> Obj {
+    text.parse::<Nat>().unwrap().into_raw()
+}
+
+fn values(a: Obj) -> Vec<String> {
+    unsafe { elements(a).iter().map(|&x| { inc(x); Nat::from_raw(x).to_string() }).collect() }
+}
+
+fn balanced(f: impl FnOnce()) {
+    let start = live_objects();
+    f();
+    assert_eq!(live_objects(), start, "objects leaked");
+}
+
+#[test]
+fn push_set_pop_in_place_when_unshared() {
+    balanced(|| unsafe {
+        let a = from_vec(vec![box_(1), big("100000000000000000000")]);
+        let b = array_push(a, box_(3));
+        assert_eq!(b, a, "unshared: same object");
+        let c = array_set(b, box_(1), box_(7));
+        assert_eq!(c, a);
+        let d = array_pop(c);
+        assert_eq!(d, a);
+        assert_eq!(values(d), ["1", "7"]);
+        let e = array_swap(d, box_(0), box_(1));
+        assert_eq!(values(e), ["7", "1"]);
+        dec(e);
+    });
+}
+
+#[test]
+fn updates_copy_when_shared() {
+    balanced(|| unsafe {
+        let a = from_vec(vec![big("100000000000000000000"), box_(2)]);
+        for update in 0..5 {
+            inc(a);
+            let b = match update {
+                0 => array_push(a, box_(3)),
+                1 => array_set(a, box_(0), box_(9)),
+                2 => array_pop(a),
+                3 => array_swap(a, box_(0), box_(1)),
+                _ => array_uset(a, 1, big("5000000000000000000000")),
+            };
+            assert_ne!(b, a, "update {update} changed a shared array in place");
+            assert_eq!(values(a), ["100000000000000000000", "2"], "update {update}");
+            dec(b);
+        }
+        dec(a);
+    });
+}
+
+#[test]
+fn reads() {
+    balanced(|| unsafe {
+        let a = from_vec(vec![box_(5), big("100000000000000000000")]);
+        assert_eq!(array_size(a), 2);
+        assert_eq!(unbox(array_get_size(a)), 2);
+        assert_eq!(unbox(array_get_borrowed(box_(0), a, box_(0))), 5);
+        let x = array_get(box_(0), a, box_(1));
+        assert_eq!(Nat::from_raw(x).to_string(), "100000000000000000000");
+        let y = array_fget(a, box_(1));
+        dec(y);
+        assert_eq!(unbox(array_uget_borrowed(a, 0)), 5);
+        dec(a);
+    });
+}
+
+#[test]
+fn out_of_range_get_and_set_panic() {
+    for case in 0..4 {
+        let result = std::panic::catch_unwind(|| unsafe {
+            let a = from_vec(vec![box_(1)]);
+            match case {
+                0 => {
+                    array_get(box_(0), a, box_(1));
+                }
+                1 => {
+                    array_get_borrowed(box_(0), a, big("100000000000000000000"));
+                }
+                2 => {
+                    array_set(a, box_(5), box_(0));
+                }
+                _ => {
+                    array_set(a, big("100000000000000000000"), box_(0));
+                }
+            }
+        });
+        assert!(result.is_err(), "case {case} did not panic");
+    }
+}
+
+#[test]
+fn harmless_edge_cases() {
+    balanced(|| unsafe {
+        // Popping an empty array and swapping outside the array leave it alone.
+        let a = from_vec(Vec::new());
+        let a = array_pop(a);
+        assert_eq!(array_size(a), 0);
+        let a = array_push(a, box_(1));
+        let a = array_swap(a, box_(0), box_(3));
+        let far = big("100000000000000000000");
+        let a = array_swap(a, box_(0), far);
+        dec(far);
+        assert_eq!(values(a), ["1"]);
+        dec(a);
+        let empty = mk_empty_array_with_capacity(box_(100));
+        assert_eq!(array_size(empty), 0);
+        dec(empty);
+    });
+}
+
+#[test]
+fn mk_array_shares_the_value() {
+    balanced(|| unsafe {
+        let a = mk_array(box_(4), big("100000000000000000000"));
+        assert_eq!(values(a), ["100000000000000000000"; 4]);
+        dec(a);
+        let empty = mk_array(box_(0), big("100000000000000000000"));
+        assert_eq!(array_size(empty), 0);
+        dec(empty);
+    });
+}
+
+#[test]
+fn list_round_trip() {
+    balanced(|| unsafe {
+        let a = from_vec(vec![box_(1), big("100000000000000000000"), box_(3)]);
+        let list = array_to_list(a);
+        assert!(!is_scalar(list));
+        let b = array_mk(list);
+        assert_eq!(values(b), ["1", "100000000000000000000", "3"]);
+        dec(b);
+        let empty = array_mk(box_(0));
+        assert_eq!(array_size(empty), 0);
+        let list = array_to_list(empty);
+        assert!(is_scalar(list));
+    });
+}
+
+#[test]
+fn freeing_an_array_releases_its_elements() {
+    balanced(|| unsafe {
+        let shared = big("100000000000000000000");
+        let a = from_vec(vec![shared, shared, shared]);
+        inc(shared);
+        inc(shared);
+        let nested = from_vec(vec![a, from_vec(vec![box_(1)])]);
+        dec(nested);
+    });
+}
