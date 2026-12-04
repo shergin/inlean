@@ -583,40 +583,36 @@ impl<'a> FnEmitter<'a> {
     }
 }
 
-/// How a Lean type appears in the signature of a Rust wrapper. In the templates `{}` is
-/// the value and `{rt}` the path of the runtime.
-struct Surface {
-    /// The Rust type of a parameter.
-    param: &'static str,
-    /// The Rust type of a result.
-    result: &'static str,
-    /// The IR type the compiler uses for it.
-    ir: Ty,
-    /// A statement that prepares a parameter before the call, if one is needed.
-    prepare: &'static str,
-    /// The IR value to pass when the Lean function takes ownership of the argument.
-    owned: &'static str,
-    /// The IR value to pass when the Lean function borrows the argument.
-    borrowed: &'static str,
-    /// Converts the IR result to Rust.
-    from_ir: &'static str,
+/// How a value crosses between Rust and the Lean function.
+enum Crossing {
+    /// An unboxed scalar. The templates convert a Rust value to its IR form and back; `{}`
+    /// is the value and `{rt}` the path of the runtime.
+    Scalar { to_ir: &'static str, from_ir: &'static str },
+    /// A `Nat` parameter: anything that converts to one is accepted.
+    Nat,
+    /// An object built from the Rust value with `ToLean` and read back with `FromLean`.
+    Converted,
 }
 
-fn surface(ty: &LeanTy) -> Option<Surface> {
-    let LeanTy::Const(name, args) = ty else { return None };
-    if !args.is_empty() {
-        return None;
-    }
-    let scalar = |rust, ir, to_ir, from_ir| Surface {
-        param: rust,
-        result: rust,
+/// How a Lean type appears in the signature of a Rust wrapper.
+struct Surface {
+    /// The Rust type of a parameter.
+    param: String,
+    /// The Rust type of a result, and of the type nested in another.
+    owned: String,
+    /// The IR type the compiler uses for it.
+    ir: Ty,
+    crossing: Crossing,
+}
+
+fn scalar_surface(name: &str) -> Option<Surface> {
+    let scalar = |rust: &str, ir, to_ir, from_ir| Surface {
+        param: rust.to_owned(),
+        owned: rust.to_owned(),
         ir,
-        prepare: "",
-        owned: to_ir,
-        borrowed: to_ir,
-        from_ir,
+        crossing: Crossing::Scalar { to_ir, from_ir },
     };
-    Some(match name.as_str() {
+    Some(match name {
         "UInt8" => scalar("u8", Ty::U8, "{}", "{}"),
         "UInt16" => scalar("u16", Ty::U16, "{}", "{}"),
         "UInt32" => scalar("u32", Ty::U32, "{}", "{}"),
@@ -631,22 +627,44 @@ fn surface(ty: &LeanTy) -> Option<Surface> {
         "ISize" => scalar("isize", Ty::Usize, "{} as usize", "{} as isize"),
         "Bool" => scalar("bool", Ty::U8, "{} as u8", "{} != 0"),
         "Char" => scalar("char", Ty::U32, "{} as u32", "{rt}::char_of_u32({})"),
-        // Anything that converts to a `Nat` is accepted: an unsigned integer, a `Nat`, a `&Nat`.
-        "Nat" => Surface {
-            param: "impl ::core::convert::Into<{rt}::Nat>",
-            result: "{rt}::Nat",
-            ir: Ty::TObj,
-            prepare: "let {}: {rt}::Nat = {}.into();",
-            owned: "{}.into_raw()",
-            borrowed: "{}.as_raw()",
-            from_ir: "{rt}::Nat::from_raw({})",
-        },
         _ => return None,
     })
 }
 
-const SUPPORTED_TYPES: &str =
-    "UInt8, UInt16, UInt32, UInt64, USize, Int8, Int16, Int32, Int64, ISize, Bool, Char, Float, Float32 and Nat";
+/// The Rust side of a Lean type, or `None` for a type that cannot cross yet. `rt` is the
+/// path of the runtime.
+fn surface(ty: &LeanTy, rt: &str) -> Option<Surface> {
+    let LeanTy::Const(name, args) = ty else { return None };
+    let converted = |param: String, owned: String, ir| Some(Surface { param, owned, ir, crossing: Crossing::Converted });
+    // The type an argument of this type has when nested, as in `Array String`.
+    let nested = |i: usize| surface(args.get(i)?, rt).map(|s| s.owned);
+    match (name.as_str(), args.len()) {
+        (name, 0) if scalar_surface(name).is_some() => scalar_surface(name),
+        ("Nat", 0) => Some(Surface {
+            param: format!("impl ::core::convert::Into<{rt}::Nat>"),
+            owned: format!("{rt}::Nat"),
+            ir: Ty::TObj,
+            crossing: Crossing::Nat,
+        }),
+        ("String", 0) => converted("&str".to_owned(), "::std::string::String".to_owned(), Ty::Obj),
+        ("Array", 1) => {
+            let item = nested(0)?;
+            converted(format!("&[{item}]"), format!("::std::vec::Vec<{item}>"), Ty::Obj)
+        }
+        ("Option", 1) => {
+            let item = format!("::core::option::Option<{}>", nested(0)?);
+            converted(item.clone(), item, Ty::TObj)
+        }
+        ("Prod", 2) => {
+            let pair = format!("({}, {})", nested(0)?, nested(1)?);
+            converted(pair.clone(), pair, Ty::Obj)
+        }
+        _ => None,
+    }
+}
+
+const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, String, \
+                               and Array, Option and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -673,6 +691,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     let mut params: Vec<String> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut prepare = Vec::new();
+    let mut cleanup = Vec::new();
     let mut args = Vec::new();
     let mut signature = String::new();
     for (i, (param, ir)) in export.params.iter().zip(&decl.params).enumerate() {
@@ -687,7 +706,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
             LeanTy::Sort => {
                 return Err(format!("is polymorphic (`{} : {}`); export it at concrete types", param.name, param.pp));
             }
-            ty => surface(ty).ok_or_else(|| {
+            ty => surface(ty, runtime).ok_or_else(|| {
                 format!(
                     "takes `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
                     param.name, param.pp
@@ -704,19 +723,34 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
             ));
         }
         let name = if is_plain_identifier(&param.name) && !names.contains(&param.name) { param.name.clone() } else { format!("arg{i}") };
-        params.push(format!("{name}: {}", fill(surface.param, &name)));
-        if !surface.prepare.is_empty() {
-            prepare.push(fill(surface.prepare, &name));
+        params.push(format!("{name}: {}", surface.param));
+        match surface.crossing {
+            Crossing::Scalar { to_ir, .. } => args.push(fill(to_ir, &name)),
+            Crossing::Nat => {
+                // Kept in a `Nat` so that a borrowed argument is released after the call.
+                prepare.push(format!("let {name}: {runtime}::Nat = {name}.into();"));
+                args.push(if ir.borrow { format!("{name}.as_raw()") } else { format!("{name}.into_raw()") });
+            }
+            Crossing::Converted => {
+                prepare.push(format!("let lean_{i} = {runtime}::ToLean::to_lean(&{name});"));
+                args.push(format!("lean_{i}"));
+                if ir.borrow {
+                    cleanup.push(format!("{runtime}::dec(lean_{i});"));
+                }
+            }
         }
-        args.push(fill(if ir.borrow { surface.borrowed } else { surface.owned }, &name));
         names.push(name);
     }
-    let result = surface(&export.ret).ok_or_else(|| {
+    let result = surface(&export.ret, runtime).ok_or_else(|| {
         format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", export.ret_pp)
     })?;
     if result.ir != decl.ret {
         return Err(format!("returns IR type `{}` where `{}` is `{}`", decl.ret.lean_name(), export.ret_pp, result.ir.lean_name()));
     }
+    let converted = match result.crossing {
+        Crossing::Scalar { from_ir, .. } => fill(from_ir, "result"),
+        Crossing::Nat | Crossing::Converted => format!("{runtime}::FromLean::from_lean(result)"),
+    };
     let mut out = String::new();
     for line in export.doc.trim().lines() {
         let _ = writeln!(out, "#[doc = {:?}]", format!(" {line}"));
@@ -726,18 +760,20 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     }
     let lean_signature = format!(" Lean: `{}{signature} : {}`", export.decl, export.ret_pp);
     let _ = writeln!(out, "#[doc = {lean_signature:?}]");
-    let _ = writeln!(out, "pub fn {}({}) -> {} {{", export.export, params.join(", "), fill(result.result, ""));
+    let _ = writeln!(out, "pub fn {}({}) -> {} {{", export.export, params.join(", "), result.owned);
     for statement in &prepare {
         let _ = writeln!(out, "    {statement}");
     }
     let call = format!("{module_name}::{}({})", decl.sym, args.join(", "));
-    let converted = fill(result.from_ir, "result");
     if objects {
         // The Lean function takes the references passed here and returns one that the
         // result's Rust type takes over, as the reference counts in its body assume.
         let _ = writeln!(out, "    #[allow(unused_unsafe)]");
         let _ = writeln!(out, "    unsafe {{");
         let _ = writeln!(out, "        let result = {call};");
+        for statement in &cleanup {
+            let _ = writeln!(out, "        {statement}");
+        }
         let _ = writeln!(out, "        {converted}");
         let _ = writeln!(out, "    }}");
     } else {
