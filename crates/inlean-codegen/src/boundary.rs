@@ -89,7 +89,8 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module) -> Option<Surface>
                 let arguments = (0..count).map(nested).collect::<Option<Vec<_>>>()?;
                 rust = format!("{rust}<{}>", arguments.join(", "));
             }
-            converted(rust.clone(), rust, representation(def, args, rt, module)?)
+            // Taken by reference, like `&str` and slices: the value is only read.
+            converted(format!("&{rust}"), rust, representation(def, args, rt, module)?)
         }
     }
 }
