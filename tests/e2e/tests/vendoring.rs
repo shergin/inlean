@@ -5,7 +5,8 @@
 //! The scratch crates share one target directory, and each test has a private
 //! `INLEAN_CACHE_DIR`, so the machine's cache cannot mask anything. Downloads are forbidden
 //! (`INLEAN_OFFLINE`); when Lean is needed, `INLEAN_LEAN_TOOLCHAIN` names the toolchain the
-//! workspace already has.
+//! workspace already has. The tests of downloading allow it, but on a machine without Lean
+//! whose `curl` is a stub that fails, so nothing is ever downloaded.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -18,7 +19,8 @@ fn inlean_crate() -> PathBuf {
 fn toolchain() -> PathBuf {
     match std::env::var_os("INLEAN_LEAN_TOOLCHAIN") {
         Some(dir) => PathBuf::from(dir),
-        None => inlean_codegen::lean::toolchain().expect("no Lean toolchain").to_path_buf(),
+        None => inlean_codegen::lean::toolchain()
+            .unwrap_or_else(|e| panic!("no Lean toolchain: INLEAN_LEAN_TOOLCHAIN is not set, and inlean-codegen has none: {e}")),
     }
 }
 
@@ -85,6 +87,11 @@ struct Env<'a> {
 /// Runs `cargo <args>` in `dir` with a clean environment: nothing of the outer cargo's
 /// per-package variables, and only the inlean variables given.
 fn cargo(dir: &Path, args: &[&str], env: &Env) -> Output {
+    command(dir, args, env).output().expect("cannot run cargo")
+}
+
+/// The command [`cargo`] runs.
+fn command(dir: &Path, args: &[&str], env: &Env) -> Command {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut command = Command::new(cargo);
     command.current_dir(dir).args(args).arg("--offline");
@@ -106,7 +113,71 @@ fn cargo(dir: &Path, args: &[&str], env: &Env) -> Output {
     if let Some(vendor) = env.vendor {
         command.env("INLEAN_VENDOR", vendor);
     }
-    command.output().expect("cannot run cargo")
+    command
+}
+
+/// A machine without Lean, as far as inlean can tell: an empty elan home, an empty cache,
+/// and first on `PATH` a `curl` that records its arguments and fails as curl does on an HTTP
+/// error. The real `curl` never runs, so nothing is downloaded.
+#[cfg(unix)]
+struct NoLean {
+    bin: PathBuf,
+    elan: PathBuf,
+    cache: PathBuf,
+    log: PathBuf,
+}
+
+#[cfg(unix)]
+impl NoLean {
+    fn new(root: &Path) -> NoLean {
+        use std::os::unix::fs::PermissionsExt;
+        let machine = NoLean { bin: root.join("bin"), elan: root.join("elan"), cache: root.join("bare-cache"), log: root.join("curl.log") };
+        for dir in [&machine.bin, &machine.elan, &machine.cache] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let log = machine.log.display().to_string().replace('\'', r"'\''");
+        let curl = machine.bin.join("curl");
+        std::fs::write(&curl, format!("#!/bin/sh\necho \"$*\" >> '{log}'\necho 'curl: (22) a stub that downloads nothing' >&2\nexit 22\n"))
+            .unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        machine
+    }
+
+    /// Runs `cargo <args>` like [`cargo`], but with no toolchain named, nothing that forbids
+    /// downloading but `forbid` (a variable and its value), and the stub `curl`.
+    fn cargo(&self, dir: &Path, args: &[&str], target: Option<&Path>, forbid: Option<(&str, &str)>) -> Output {
+        let mut command = command(dir, args, &Env { cache: &self.cache, vendor: None, no_lean: true, target });
+        for name in ["INLEAN_LEAN_TOOLCHAIN", "INLEAN_OFFLINE", "CARGO_NET_OFFLINE", "DOCS_RS"] {
+            command.env_remove(name);
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(self.bin.clone()).chain(std::env::split_paths(&path))).unwrap();
+        command.env("ELAN_HOME", &self.elan).env("PATH", path);
+        if let Some((name, value)) = forbid {
+            command.env(name, value);
+        }
+        command.output().expect("cannot run cargo")
+    }
+
+    /// The argument lists `curl` was run with, one per run.
+    fn curl_runs(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+}
+
+/// The URL of the archive of the pinned Lean release for this machine, without the extension:
+/// `.tar.zst`, or `.zip` where `zstd` is not installed.
+#[cfg(unix)]
+fn release_url() -> String {
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "darwin_aarch64",
+        ("macos", "x86_64") => "darwin",
+        ("linux", "x86_64") => "linux",
+        ("linux", "aarch64") => "linux_aarch64",
+        other => panic!("Lean publishes no release for {other:?}"),
+    };
+    let version = inlean_codegen::lean::LEAN_VERSION;
+    format!("https://github.com/leanprover/lean4/releases/download/v{version}/lean-{version}-{platform}")
 }
 
 fn ok(output: &Output, what: &str) -> String {
@@ -198,6 +269,71 @@ fn committed_results_need_no_lean() {
     assert!(out.contains("user ran"), "{out}");
     assert_eq!(committed(&krate), before, "the dependency's `.inlean` changed");
     assert!(!user.join(".inlean").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two blocks that have no committed result, and no exports.
+const UNCOMMITTED: &str = "
+inlean::lean! {
+    def uncommittedOne : Nat := 1
+}
+
+inlean::lean! {
+    def uncommittedTwo : Nat := 2
+}
+";
+
+/// SLOW. Building inlean used to download Lean (about 640 MB) whenever none was installed,
+/// even for a crate whose blocks all have committed results and never run Lean. Here such a
+/// crate, inlean included, is built from scratch in a target directory of its own on a machine
+/// without Lean: nothing tries to download. Then two blocks without results are added: they
+/// need Lean, and inlean downloads it, once for the crate, from the pinned release; the
+/// download fails, and each of those blocks, and only those, says so.
+#[cfg(unix)]
+#[test]
+fn lean_is_downloaded_only_for_blocks_without_results() {
+    let root = scratch("download");
+    let krate = root.join("a");
+    write_crate(&krate, "vend_download", MAIN, "");
+    ok(&cargo(&krate, &["build"], &Env { cache: &root.join("cache"), vendor: Some("1"), no_lean: false, target: None }), "vendoring");
+    assert_eq!(committed(&krate).len(), 3);
+
+    let machine = NoLean::new(&root);
+    let target = root.join("target");
+    let out = ok(&machine.cargo(&krate, &["run"], Some(&target), None), "a build with every result committed, without Lean");
+    assert!(out.contains("ran"), "{out}");
+    assert_eq!(machine.curl_runs(), Vec::<String>::new(), "the build tried to download Lean");
+    assert!(!machine.cache.join("toolchains").exists(), "the build started to download Lean");
+
+    let main = std::fs::read_to_string(krate.join("src/main.rs")).unwrap();
+    std::fs::write(krate.join("src/main.rs"), format!("{UNCOMMITTED}{main}")).unwrap();
+    let stderr = failed(&machine.cargo(&krate, &["build"], Some(&target), None), "a build with blocks without results, without Lean");
+    let runs = machine.curl_runs();
+    assert_eq!(runs.len(), 1, "one download for the whole crate: {runs:#?}");
+    let url = release_url();
+    assert!(
+        runs[0].split(' ').any(|arg| arg == format!("{url}.tar.zst") || arg == format!("{url}.zip")),
+        "curl was not asked for {url}: {}",
+        runs[0]
+    );
+    assert_eq!(stderr.matches("downloading it failed").count(), 2, "one error per block without a result:\n{stderr}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// SLOW. On a machine without Lean, each variable that forbids downloads turns a block that
+/// needs Lean into an error that names the variable, without running `curl`.
+#[cfg(unix)]
+#[test]
+fn variables_forbid_downloading_lean() {
+    let root = scratch("offline");
+    let krate = root.join("a");
+    write_crate(&krate, "vend_offline", &format!("{UNCOMMITTED}\nfn main() {{}}\n"), "");
+    let machine = NoLean::new(&root);
+    for (name, value) in [("INLEAN_OFFLINE", "1"), ("CARGO_NET_OFFLINE", "true"), ("DOCS_RS", "1")] {
+        let stderr = failed(&machine.cargo(&krate, &["build"], None, Some((name, value))), name);
+        assert!(stderr.contains(&format!("{name} forbids downloading")), "{stderr}");
+        assert_eq!(machine.curl_runs(), Vec::<String>::new(), "{name} is set, yet curl ran");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

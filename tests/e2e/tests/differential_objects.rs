@@ -223,13 +223,12 @@ fn inputs(case: &Case, seed: u64) -> Vec<Vec<String>> {
 fn lean_binary() -> PathBuf {
     let toolchain = match std::env::var_os("INLEAN_LEAN_TOOLCHAIN") {
         Some(dir) => PathBuf::from(dir),
-        None => match inlean_codegen::lean::toolchain() {
-            Some(dir) => dir.to_path_buf(),
-            None => panic!(
-                "no Lean toolchain: this test compares against Lean 4.36.0, but INLEAN_LEAN_TOOLCHAIN is not set and \
-                 inlean-codegen found no toolchain when it was built"
-            ),
-        },
+        None => inlean_codegen::lean::toolchain().unwrap_or_else(|e| {
+            panic!(
+                "no Lean toolchain: this test compares against Lean 4.36.0, but INLEAN_LEAN_TOOLCHAIN is not set, and \
+                 inlean-codegen has none: {e}"
+            )
+        }),
     };
     toolchain.join("bin").join("lean")
 }

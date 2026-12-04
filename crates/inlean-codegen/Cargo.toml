@@ -5,8 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-build = "build.rs"
-include = ["src/**", "lean/**", "build.rs"]
+include = ["src/**", "lean/**"]
 
 [dependencies]
 inlean-runtime.workspace = true

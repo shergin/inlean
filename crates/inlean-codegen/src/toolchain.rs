@@ -1,27 +1,22 @@
-//! Finds, or downloads, the Lean toolchain of the pinned release and records its path for
-//! the crate.
+//! Finds the Lean toolchain of the pinned release, and downloads it when a block needs Lean
+//! and there is none.
 //!
-//! The path is passed to the crate with `cargo:rustc-env`, so the code that runs Lean and
-//! this script cannot disagree about where the toolchain is. Ending up without a toolchain is
-//! not an error here: Lean is only needed for a snippet that is not in the cache, and the
-//! error is reported then, at the snippet.
+//! Only a block that has to run Lean asks for the toolchain: one with no committed result and
+//! nothing in the local cache. So a build whose blocks all have results never looks for Lean,
+//! let alone downloads it, and neither does a build of anything that depends on such a crate.
 
-#[allow(dead_code)]
-#[path = "src/paths.rs"]
-mod paths;
-#[allow(dead_code)]
-#[path = "src/sha256.rs"]
-mod sha256;
-
+use crate::paths;
+use crate::sha256;
 use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// The only Lean release this crate works with. The driver uses compiler internals.
-const LEAN_VERSION: &str = "4.36.0";
+pub const LEAN_VERSION: &str = "4.36.0";
 
 /// SHA-256 of the release archives, as published by GitHub for the release assets.
 struct Archive {
@@ -57,7 +52,51 @@ const ARCHIVES: &[Archive] = &[
 /// and the bundled C compiler's libraries. Together about 0.9 GB of 3.2 GB.
 const SKIPPED: &[&str] = &["*.a", "*.ilean", "*/lib/libLLVM*", "*/lib/libclang-cpp*"];
 
-/// The archive for the machine this script runs on, which is the machine that will run Lean.
+/// The directory of the Lean toolchain to run: the one `INLEAN_LEAN_TOOLCHAIN` names, else
+/// elan's toolchain of the pinned release, else the one in inlean's cache directory, which is
+/// downloaded there first if it is missing and downloads are allowed.
+///
+/// The answer, an error included, holds for the rest of the process: the compiler expands
+/// every block of a crate in one process, and a failed download is not retried per block.
+pub fn toolchain() -> Result<PathBuf, String> {
+    static FOUND: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    FOUND.get_or_init(find).clone()
+}
+
+fn find() -> Result<PathBuf, String> {
+    if let Some(dir) = env::var_os("INLEAN_LEAN_TOOLCHAIN").filter(|dir| !dir.is_empty()).map(PathBuf::from) {
+        if is_pinned_toolchain(&dir) {
+            return Ok(dir);
+        }
+        return Err(format!(
+            "INLEAN_LEAN_TOOLCHAIN={} is not a Lean {LEAN_VERSION} toolchain (expected bin/lean of that release)",
+            dir.display()
+        ));
+    }
+    if let Some(dir) = elan_toolchain().filter(|dir| is_pinned_toolchain(dir)) {
+        return Ok(dir);
+    }
+    let install = format!(
+        "install it with `elan toolchain install leanprover/lean4:v{LEAN_VERSION}`, \
+         or set INLEAN_LEAN_TOOLCHAIN to its directory"
+    );
+    let Some(archive) = archive() else {
+        return Err(format!("no Lean {LEAN_VERSION} toolchain, and inlean downloads Lean only on macOS and Linux: {install}"));
+    };
+    let dir = paths::cache_dir()?.join("toolchains").join(format!("lean-{LEAN_VERSION}-{}", archive.platform));
+    if is_pinned_toolchain(&dir) {
+        return Ok(dir);
+    }
+    if let Some(variable) = downloads_forbidden() {
+        return Err(format!("no Lean {LEAN_VERSION} toolchain, and {variable} forbids downloading it: {install}"));
+    }
+    eprintln!("inlean: downloading Lean {LEAN_VERSION} (about 640 MB) into {}", dir.display());
+    download(&dir, archive).map_err(|e| format!("no Lean {LEAN_VERSION} toolchain, and downloading it failed: {e}; {install}"))?;
+    eprintln!("inlean: installed Lean {LEAN_VERSION} in {}", dir.display());
+    Ok(dir)
+}
+
+/// The archive for the machine this runs on, which is the machine that will run Lean.
 fn archive() -> Option<&'static Archive> {
     let platform = match (env::consts::OS, env::consts::ARCH) {
         ("macos", "aarch64") => "darwin_aarch64",
@@ -83,9 +122,10 @@ fn elan_toolchain() -> Option<PathBuf> {
     Some(elan.join("toolchains").join(format!("leanprover--lean4---v{LEAN_VERSION}")))
 }
 
-fn downloads_forbidden() -> bool {
+/// The variable that forbids downloading, if one is set.
+fn downloads_forbidden() -> Option<&'static str> {
     let set = |name: &str| env::var(name).is_ok_and(|v| !v.is_empty() && v != "0" && v != "false");
-    set("INLEAN_OFFLINE") || set("CARGO_NET_OFFLINE") || set("DOCS_RS")
+    ["INLEAN_OFFLINE", "CARGO_NET_OFFLINE", "DOCS_RS"].into_iter().find(|name| set(name))
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
@@ -202,55 +242,4 @@ fn download(dest: &Path, archive: &Archive) -> Result<(), String> {
     let _ = fs::remove_dir_all(&scratch);
     let _ = fs::remove_dir(&lock);
     result
-}
-
-/// The toolchain in inlean's own cache, downloaded if it is not there and downloads are allowed.
-fn cached_toolchain() -> Option<PathBuf> {
-    let archive = archive()?;
-    let dir = paths::cache_dir().ok()?.join("toolchains").join(format!("lean-{LEAN_VERSION}-{}", archive.platform));
-    if is_pinned_toolchain(&dir) {
-        return Some(dir);
-    }
-    if downloads_forbidden() {
-        return None;
-    }
-    match download(&dir, archive) {
-        Ok(()) => {
-            println!("cargo:warning=inlean: installed Lean {LEAN_VERSION} in {}", dir.display());
-            Some(dir)
-        }
-        Err(e) => {
-            println!("cargo:warning=inlean: could not download Lean {LEAN_VERSION}: {e}");
-            None
-        }
-    }
-}
-
-fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    for name in ["INLEAN_LEAN_TOOLCHAIN", "INLEAN_OFFLINE", "INLEAN_CACHE_DIR"] {
-        println!("cargo:rerun-if-env-changed={name}");
-    }
-    println!("cargo:rustc-env=INLEAN_LEAN_VERSION={LEAN_VERSION}");
-
-    let found = match env::var_os("INLEAN_LEAN_TOOLCHAIN").map(PathBuf::from) {
-        Some(dir) => {
-            if !is_pinned_toolchain(&dir) {
-                println!(
-                    "cargo:warning=INLEAN_LEAN_TOOLCHAIN={} is not a Lean {LEAN_VERSION} toolchain (expected bin/lean of that release)",
-                    dir.display()
-                );
-            }
-            // The user named this directory: use it, and let a mismatch surface as an error.
-            Some(dir)
-        }
-        None => elan_toolchain().filter(|dir| is_pinned_toolchain(dir)).or_else(cached_toolchain),
-    };
-    match found {
-        Some(dir) => {
-            println!("cargo:rerun-if-changed={}", dir.join("bin").join("lean").display());
-            println!("cargo:rustc-env=INLEAN_TOOLCHAIN_RESOLVED={}", dir.display());
-        }
-        None => println!("cargo:rustc-env=INLEAN_TOOLCHAIN_RESOLVED="),
-    }
 }

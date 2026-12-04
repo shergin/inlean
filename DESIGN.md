@@ -39,8 +39,9 @@ Works today, end to end:
   measurable time.
 
 - The toolchain is found (`INLEAN_LEAN_TOOLCHAIN`, elan) or downloaded, checksum-verified and
-  pruned by the build script. A fresh project with only this crate as a dependency and no Lean
-  installed builds and runs the example on macOS ARM64 in 66 s. Linux and x86-64 use the same
+  pruned, by the macro and only when a block has to run Lean. A fresh project with only this
+  crate as a dependency and no Lean installed built and ran the example on macOS ARM64 in
+  66 s, measured when a build script still did the download. Linux and x86-64 use the same
   code but have not been run.
 
 - Its own object runtime: reference-counted objects, structures and inductive types,
@@ -64,14 +65,17 @@ missing primitive fails to compile and names it).
    files), and a non-`module` file loads all of it, so `Lean.IR.findEnvDecl` returns the body of
    any standard library function. The driver reads that.
 
-2. **The build script can hand the toolchain path to the code that runs Lean.** The brief
-   assumed it could not and proposed a shared directory convention. A build script can set
-   `cargo:rustc-env` for its own crate, so the crate that spawns `lean` has the script and gets
-   the path compiled in. One mechanism, nothing to keep in agreement.
+2. **The toolchain is looked up where Lean is run, and only when it is run.** The brief had a
+   build script fetch it and proposed a shared directory convention for the code that runs
+   Lean to find it. A build script runs for everyone who builds the crate, so it would look
+   for Lean, and download it, even when every block has a committed result (item 4). Instead
+   `inlean-codegen` finds or downloads the toolchain in one place, `src/toolchain.rs`, the
+   first time a block has to run Lean, and keeps the answer for the rest of the compiler
+   process. One mechanism, nothing to keep in agreement.
 
-3. **A missing toolchain must not fail the build script.** Lean is needed only for a snippet
-   that is not cached. The error is raised then, at the snippet. This is what makes item 4
-   possible.
+3. **A missing toolchain is not an error until a block needs Lean.** Lean is needed only for a
+   snippet that has no committed result and is not cached. The error is raised then, at the
+   snippet, and says how to install Lean. This is what makes item 4 possible.
 
 4. **Add a committed expansion cache (the sqlx offline model). This is the most important
    addition.** As briefed, every crate that depends, even transitively, on a crate using `lean!`
@@ -351,8 +355,9 @@ can keep those results in `.inlean/` next to its `Cargo.toml` and commit them:
 | `INLEAN_VENDOR=check` | the build fails if a block's committed result is missing or differs from Lean's |
 
 With the directory committed and shipped in the package, building the crate needs no Lean:
-not for people who depend on it, not on docs.rs, not offline. The build script already treats a
-missing toolchain as no error, so such a build never downloads anything.
+not for people who depend on it, not on docs.rs, not offline. The toolchain is looked up only
+for a block that has to run Lean, so such a build never looks for Lean and never downloads
+anything.
 
 The variable only affects the packages being built for their own sake, not their
 dependencies. It is read through `option_env!` in the expansion, so changing it makes the
@@ -360,6 +365,13 @@ compiler expand the blocks again. A file is named by a hash of the block's text,
 release and a format version, and not by anything in inlean's own sources, so a published
 crate still finds its results when built with a later patch release of inlean. Stale files are
 not removed: delete the directory and run with `INLEAN_VENDOR=1` to start clean.
+
+This makes a release rule. A change of the pinned Lean release (`LEAN_VERSION` in
+`src/toolchain.rs`) or of the result format (`FORMAT` in `src/lean.rs`) renames every
+committed result, so the `.inlean/` of every crate downstream stops matching and its users
+need Lean again. Such a change ships only in a semver-breaking release (0.x to 0.(x+1)), never
+in a patch release. A change to the driver or the Lean library that leaves the format alone
+does not invalidate committed results.
 
 The intended routine: the author runs `INLEAN_VENDOR=1 cargo build` before committing, and CI
 runs `INLEAN_VENDOR=check cargo build`.
@@ -388,23 +400,39 @@ could replay a block through the kernel as a paranoid mode; not planned yet.
 
 ## Toolchain
 
-Pinned to one release. The build script of `inlean-codegen` resolves, in order:
-`INLEAN_LEAN_TOOLCHAIN`, the elan toolchain directory of the pinned release, the download cache.
-The download is the official archive from Lean's GitHub release, checked against the SHA-256
-that GitHub publishes for the asset (a table in the build script). It uses the system's `curl`
-and `tar` to keep build dependencies at zero: the `.tar.zst` when `zstd` is installed, otherwise
-the `.zip` with `unzip`. The archive is unpacked into a scratch directory and renamed into place,
-under a lock directory so that concurrent builds download once. `INLEAN_OFFLINE`, cargo's offline
-mode and docs.rs forbid the download. Static libraries, the bundled LLVM and `.ilean` files are
-not unpacked: 2.3 GB on disk instead of 3.2 GB.
+Pinned to one release, `LEAN_VERSION` in `src/toolchain.rs` of `inlean-codegen`. There is no
+build script. `toolchain()` (re-exported as `inlean_codegen::lean::toolchain`) is called only
+when a block has to run Lean, that is, when it has no committed result and none in the local
+cache. It resolves, in order: `INLEAN_LEAN_TOOLCHAIN` if it is set and not empty (a directory
+that is not a Lean 4.36.0 toolchain fails the block with an error naming the variable), the
+elan toolchain directory of the pinned release, and `<cache>/toolchains/lean-4.36.0-<platform>`
+in inlean's cache directory. The answer, an error included, holds for the rest of the compiler
+process, so a failed download is not retried for each block.
+
+If no toolchain is found, it is downloaded into the cache directory at that moment, after
+`inlean: downloading Lean 4.36.0 (about 640 MB) into <dir>` is printed to stderr. The download
+is the official archive from Lean's GitHub release, checked against the SHA-256 that GitHub
+publishes for the asset (a table in `toolchain.rs`). It uses the system's `curl` and `tar` to
+keep dependencies at zero: the `.tar.zst` when `zstd` is installed, otherwise the `.zip` with
+`unzip`. The archive is unpacked into a scratch directory and renamed into place, under a lock
+directory so that concurrent builds download once. Static libraries, the bundled LLVM and
+`.ilean` files are not unpacked: 2.3 GB on disk instead of 3.2 GB.
+
+`INLEAN_OFFLINE`, `CARGO_NET_OFFLINE` and `DOCS_RS` (set on docs.rs) forbid the download.
+Cargo's `--offline` flag does not set `CARGO_NET_OFFLINE` for the compiler (checked with cargo
+1.100), so the macro cannot see it. When downloading is forbidden or fails, or the table has
+no archive for the platform (Windows), the block fails with an error that says why and how to
+install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 
 ## Milestones
 
 0. Spike. **Done.**
 1. Scalar functions end to end, error mapping, cache. **Done.**
 2. Theorems checked, trust policy. **Done.**
-3. Toolchain download and pruning. **Done on macOS ARM64**; to run on Linux and x86-64. Then the
-   `trust-compiler` opt-in, and warnings through rustc instead of stderr.
+3. Toolchain download and pruning, done by the macro and only for a block that needs Lean.
+   **Done on macOS ARM64**, where the download was run when a build script still did it; to run
+   on Linux and x86-64. Then the `trust-compiler` opt-in, and warnings through rustc instead of
+   stderr.
 4. Committed results: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI. **Done.**
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.

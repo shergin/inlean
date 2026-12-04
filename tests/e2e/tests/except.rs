@@ -172,8 +172,7 @@ fn lean_binary() -> PathBuf {
     let toolchain = match std::env::var_os("INLEAN_LEAN_TOOLCHAIN") {
         Some(dir) => PathBuf::from(dir),
         None => inlean_codegen::lean::toolchain()
-            .expect("no Lean toolchain: INLEAN_LEAN_TOOLCHAIN is not set and inlean-codegen found none when it was built")
-            .to_path_buf(),
+            .unwrap_or_else(|e| panic!("no Lean toolchain: INLEAN_LEAN_TOOLCHAIN is not set, and inlean-codegen has none: {e}")),
     };
     toolchain.join("bin").join("lean")
 }

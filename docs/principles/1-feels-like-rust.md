@@ -36,9 +36,10 @@ checks, for each kind of failure, that the error is reported at the right line a
 
 ## Spelled today
 
-The macros are `lean!` and `lean_file!`. The build script of `inlean-codegen` resolves or
-downloads Lean 4.36.0. Under rust-analyzer the macro answers from its cache and never starts
-Lean, so a new block resolves in the editor after the first `cargo check`.
+The macros are `lean!` and `lean_file!`. When a block has no committed or cached result, the
+macro finds Lean 4.36.0, or downloads it into inlean's cache directory
+(`inlean-codegen/src/toolchain.rs`). Under rust-analyzer the macro answers from its cache and
+never starts Lean, so a new block resolves in the editor after the first `cargo check`.
 
 ---
 

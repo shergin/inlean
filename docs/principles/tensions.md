@@ -14,9 +14,10 @@ numbers. The user's logic is never trusted, only proved. The first such type is
 every operation, iteration included; a trusted type whose model the implementation cannot
 match exactly is not acceptable.
 
-**Zero setup against a small footprint (1 and 5).** No manual step means the first build
-of a changed block downloads Lean, which is large. Results committed with a crate keep that
-cost to the author: whoever builds the crate or depends on it needs no Lean.
+**Zero setup against a small footprint (1 and 5).** No manual step means that the first
+block to need Lean on a machine without it downloads Lean, which is large. Results committed
+with a crate keep that cost to the author: whoever builds the crate or depends on it needs no
+Lean and downloads nothing.
 
 **More types against no partial support (2 and 4).** Every type added to the boundary has
 cases that are awkward. The rule: a type is supported in full or rejected by name. A type

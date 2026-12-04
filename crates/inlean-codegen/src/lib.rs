@@ -10,6 +10,7 @@ pub mod json;
 pub mod lean;
 mod paths;
 pub mod sha256;
+mod toolchain;
 
 pub use lean::Severity;
 

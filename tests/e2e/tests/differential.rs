@@ -406,17 +406,16 @@ fn cases() -> Vec<Case> {
 // ---------------------------------------------------------------------------------------
 
 /// The `lean` binary: `INLEAN_LEAN_TOOLCHAIN` if set, otherwise the toolchain the codegen
-/// crate resolved when it was built (the one the macros use).
+/// crate finds (the one the macros use).
 fn lean_binary() -> PathBuf {
     let toolchain = match std::env::var_os("INLEAN_LEAN_TOOLCHAIN") {
         Some(dir) => PathBuf::from(dir),
-        None => match inlean_codegen::lean::toolchain() {
-            Some(dir) => dir.to_path_buf(),
-            None => panic!(
+        None => inlean_codegen::lean::toolchain().unwrap_or_else(|e| {
+            panic!(
                 "no Lean toolchain: the differential test compares against Lean 4.36.0, but INLEAN_LEAN_TOOLCHAIN is \
-                 not set and inlean-codegen found no toolchain when it was built"
-            ),
-        },
+                 not set, and inlean-codegen has none: {e}"
+            )
+        }),
     };
     let lean = toolchain.join("bin").join("lean");
     assert!(lean.exists(), "no Lean binary at {}", lean.display());

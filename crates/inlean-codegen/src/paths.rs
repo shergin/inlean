@@ -1,4 +1,4 @@
-//! Where inlean keeps files outside the project. Also compiled into the build script.
+//! Where inlean keeps files outside the project.
 
 use std::path::PathBuf;
 

@@ -21,16 +21,7 @@ const FORMAT: &str = "2";
 /// The name the snippet's file has in stored results, whatever it was called when Lean ran.
 const SNIPPET_NAME: &str = "snippet.lean";
 
-/// The Lean release the driver is written for.
-pub const LEAN_VERSION: &str = env!("INLEAN_LEAN_VERSION");
-
-/// The directory of the Lean toolchain found when this crate was built, or empty.
-const TOOLCHAIN: &str = env!("INLEAN_TOOLCHAIN_RESOLVED");
-
-/// The directory of the Lean toolchain this crate runs, if one was found when it was built.
-pub fn toolchain() -> Option<&'static Path> {
-    (!TOOLCHAIN.is_empty()).then(|| Path::new(TOOLCHAIN))
-}
+pub use crate::toolchain::{toolchain, LEAN_VERSION};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -149,14 +140,7 @@ fn library(cache: &Path, lean: &Path) -> Result<PathBuf, String> {
 }
 
 fn run_lean(cache: &Path, key: &str, snippet: &str) -> Result<String, String> {
-    let Some(toolchain) = toolchain() else {
-        return Err(format!(
-            "no Lean {LEAN_VERSION} toolchain, and it was not downloaded (see the build warnings of inlean-codegen): \
-             install it with `elan toolchain install leanprover/lean4:v{LEAN_VERSION}`, \
-             or set INLEAN_LEAN_TOOLCHAIN to its directory, then rebuild"
-        ));
-    };
-    let lean = toolchain.join("bin").join("lean");
+    let lean = toolchain()?.join("bin").join("lean");
     let driver = cache.join(format!("driver-{}.lean", &sha256::hex_digest(DRIVER.as_bytes())[..16]));
     if !driver.exists() {
         write_atomically(&driver, DRIVER)?;
@@ -296,7 +280,8 @@ pub fn check(snippet: &str) -> Result<Report, String> {
             let problem = if committed.is_some() { "differs from what Lean says now" } else { "is missing" };
             return Err(format!(
                 "the result committed for this block in `.inlean` {problem}; \
-                 run `INLEAN_VENDOR=1 cargo build` and commit the directory"
+                 run `INLEAN_VENDOR=1 cargo build` and commit the directory \
+                 (when packaging: check that `cargo package --list` lists `.inlean/`)"
             ));
         }
         _ => {}
