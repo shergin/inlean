@@ -48,8 +48,10 @@ Works today, end to end:
 - At the boundary: `Nat` as `inlean::Nat`, `String` as `&str`/`String`, `Array α` as
   `&[T]`/`Vec<T>`, `Option α` as `Option<T>`, pairs as tuples, nested freely.
 
-Not built yet: user structures and inductive types in exported signatures, `Int`, `List` and
-`ByteArray` at the boundary, the string primitives outside `lean.h` (a snippet that reaches a
+- Structures and inductive types declared in a block cross the boundary as generated Rust
+  structs and enums.
+
+Not built yet: `Int`, `List` and `ByteArray` at the boundary, types with parameters, the string primitives outside `lean.h` (a snippet that reaches a
 missing primitive fails to compile and names it), the committed cache.
 
 ## What changed from the brief, and why
@@ -241,6 +243,7 @@ The types in an export's signature are what "seamless" means in practice.
 | `Array α` | `&[T]` | `Vec<T>` |
 | `Option α` | `Option<T>` | `Option<T>` |
 | `α × β` | `(A, B)` | `(A, B)` |
+| a structure or inductive type of the block | a generated Rust struct or enum | same |
 
 Nested types use the result form (`Array String` is `&[String]`). The conversions are two
 traits in the runtime, `ToLean` and `FromLean`, implemented for these Rust types; the Rust type
@@ -251,8 +254,21 @@ prints, parses, compares and hashes.
 Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
 ownership of its arguments.
 
-Planned: generated Rust structs and enums for Lean structures and inductive types, `Int`,
-`List`, `ByteArray` as `&[u8]`, and optional features for `num-bigint` and `serde`.
+A structure or inductive type that is declared in the block and used in an exported signature
+gets a Rust definition next to the functions: a `struct` with public fields for a `structure`,
+an `enum` with named fields otherwise. Field names become `snake_case`, constructor names
+`UpperCamelCase`. The definitions derive `Clone`, `Debug` and `PartialEq`. A field whose type
+can contain the type again is a `Box`, unless a `Vec` already puts it on the heap.
+
+The driver reports, for every such type, how Lean represents it and where each constructor
+keeps each field (`getCtorLayout`): object slot, word-sized slot, or byte offset in the scalar
+area. The generated conversions follow that layout and cover the special cases: a type whose
+constructors have no fields is a small integer, and a structure with one stored field is
+represented as that field. Not supported: types with parameters or indices, and types with a
+proof as a field, since a Rust value cannot carry the proof.
+
+Planned: `Int`, `List`, `ByteArray` as `&[u8]`, types with parameters, and optional features
+for `num-bigint` and `serde`.
 
 Objects are not `Send`: counts are not atomic. A wrapper type is therefore tied to its thread.
 
@@ -300,8 +316,8 @@ not unpacked: 2.3 GB on disk instead of 3.2 GB.
 4. Committed cache: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI.
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
-6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs. Next: generated structs and
-   enums for Lean structures and inductive types.
+6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
+   enums. Next: `Int`, `List`, `ByteArray`, types with parameters.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
