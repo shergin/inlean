@@ -43,11 +43,14 @@ Works today, end to end:
   code but have not been run.
 
 - Its own object runtime: reference-counted objects, structures and inductive types,
-  closures, lazily initialized constants and arbitrary-precision `Nat`. Lean code may use these
-  freely inside; `Nat` also crosses the boundary, as `inlean::Nat`.
+  closures, lazily initialized constants, arbitrary-precision `Nat` and `Int`, strings and
+  arrays. Lean code may use these freely inside, float literals included.
+- At the boundary: `Nat` as `inlean::Nat`, `String` as `&str`/`String`, `Array α` as
+  `&[T]`/`Vec<T>`, `Option α` as `Option<T>`, pairs as tuples, nested freely.
 
-Not built yet: strings, arrays, `Int`, structures and collections in exported signatures, the
-committed cache.
+Not built yet: user structures and inductive types in exported signatures, `Int`, `List` and
+`ByteArray` at the boundary, the string primitives outside `lean.h` (a snippet that reaches a
+missing primitive fails to compile and names it), the committed cache.
 
 ## What changed from the brief, and why
 
@@ -228,12 +231,28 @@ The runtime (`inlean-runtime`) follows `lean.h`:
 
 ### The boundary
 
-The types in an export's signature are what "seamless" means in practice. `Nat` parameters are
-`impl Into<Nat>`, so a `u32`, a `u64`, a `Nat` or a `&Nat` can be passed; `Nat` results are
-`inlean::Nat`, which converts to the integer types with `TryFrom`, prints, parses, compares and
-hashes. Planned, in this order: `&str`/`String`, slices and `Vec` for arrays, `Option` and
-tuples, generated Rust structs and enums for Lean structures and inductive types, `Int`, and
-optional features for `num-bigint` and `serde`.
+The types in an export's signature are what "seamless" means in practice.
+
+| Lean | Rust parameter | Rust result |
+| --- | --- | --- |
+| `UIntN`, `IntN`, `USize`, `ISize`, `Bool`, `Char`, `Float`, `Float32` | `uN`, `iN`, `usize`, `isize`, `bool`, `char`, `f64`, `f32` | same |
+| `Nat` | `impl Into<Nat>`: an unsigned integer, a `Nat`, a `&Nat` | `inlean::Nat` |
+| `String` | `&str` | `String` |
+| `Array α` | `&[T]` | `Vec<T>` |
+| `Option α` | `Option<T>` | `Option<T>` |
+| `α × β` | `(A, B)` | `(A, B)` |
+
+Nested types use the result form (`Array String` is `&[String]`). The conversions are two
+traits in the runtime, `ToLean` and `FromLean`, implemented for these Rust types; the Rust type
+determines the Lean type, so a wrapper cannot hand a function a value of the wrong Lean type.
+Values are copied in and out. `inlean::Nat` converts to the integer types with `TryFrom`,
+prints, parses, compares and hashes.
+
+Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
+ownership of its arguments.
+
+Planned: generated Rust structs and enums for Lean structures and inductive types, `Int`,
+`List`, `ByteArray` as `&[u8]`, and optional features for `num-bigint` and `serde`.
 
 Objects are not `Send`: counts are not atomic. A wrapper type is therefore tied to its thread.
 
@@ -279,9 +298,10 @@ not unpacked: 2.3 GB on disk instead of 3.2 GB.
 3. Toolchain download and pruning. **Done on macOS ARM64**; to run on Linux and x86-64. Then the
    `trust-compiler` opt-in, and warnings through rustc instead of stderr.
 4. Committed cache: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI.
-5. Object runtime. **Core done**: objects, structures, closures, constants, `Nat`. Next:
-   strings, arrays, `Int`, then the remaining primitives as snippets need them.
-6. The boundary: strings, arrays, `Option`, tuples, generated structs and enums on exports.
+5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
+   arrays. Remaining primitives are added as snippets need them.
+6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs. Next: generated structs and
+   enums for Lean structures and inductive types.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
@@ -300,8 +320,9 @@ not unpacked: 2.3 GB on disk instead of 3.2 GB.
 2. Big-number arithmetic: keep the in-tree schoolbook code, or depend on `num-bigint`.
 3. Visibility of exports. Now: `pub` in the enclosing module, so a private module keeps them
    private. Alternative: a visibility prefix in the macro input.
-4. Lean's `panic!`: Lean prints a message and continues with a default value. For the intended
-   uses a Rust panic is the safer behaviour; it differs from the oracle only on stderr.
+4. Lean's `panic!` and out-of-bounds `arr[i]!`: Lean prints a message and continues with a
+   default value. The runtime panics instead, so a violated assumption cannot pass unnoticed.
+   This is the one place where it deliberately differs from Lean.
 5. `Send`/`Sync` of object wrappers: Lean's scheme (non-atomic counts, objects marked shared when
    they cross threads) or atomic counts throughout.
 
