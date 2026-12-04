@@ -10,13 +10,13 @@ pub enum Json {
     Obj(Vec<(String, Json)>),
 }
 
-/// Nesting allowed in a document. IR nests a few levels per `case`, so this is far above
-/// anything Lean produces while keeping the recursive parser well inside the stack.
+/// Nesting allowed in a document. The parser keeps its own stack, so this does not protect
+/// the parser; it bounds what the recursive consumers of a document, and dropping it, need.
 const MAX_DEPTH: usize = 4096;
 
 impl Json {
     pub fn parse(text: &str) -> Result<Json, String> {
-        let mut parser = Parser { bytes: text.as_bytes(), pos: 0, depth: 0 };
+        let mut parser = Parser { bytes: text.as_bytes(), pos: 0 };
         let value = parser.value()?;
         parser.skip_whitespace();
         if parser.pos != parser.bytes.len() {
@@ -69,7 +69,13 @@ impl Json {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
-    depth: usize,
+}
+
+/// An array or object whose closing bracket has not been read yet.
+enum Open {
+    Arr(Vec<Json>),
+    /// The fields so far and the key of the field being read.
+    Obj(Vec<(String, Json)>, String),
 }
 
 impl Parser<'_> {
@@ -92,72 +98,87 @@ impl Parser<'_> {
         }
     }
 
+    /// Reads one value. Nesting is tracked on a heap stack, not by recursion, so a deeply
+    /// nested document is an error, never a stack overflow.
     fn value(&mut self) -> Result<Json, String> {
-        self.skip_whitespace();
-        match self.bytes.get(self.pos) {
-            Some(b'{') => self.nested(Self::object),
-            Some(b'[') => self.nested(Self::array),
-            Some(b'"') => self.string().map(Json::Str),
-            Some(b't') if self.eat("true") => Ok(Json::Bool(true)),
-            Some(b'f') if self.eat("false") => Ok(Json::Bool(false)),
-            Some(b'n') if self.eat("null") => Ok(Json::Null),
-            Some(b'-' | b'0'..=b'9') => self.number(),
-            _ => Err(self.error("expected a value")),
-        }
-    }
-
-    fn nested(&mut self, parse: fn(&mut Self) -> Result<Json, String>) -> Result<Json, String> {
-        if self.depth == MAX_DEPTH {
-            return Err(self.error("nested too deeply"));
-        }
-        self.depth += 1;
-        let value = parse(self);
-        self.depth -= 1;
-        value
-    }
-
-    fn object(&mut self) -> Result<Json, String> {
-        self.pos += 1;
-        let mut fields = Vec::new();
-        self.skip_whitespace();
-        if self.eat("}") {
-            return Ok(Json::Obj(fields));
-        }
+        let mut open: Vec<Open> = Vec::new();
         loop {
             self.skip_whitespace();
-            let key = self.string()?;
-            self.skip_whitespace();
-            if !self.eat(":") {
-                return Err(self.error("expected ':'"));
-            }
-            fields.push((key, self.value()?));
-            self.skip_whitespace();
-            if self.eat("}") {
-                return Ok(Json::Obj(fields));
-            }
-            if !self.eat(",") {
-                return Err(self.error("expected ',' or '}'"));
+            let mut value = match self.bytes.get(self.pos) {
+                Some(b'{') | Some(b'[') if open.len() == MAX_DEPTH => return Err(self.error("nested too deeply")),
+                Some(b'{') => {
+                    self.pos += 1;
+                    self.skip_whitespace();
+                    if self.eat("}") {
+                        Json::Obj(Vec::new())
+                    } else {
+                        let key = self.key()?;
+                        open.push(Open::Obj(Vec::new(), key));
+                        continue;
+                    }
+                }
+                Some(b'[') => {
+                    self.pos += 1;
+                    self.skip_whitespace();
+                    if self.eat("]") {
+                        Json::Arr(Vec::new())
+                    } else {
+                        open.push(Open::Arr(Vec::new()));
+                        continue;
+                    }
+                }
+                Some(b'"') => Json::Str(self.string()?),
+                Some(b't') if self.eat("true") => Json::Bool(true),
+                Some(b'f') if self.eat("false") => Json::Bool(false),
+                Some(b'n') if self.eat("null") => Json::Null,
+                Some(b'-' | b'0'..=b'9') => self.number()?,
+                _ => return Err(self.error("expected a value")),
+            };
+            // Put the value into its container, closing every container that ends here.
+            loop {
+                let Some(container) = open.last_mut() else {
+                    return Ok(value);
+                };
+                self.skip_whitespace();
+                match container {
+                    Open::Arr(items) => {
+                        items.push(value);
+                        if self.eat(",") {
+                            break;
+                        }
+                        if !self.eat("]") {
+                            return Err(self.error("expected ',' or ']'"));
+                        }
+                    }
+                    Open::Obj(fields, key) => {
+                        fields.push((std::mem::take(key), value));
+                        if self.eat(",") {
+                            *key = self.key()?;
+                            break;
+                        }
+                        if !self.eat("}") {
+                            return Err(self.error("expected ',' or '}'"));
+                        }
+                    }
+                }
+                value = match open.pop() {
+                    Some(Open::Arr(items)) => Json::Arr(items),
+                    Some(Open::Obj(fields, _)) => Json::Obj(fields),
+                    None => unreachable!("a container was just inspected"),
+                };
             }
         }
     }
 
-    fn array(&mut self) -> Result<Json, String> {
-        self.pos += 1;
-        let mut items = Vec::new();
+    /// Reads `"key":`.
+    fn key(&mut self) -> Result<String, String> {
         self.skip_whitespace();
-        if self.eat("]") {
-            return Ok(Json::Arr(items));
+        let key = self.string()?;
+        self.skip_whitespace();
+        if !self.eat(":") {
+            return Err(self.error("expected ':'"));
         }
-        loop {
-            items.push(self.value()?);
-            self.skip_whitespace();
-            if self.eat("]") {
-                return Ok(Json::Arr(items));
-            }
-            if !self.eat(",") {
-                return Err(self.error("expected ',' or ']'"));
-            }
-        }
+        Ok(key)
     }
 
     fn number(&mut self) -> Result<Json, String> {

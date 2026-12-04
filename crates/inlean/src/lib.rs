@@ -10,8 +10,7 @@
 //!     def saturatingDouble (x : UInt32) : UInt32 :=
 //!       if x <= 2147483647 then 2 * x else 4294967295
 //!
-//!     theorem saturatingDouble_ge (x : UInt32) : x <= saturatingDouble x := by
-//!       unfold saturatingDouble; split <;> bv_decide
+//!     theorem saturatingDouble_max : saturatingDouble 4294967295 = 4294967295 := by decide
 //! }
 //!
 //! assert_eq!(saturating_double(21), 42);

@@ -211,6 +211,9 @@ pub struct Export {
     pub ret: LeanTy,
     pub ret_pp: String,
     pub doc: String,
+    /// Where the declaration's name is in the snippet: 1-based line and 0-based column of its
+    /// start and end. Line 0 when Lean has no position for it.
+    pub range: ((u32, u32), (u32, u32)),
 }
 
 /// Everything the driver reports about one snippet that elaborated without errors.
@@ -415,5 +418,9 @@ fn parse_export(json: &Json) -> Result<Export, String> {
         ret: parse_lean_ty(field(json, "ret")?)?,
         ret_pp: string(field(json, "retPp")?)?,
         doc: string(field(json, "doc")?)?,
+        range: {
+            let at = |key: &str| json.get(key).and_then(Json::as_u32).unwrap_or(0);
+            ((at("line"), at("col")), (at("endLine"), at("endCol")))
+        },
     })
 }

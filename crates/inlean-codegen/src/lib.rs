@@ -7,6 +7,7 @@ pub mod emit;
 pub mod ir;
 pub mod json;
 pub mod lean;
+mod paths;
 pub mod sha256;
 
 pub use lean::Severity;
@@ -112,12 +113,35 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str) -> Result<Expansi
     if !errors.is_empty() {
         return Err(Failure::Rejected(errors));
     }
-    let module = ir::Module::from_json(result)
-        .map_err(|e| Failure::Unavailable(format!("cannot read Lean's output: {e}")))?;
-    match emit::emit(&module, module_name, runtime) {
+    // Reading and translating the IR recurse once per nesting level of the Lean code. A thread
+    // with a large stack makes deep nesting a non-issue, whatever stack the caller runs on.
+    let (module_name, runtime) = (module_name.to_owned(), runtime.to_owned());
+    let translate = move || {
+        let module = ir::Module::from_json(&report.result).map_err(|e| format!("cannot read Lean's output: {e}"))?;
+        Ok(emit::emit(&module, &module_name, &runtime))
+    };
+    let translated: Result<_, String> = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(translate)
+        .map_err(|e| format!("cannot start a thread: {e}"))
+        .and_then(|thread| thread.join().map_err(|_| "the translator panicked".to_owned()))
+        .and_then(|result| result);
+    match translated.map_err(Failure::Unavailable)? {
         Ok(code) => Ok(Expansion { code, warnings }),
         Err(unsupported) => Err(Failure::Rejected(
-            unsupported.into_iter().map(|u| whole(format!("`{}` {}", u.decl, u.message))).collect(),
+            unsupported
+                .into_iter()
+                .map(|u| {
+                    let ((line, col), end) = u.range;
+                    Diagnostic {
+                        severity: Severity::Error,
+                        line,
+                        col,
+                        end: (line != 0).then_some(end),
+                        message: format!("`{}` {}", u.decl, u.message),
+                    }
+                })
+                .collect(),
         )),
     }
 }

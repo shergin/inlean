@@ -89,8 +89,9 @@ fn position(span: Span) -> (u32, u32) {
     (span.line() as u32, span.column() as u32)
 }
 
+/// The file of `span` as the compiler prints it in its own diagnostics.
 fn file_of(span: Span) -> String {
-    span.local_file().map(|p| p.display().to_string()).unwrap_or_else(|| span.file())
+    span.file()
 }
 
 /// Moves a position past `text`.
@@ -234,6 +235,6 @@ pub fn from_file(input: TokenStream) -> Result<(Source, String), String> {
     let path = std::path::Path::new(&root).join(&relative);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let span = Literal::span(literal);
-    let source = Source { text, spans: Spans::Whole(span), file: path.display().to_string(), first_line: 1, dedent: 0 };
+    let source = Source { text, spans: Spans::Whole(span), file: relative, first_line: 1, dedent: 0 };
     Ok((source, path.display().to_string()))
 }

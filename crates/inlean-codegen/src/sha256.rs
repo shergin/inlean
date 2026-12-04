@@ -43,21 +43,64 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
     }
 }
 
+/// SHA-256 over data fed in pieces, for files too large to hold in memory.
+pub struct Hasher {
+    state: [u32; 8],
+    /// Input not yet hashed: always less than one block.
+    pending: Vec<u8>,
+    length: u64,
+}
+
+impl Default for Hasher {
+    fn default() -> Self {
+        Hasher {
+            state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
+            pending: Vec::with_capacity(64),
+            length: 0,
+        }
+    }
+}
+
+impl Hasher {
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.length += data.len() as u64;
+        if !self.pending.is_empty() {
+            let take = (64 - self.pending.len()).min(data.len());
+            self.pending.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if self.pending.len() < 64 {
+                return;
+            }
+            compress(&mut self.state, &self.pending);
+            self.pending.clear();
+        }
+        let mut blocks = data.chunks_exact(64);
+        for block in &mut blocks {
+            compress(&mut self.state, block);
+        }
+        self.pending.extend_from_slice(blocks.remainder());
+    }
+
+    /// The digest in lowercase hex, as `sha256sum` prints it.
+    pub fn finish(mut self) -> String {
+        let mut tail = std::mem::take(&mut self.pending);
+        tail.push(0x80);
+        while tail.len() % 64 != 56 {
+            tail.push(0);
+        }
+        tail.extend_from_slice(&(self.length * 8).to_be_bytes());
+        for block in tail.chunks_exact(64) {
+            compress(&mut self.state, block);
+        }
+        self.state.iter().map(|word| format!("{word:08x}")).collect()
+    }
+}
+
 /// The SHA-256 digest of `data` in lowercase hex, as `sha256sum` prints it.
 pub fn hex_digest(data: &[u8]) -> String {
-    let mut padded = data.to_vec();
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    for block in padded.chunks_exact(64) {
-        compress(&mut state, block);
-    }
-    state.iter().map(|word| format!("{word:08x}")).collect()
+    let mut hasher = Hasher::default();
+    hasher.update(data);
+    hasher.finish()
 }
 
 /// A digest of several parts in which the boundaries between the parts count: each part is

@@ -17,6 +17,11 @@ pub const LEAN_VERSION: &str = env!("INLEAN_LEAN_VERSION");
 /// The directory of the Lean toolchain found when this crate was built, or empty.
 const TOOLCHAIN: &str = env!("INLEAN_TOOLCHAIN_RESOLVED");
 
+/// The directory of the Lean toolchain this crate runs, if one was found when it was built.
+pub fn toolchain() -> Option<&'static Path> {
+    (!TOOLCHAIN.is_empty()).then(|| Path::new(TOOLCHAIN))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
@@ -45,23 +50,7 @@ pub struct Report {
     pub result: Json,
 }
 
-/// Where cached results and scratch files live.
-pub fn cache_dir() -> Result<PathBuf, String> {
-    if let Some(dir) = std::env::var_os("INLEAN_CACHE_DIR") {
-        return Ok(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        if let Some(home) = home {
-            return Ok(home.join("Library/Caches/inlean"));
-        }
-    } else if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
-        return Ok(PathBuf::from(dir).join("inlean"));
-    } else if let Some(home) = home {
-        return Ok(home.join(".cache/inlean"));
-    }
-    Err("cannot choose a cache directory: set INLEAN_CACHE_DIR".to_owned())
-}
+pub use crate::paths::cache_dir;
 
 /// The cache key of a snippet: everything that determines what Lean says about it.
 pub fn key(snippet: &str) -> String {
@@ -116,13 +105,14 @@ fn timeout() -> Duration {
 }
 
 fn run_lean(cache: &Path, key: &str, snippet: &str) -> Result<String, String> {
-    if TOOLCHAIN.is_empty() {
+    let Some(toolchain) = toolchain() else {
         return Err(format!(
-            "no Lean {LEAN_VERSION} toolchain: install it with `elan toolchain install leanprover/lean4:v{LEAN_VERSION}`, \
+            "no Lean {LEAN_VERSION} toolchain, and it was not downloaded (see the build warnings of inlean-codegen): \
+             install it with `elan toolchain install leanprover/lean4:v{LEAN_VERSION}`, \
              or set INLEAN_LEAN_TOOLCHAIN to its directory, then rebuild"
         ));
-    }
-    let lean = Path::new(TOOLCHAIN).join("bin").join("lean");
+    };
+    let lean = toolchain.join("bin").join("lean");
     let driver = cache.join(format!("driver-{}.lean", &sha256::hex_digest(DRIVER.as_bytes())[..16]));
     if !driver.exists() {
         write_atomically(&driver, DRIVER)?;

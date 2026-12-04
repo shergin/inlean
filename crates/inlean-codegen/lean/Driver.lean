@@ -181,7 +181,13 @@ def exportJson (d : IR.Decl) (exportName : Name) : MetaM Json := do
         ("type", ← typeJson ld.type),
         ("pp", Json.str (toString (← ppExpr ld.type)))]
     let doc := (← findDocString? (← getEnv) d.name).getD ""
+    let range := (← findDeclarationRanges? d.name).map (·.selectionRange)
+    let (pos, endPos) := match range with
+      | some r => (r.pos, r.endPos)
+      | none => (⟨0, 0⟩, ⟨0, 0⟩)
     return Json.mkObj [
+      ("line", num pos.line), ("col", num pos.column),
+      ("endLine", num endPos.line), ("endCol", num endPos.column),
       ("decl", Json.str d.name.toString),
       ("sym", Json.str (symOf d.name)),
       ("export", Json.str exportName.toString),

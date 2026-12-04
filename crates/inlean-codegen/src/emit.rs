@@ -17,45 +17,123 @@ use crate::ir::{Arg, Block, Decl, DeclKind, Export, Expr, JoinPoint, LeanTy, Mod
 use std::collections::HashMap;
 use std::fmt::Write;
 
-/// A declaration that cannot be translated, and why.
+/// A function that cannot be translated, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsupported {
-    /// The Lean name of the declaration.
+    /// The Lean name of the exported declaration that cannot be translated, or of the
+    /// function itself when no export reaches it.
     pub decl: String,
     pub message: String,
+    /// Where the exported declaration is in the snippet; see [`Export::range`]. Line 0 when
+    /// there is no position.
+    pub range: ((u32, u32), (u32, u32)),
+}
+
+/// Whether `name` is `owner._closed_<n>`: a closed subterm of `owner` that Lean's compiler
+/// turned into a constant of its own.
+fn is_lifted_constant_of(name: &str, owner: &str) -> bool {
+    name.strip_prefix(owner)
+        .and_then(|rest| rest.strip_prefix("._closed_"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The functions `block` calls or makes closures of, by symbol.
+fn callees<'a>(block: &'a Block, out: &mut Vec<&'a str>) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let(_, _, Expr::Fap(sym, _) | Expr::Pap(sym, _)) => out.push(sym),
+            Stmt::JoinPoint(_, _, body) => callees(body, out),
+            _ => {}
+        }
+    }
+    if let Terminator::Case { alts, .. } = &block.term {
+        for (_, body) in alts {
+            callees(body, out);
+        }
+    }
+}
+
+/// The first function reachable from `root`, `root` included, that could not be translated.
+fn first_failure<'a>(
+    module: &'a Module,
+    translated: &'a HashMap<&str, Result<String, String>>,
+    root: &'a str,
+) -> Option<(&'a Decl, &'a str)> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut todo = vec![root];
+    while let Some(sym) = todo.pop() {
+        if seen.contains(&sym) {
+            continue;
+        }
+        seen.push(sym);
+        let Some(decl) = module.decl(sym) else { continue };
+        if let Some(Err(message)) = translated.get(sym) {
+            return Some((decl, message));
+        }
+        if let DeclKind::Fn(body) = &decl.kind {
+            let mut called = Vec::new();
+            callees(body, &mut called);
+            // Reversed, so that the stack is popped in the order of the calls in the source.
+            todo.extend(called.into_iter().rev());
+        }
+    }
+    None
 }
 
 /// Translates `module` to Rust items: a hidden module named `module_name` holding one
 /// function per Lean declaration, and next to it one public wrapper per exported function.
 ///
 /// `runtime` is the path of the runtime crate as the generated code should name it.
+///
+/// A snippet reaches many standard library functions, so a construct that cannot be
+/// translated usually fails in several of them at once. Each exported function is reported
+/// once, with the first reason on the way from it.
 pub fn emit(module: &Module, module_name: &str, runtime: &str) -> Result<String, Vec<Unsupported>> {
-    let mut errors = Vec::new();
-    let mut functions = String::new();
+    let mut translated: HashMap<&str, Result<String, String>> = HashMap::new();
     for decl in &module.decls {
         if let DeclKind::Fn(body) = &decl.kind {
-            match FnEmitter::new(module, decl).function(body) {
-                Ok(code) => functions.push_str(&code),
-                Err(message) => errors.push(Unsupported { decl: decl.name.clone(), message }),
-            }
+            translated.insert(&decl.sym, FnEmitter::new(module, decl).function(body));
         }
     }
+    let mut errors = Vec::new();
     let mut wrappers = String::new();
     for export in &module.exports {
-        match wrapper(module, export, module_name) {
+        // A signature that cannot cross into Rust is the clearer thing to report.
+        let result = wrapper(module, export, module_name).and_then(|code| {
+            match first_failure(module, &translated, &export.sym) {
+                None => Ok(code),
+                // A constant Lean lifted out of the function is part of the function as written.
+                Some((decl, message)) if decl.sym == export.sym || is_lifted_constant_of(&decl.name, &export.decl) => {
+                    Err(message.to_owned())
+                }
+                Some((decl, message)) => Err(format!("reaches `{}`, which {message}", decl.name)),
+            }
+        });
+        match result {
             Ok(code) => wrappers.push_str(&code),
-            Err(message) => errors.push(Unsupported { decl: export.decl.clone(), message }),
+            Err(message) => errors.push(Unsupported { decl: export.decl.clone(), message, range: export.range }),
+        }
+    }
+    if errors.is_empty() {
+        // The driver only reports what the exports reach, so this is for callers that pass
+        // other functions: nothing is dropped silently.
+        for decl in &module.decls {
+            if let Some(Err(message)) = translated.get(decl.sym.as_str()) {
+                errors.push(Unsupported { decl: decl.name.clone(), message: message.clone(), range: ((0, 0), (0, 0)) });
+            }
         }
     }
     if !errors.is_empty() {
         return Err(errors);
     }
+    let functions: String =
+        module.decls.iter().filter_map(|d| translated.get(d.sym.as_str())).filter_map(|r| r.as_deref().ok()).collect();
     let mut out = String::new();
     if !functions.is_empty() {
         out.push_str("#[doc(hidden)]\n");
         out.push_str(
-            "#[allow(dead_code, non_snake_case, unreachable_code, unused_labels, unused_mut, unused_parens, \
-             unused_variables, clippy::all)]\n",
+            "#[allow(dead_code, non_snake_case, unreachable_code, unused_assignments, unused_labels, unused_mut, \
+             unused_parens, unused_variables, clippy::all)]\n",
         );
         let _ = writeln!(out, "mod {module_name} {{");
         let _ = writeln!(out, "    pub use {runtime} as rt;");
@@ -228,6 +306,10 @@ impl<'a> FnEmitter<'a> {
     fn call(&self, callee: &Decl, args: &[Arg]) -> Result<String, String> {
         if args.len() != callee.params.len() {
             return Err(format!("calls `{}` with {} arguments instead of {}", callee.name, args.len(), callee.params.len()));
+        }
+        if matches!(callee.name.as_str(), "Float.ofScientific" | "Float32.ofScientific") {
+            // What the user wrote is `0.5`; Lean builds it from `Nat` values at run time.
+            return Err("uses a float literal, which cannot be translated yet".to_owned());
         }
         let pairs = callee.params.iter().zip(args);
         match &callee.kind {
