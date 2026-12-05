@@ -307,3 +307,34 @@ def buildStdU64 (keys : Array UInt64) : Std.HashMap UInt64 UInt64 :=
     let k := keys[i % keys.size]!
     acc + (m.insert k (m.getD k 0 + acc)).getD k 0) (0 : UInt64)
   m.insert "sum" sum
+
+/-
+Lending. A held value (an opaque or foreign value, a collection) that Rust passes by reference
+is lent to the call: what only reads it reads the caller's own value, and Lean clones it only
+where it needs one of its own. Each read below is set against the same read of Lean's own
+types, which are converted on the way in whichever way they are passed.
+-/
+
+@[export map_get_d] def mapGetD (m : HashMap String UInt64) (k : String) : UInt64 := m.getD k 0
+@[export std_get_d] def stdGetD (m : Std.HashMap String UInt64) (k : String) : UInt64 := m.getD k 0
+@[export vec_strings_size] def vecStringsSize (v : Vec String) : UInt64 := v.size.toUInt64
+@[export array_strings_size] def arrayStringsSize (xs : Array String) : UInt64 := xs.size.toUInt64
+@[export vec_string_at] def vecStringAt (v : Vec String) (i : UInt64) : String := v.getD i.toNat ""
+@[export array_string_at] def arrayStringAt (xs : Array String) (i : UInt64) : String := xs.getD i.toNat ""
+@[export vec_sum] def vecSum (v : Vec UInt64) : UInt64 := Id.run do
+  let mut sum : UInt64 := 0
+  for h : i in [0:v.size] do sum := sum + v[i]
+  return sum
+@[export array_sum] def arraySum (xs : Array UInt64) : UInt64 := Id.run do
+  let mut sum : UInt64 := 0
+  for h : i in [0:xs.size] do sum := sum + xs[i]
+  return sum
+
+-- Reads through a lent parameter of a trusted function.
+@[extern "label_size"] opaque Label.size (l : @& Label) : UInt64
+@[export label_size] def labelSize (l : Label) : UInt64 := l.size
+@[export counter_value] def counterValue (c : Counter) : Nat := c.value
+
+-- A change to a map: one of a lent map's own is made for it.
+@[export map_insert] def mapInsert (m : HashMap String UInt64) (k : String) (v : UInt64) : HashMap String UInt64 :=
+  m.insert k v

@@ -75,6 +75,11 @@ impl inlean::Primitive for NamePrimitive {
 #[derive(Clone, Debug, PartialEq)]
 struct Label(String);
 
+/// The length of a lent `Label` in bytes, trusted for `Label.size`.
+fn label_size(label: &Label) -> u64 {
+    black_box(label).0.len() as u64
+}
+
 /// A shared value that Lean only carries, as the opaque `Node`.
 type Node = Rc<String>;
 
@@ -566,6 +571,82 @@ fn main() {
     bench_loop(p, "Std.HashMap String UInt64 16, old map kept", LOOP, || made(&map16), |m| keep(lean::std_bump_shared(n, &keys16, m)));
     drop(sink);
 
+    // Lending: a held value passed by reference is read where it is, and cloned only where
+    // Lean needs one of its own. Each read-only call by reference is set against the same call
+    // by value, which moves the value in and frees it in Lean, and against Lean's own type.
+    let numbers16: Vec<u64> = (0..16).collect();
+    let present = key(5);
+    let added = key(1 << 20);
+    for (len, map) in [(16usize, &map16), (4096, &map4k)] {
+        let with_added = |map: &HashMap<String, u64>| {
+            let mut map = map.clone();
+            map.insert(added.clone(), 9);
+            map
+        };
+        assert_eq!(lean::map_get_d(map, present.as_str()), 5);
+        assert_eq!(lean::map_get_d(map.clone(), present.as_str()), 5);
+        assert_eq!(lean::std_get_d(map, present.as_str()), 5);
+        assert_eq!(lean::map_insert(map, added.as_str(), 9), with_added(map));
+        assert_eq!(lean::map_insert(map.clone(), added.as_str(), 9), with_added(map));
+        assert_eq!(map.len(), len);
+    }
+    for v in [&strings, &strings4k] {
+        let len = v.len() as u64;
+        assert_eq!(lean::vec_strings_size(v), len);
+        assert_eq!(lean::vec_strings_size(v.clone()), len);
+        assert_eq!(lean::array_strings_size(v), len);
+        assert_eq!(lean::vec_string_at(v, 3), v[3]);
+        assert_eq!(lean::vec_string_at(v.clone(), 3), v[3]);
+        assert_eq!(lean::array_string_at(v, 3), v[3]);
+    }
+    for v in [&numbers16, &numbers4k] {
+        let sum = v.iter().sum::<u64>();
+        assert_eq!(lean::vec_sum(v), sum);
+        assert_eq!(lean::vec_sum(v.clone()), sum);
+        assert_eq!(lean::array_sum(v), sum);
+    }
+    assert_eq!(lean::label_size(&label), 64);
+    assert_eq!(lean::label_size(label.clone()), 64);
+    assert_eq!(lean::counter_value(&counter), Nat::from(42u64));
+    assert_eq!(lean::counter_value(counter.clone()), Nat::from(42u64));
+
+    let mut lends = Vec::new();
+    let d = &mut lends;
+    for (len, map) in [(16, &map16), (4096, &map4k)] {
+        let name = format!("HashMap String UInt64 {len}");
+        bench(d, &format!("{name} getD, by ref"), || (), |()| lean::map_get_d(map, present.as_str()));
+        bench(d, &format!("{name} getD, by value"), || map.clone(), |m| lean::map_get_d(m, present.as_str()));
+        bench(d, &format!("Std.{name} getD, by ref"), || (), |()| lean::std_get_d(map, present.as_str()));
+    }
+    for v in [&strings, &strings4k] {
+        let name = format!("Vec String {} x 32 B", v.len());
+        let array = format!("Array String {} x 32 B", v.len());
+        bench(d, &format!("{name} size, by ref"), || (), |()| lean::vec_strings_size(v));
+        bench(d, &format!("{name} size, by value"), || v.clone(), lean::vec_strings_size);
+        bench(d, &format!("{array} size, by ref"), || (), |()| lean::array_strings_size(v));
+        bench(d, &format!("{name} getD 3, by ref"), || (), |()| lean::vec_string_at(v, 3));
+        bench(d, &format!("{name} getD 3, by value"), || v.clone(), |v| lean::vec_string_at(v, 3));
+        bench(d, &format!("{array} getD 3, by ref"), || (), |()| lean::array_string_at(v, 3));
+    }
+    for v in [&numbers16, &numbers4k] {
+        let len = v.len();
+        bench_loop(d, &format!("Vec UInt64 {len} sum by index, by ref, per element"), len, || (), |()| lean::vec_sum(v));
+        bench_loop(d, &format!("Vec UInt64 {len} sum by index, by value, per element"), len, || v.clone(), lean::vec_sum);
+        bench_loop(d, &format!("Array UInt64 {len} sum by index, by ref, per element"), len, || (), |()| lean::array_sum(v));
+    }
+    bench(d, "opaque String 64 B, trusted size (@&), by ref", || (), |()| lean::label_size(&label));
+    bench(d, "opaque String 64 B, trusted size (@&), by value", || label.clone(), lean::label_size);
+    bench(d, "foreign Counter, trusted value (@&), by ref", || (), |()| lean::counter_value(&counter));
+    bench(d, "foreign Counter, trusted value (@&), by value", || counter.clone(), lean::counter_value);
+    for (len, map) in [(16, &map16), (4096, &map4k)] {
+        let name = format!("HashMap String UInt64 {len} insert");
+        bench(d, &format!("{name}, by ref"), || (), |()| lean::map_insert(map, added.as_str(), 9));
+        bench(d, &format!("{name}, by value"), || map.clone(), |m| lean::map_insert(m, added.as_str(), 9));
+        bench_passed_back(d, &format!("{name}, by value, passed back"), map.clone(), |m| {
+            lean::map_insert(m, added.as_str(), 9)
+        });
+    }
+
     print_rows("case", &rows);
     println!();
     print_rows(&format!("foreign level, per iteration of a {LOOP}-step loop in Lean"), &loops);
@@ -578,4 +659,6 @@ fn main() {
     );
     println!();
     print_rows(&format!("collections, a count in a map taken and returned, per step of {LOOP}"), &places);
+    println!();
+    print_rows("lending, a call with a held value by reference against by value", &lends);
 }

@@ -34,6 +34,7 @@ publish = false
 "Counter.incr" = "crate::Counter::incr"
 "Counter.value" = "crate::Counter::value"
 "Bag.bump" = "crate::Bag::bump"
+"Label.size" = "crate::label_size"
 
 [dependencies]
 inlean = { path = "../../crates/inlean" }
