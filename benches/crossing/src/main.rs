@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::hint::black_box;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -69,6 +70,17 @@ impl inlean::Primitive for NamePrimitive {
     }
 }
 
+/// A string that Lean only carries, as the opaque `Label`.
+#[derive(Clone, Debug, PartialEq)]
+struct Label(String);
+
+/// A shared value that Lean only carries, as the opaque `Node`.
+type Node = Rc<String>;
+
+/// A large value that Lean only carries, as the opaque `Blob`.
+#[derive(Clone, Debug, PartialEq)]
+struct Blob([u8; 1024]);
+
 const BATCHES: usize = 21;
 const BATCH_TIME: Duration = Duration::from_millis(5);
 
@@ -119,6 +131,9 @@ fn main() {
     let large = Nat::from_limbs(&[0, 1 << 36]);
     let nats: Vec<Nat> = (0..64u64).map(Nat::from).collect();
     let map: HashMap<String, Nat> = (0..16u64).map(|i| (text(16, i as usize), Nat::from(i))).collect();
+    let label = Label(text64.clone());
+    let node: Node = Rc::new(text64.clone());
+    let blob = Blob([7; 1024]);
 
     // Each function does return its argument, so the times below are of real round trips.
     assert_eq!(lean::same_u64(7), 7);
@@ -139,6 +154,10 @@ fn main() {
     assert_eq!(lean::same_list(nats.clone()), nats);
     assert_eq!(lean::same_map(&map), map);
     assert_eq!(lean::same_map(map.clone()), map);
+    assert_eq!(lean::same_label(&label), label);
+    assert_eq!(lean::same_label(label.clone()), label);
+    assert!(Rc::ptr_eq(&lean::same_node(node.clone()), &node));
+    assert_eq!(lean::same_blob(blob.clone()), blob);
 
     let mut rows = Vec::new();
     let r = &mut rows;
@@ -162,6 +181,10 @@ fn main() {
     bench(r, "List Nat 64 small, by value (Vec<Nat>)", || nats.clone(), lean::same_list);
     bench(r, "Std.HashMap String Nat 16 entries, by ref", || (), |()| lean::same_map(&map));
     bench(r, "Std.HashMap String Nat 16 entries, by value", || map.clone(), lean::same_map);
+    bench(r, "opaque String 64 B, by value", || label.clone(), lean::same_label);
+    bench(r, "opaque String 64 B, by ref", || (), |()| lean::same_label(&label));
+    bench(r, "opaque Rc<String>, by value", || node.clone(), lean::same_node);
+    bench(r, "opaque [u8; 1024], by value", || blob.clone(), lean::same_blob);
 
     let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(0);
     println!("{:<width$}  {:>10}  {:>10}", "case", "median ns", "min ns");

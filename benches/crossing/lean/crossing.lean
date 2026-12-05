@@ -19,6 +19,10 @@ structure Amount where
 structure Name where
   text : String
 
+opaque Label : Type
+opaque Node : Type
+opaque Blob : Type
+
 @[export same_u64] def sameU64 (x : UInt64) : UInt64 := x
 @[export same_user_id] def sameUserId (x : UserId) : UserId := x
 @[export same_string] def sameString (s : String) : String := s
@@ -32,3 +36,6 @@ structure Name where
 @[export same_nat] def sameNat (n : Nat) : Nat := n
 @[export same_list] def sameList (xs : List Nat) : List Nat := xs
 @[export same_map] def sameMap (m : Std.HashMap String Nat) : Std.HashMap String Nat := m
+@[export same_label] def sameLabel (x : Label) : Label := x
+@[export same_node] def sameNode (x : Node) : Node := x
+@[export same_blob] def sameBlob (x : Blob) : Blob := x

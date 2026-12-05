@@ -12,5 +12,11 @@ publish = false
 "Amount" = "crate::U256Primitive"
 "Name" = "crate::NamePrimitive"
 
+# Rust values that Lean only carries.
+[package.metadata.inlean.opaque]
+"Label" = "crate::Label"
+"Node" = "crate::Node"
+"Blob" = "crate::Blob"
+
 [dependencies]
 inlean = { path = "../../crates/inlean" }
