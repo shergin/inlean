@@ -9,7 +9,4 @@ inlean::lean! {
       grind [midpoint]
 }
 
-fn main() {
-    println!("{}", midpoint(10, 20));                       // 15
-    println!("{}", midpoint(4_000_000_000, 4_000_000_002)); // 4000000001
-}
+fn main() {}

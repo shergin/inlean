@@ -98,7 +98,10 @@ struct Error {
     /// The path the message gives the file.
     path: &'static str,
     /// The change to the first `rust` block of the document that makes the error, when the
-    /// document shows the program: the file then contains the block with `from` replaced by `to`.
+    /// document shows the program. The file is then the block's `lean!` call, from the top of the
+    /// block to its first line `}`, with `from` replaced by `to`, and an empty `main`: so the
+    /// error keeps its position, and no Rust code names an export that the failed block does not
+    /// define, which Rust 1.88 reports as more errors and later releases do not.
     change: Option<(&'static str, &'static str)>,
 }
 
@@ -393,10 +396,14 @@ fn error_messages() {
         if let Some((from, to)) = change {
             let block = fenced_blocks(doc).into_iter().find(|b| b.lang == "rust").unwrap();
             let file = read(&ui.join(format!("{name}.rs")));
-            if !block.text.contains(from) || !file.contains(&block.text.replace(from, to)) {
+            let end = block.text.find("\n}\n").map_or(block.text.len(), |i| i + 3);
+            let call = &block.text[..end];
+            let expected = format!("{}\nfn main() {{}}\n", call.replace(from, to));
+            if !call.contains(from) || file != expected {
                 errors.push(format!(
-                    "{doc}: tests/docs/tests/ui/{name}.rs is not the rust block at line {} with \
-                     `{from}` changed to `{to}`: copy the block into the file and change it",
+                    "{doc}: tests/docs/tests/ui/{name}.rs is not the `lean!` call of the rust \
+                     block at line {} with `{from}` changed to `{to}`, followed by a blank line \
+                     and `fn main() {{}}`: copy the call into the file and change it",
                     block.line,
                 ));
             }
