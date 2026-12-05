@@ -44,11 +44,16 @@ fn constructor_fields_are_released_with_their_owner() {
     });
 }
 
+/// A million cells would overflow the stack if freeing recursed. Miri interprets every
+/// step and would take many minutes over them, so under Miri the list is shorter: it checks
+/// that freeing a long list is sound, and the native run checks that it does not recurse.
+const LONG_LIST: usize = if cfg!(miri) { 10_000 } else { 1_000_000 };
+
 #[test]
 fn long_lists_are_freed_without_recursion() {
     assert_balanced(|| unsafe {
         let mut list = box_(0);
-        for i in 0..1_000_000usize {
+        for i in 0..LONG_LIST {
             let cell = alloc_ctor(1, 2, 0, 0);
             ctor_set(cell, 0, box_(i));
             ctor_set(cell, 1, list);

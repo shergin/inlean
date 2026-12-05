@@ -6,6 +6,13 @@ use inlean_runtime::{live_objects, Nat, Obj, TooLarge};
 
 const SMALL_MAX: u64 = (usize::MAX >> 1) as u64;
 
+/// A loop count: `native` normally, and the smaller `miri` under Miri, which interprets
+/// every step and would take many minutes over the full counts. The smaller counts still
+/// reach every size of number and every path; the native run keeps the full ones.
+const fn size(native: usize, miri: usize) -> usize {
+    if cfg!(miri) { miri } else { native }
+}
+
 /// SplitMix64, fixed seed.
 struct Rng(u64);
 
@@ -73,7 +80,7 @@ fn shifted(a: &Nat, k: usize) -> Nat {
 fn limbs_round_trip() {
     let mut rng = Rng(1);
     for len in 0..12 {
-        for _ in 0..20 {
+        for _ in 0..size(20, 5) {
             let limbs = rng.limbs(len);
             let n = Nat::from_limbs(&limbs);
             assert_eq!(n.to_limbs(), trimmed(&limbs));
@@ -168,7 +175,7 @@ fn mod_and_div_by_powers_of_two_agree_with_masks_and_shifts() {
     let ks = [0usize, 1, 7, 62, 63, 64, 65, 100, 127, 128, 129, 192, 255, 256, 257, 511, 512, 513, 640];
     let mut dividends: Vec<Nat> = vec![Nat::from(0u8), Nat::from(1u8), Nat::from(SMALL_MAX), Nat::from(SMALL_MAX + 1), Nat::from(u64::MAX)];
     for len in [1usize, 2, 3, 4, 5, 8, 9, 12] {
-        for _ in 0..4 {
+        for _ in 0..size(4, 1) {
             dividends.push(Nat::from_limbs(&rng.limbs(len)));
         }
         dividends.push(Nat::from_limbs(&vec![u64::MAX; len]));
@@ -291,7 +298,7 @@ fn recycled_objects_keep_their_values() {
     let start = live_objects();
     let mut rng = Rng(5);
     let mut live: Vec<(Vec<u64>, Nat)> = Vec::new();
-    for round in 0..4000 {
+    for round in 0..size(4000, 1000) {
         let len = 1 + (rng.next() % 20) as usize;
         let mut limbs: Vec<u64> = (0..len).map(|_| rng.next()).collect();
         limbs[len - 1] |= 1 << 63;
@@ -320,7 +327,7 @@ fn pools_of_finished_threads() {
     for _ in 0..4 {
         std::thread::spawn(|| {
             let start = live_objects();
-            let numbers: Vec<Nat> = (0..1000u64).map(|i| Nat::from_limbs(&[i, i | 1, 1 + i % 7])).collect();
+            let numbers: Vec<Nat> = (0..size(1000, 250) as u64).map(|i| Nat::from_limbs(&[i, i | 1, 1 + i % 7])).collect();
             let total = numbers.iter().fold(Nat::from(0u8), |acc, n| binop(nat::nat_add, &acc, n));
             drop(numbers);
             assert!(total > Nat::from(0u8));
@@ -342,7 +349,7 @@ fn churn(seed: u64) -> isize {
     let start = live_objects();
     let mut rng = Rng(seed);
     let mut total = Nat::from(0u8);
-    for i in 0..300 {
+    for i in 0..size(300, 30) {
         // Up to 20 limbs: past the largest pooled block, so both kinds of memory are used.
         let len = 1 + (rng.next() % 20) as usize;
         let mut limbs: Vec<u64> = (0..len).map(|_| rng.next()).collect();
