@@ -1,6 +1,6 @@
 # inlean: inline Lean 4 in Rust, compiled to Rust
 
-Working name `inlean` (free on crates.io as of 2026-12-03). This document is the original brief
+The name is `inlean`, free on crates.io as of 2026-12-03. This document is the original brief
 reshaped by a research spike and a working prototype. Everything stated as fact here was checked
 against Lean 4.36.0 and rustc 1.88 / 1.100 on macOS ARM64; the section "Checked facts" lists the
 measurements.
@@ -398,6 +398,19 @@ The policy applies to every declaration of a block that has a source range:
 run arbitrary code at build time (`#eval`), as any proc macro can. Lean's bundled `leanchecker`
 could replay a block through the kernel as a paranoid mode; not planned yet.
 
+Lean's `Float.cbrt` and `Float32.cbrt` call the C library's `cbrt` and `cbrtf`. On Linux,
+Rust's `f64::cbrt` and `f32::cbrt` do not reach glibc: on targets other than Apple's and
+Windows, Rust's compiler-builtins defines `cbrt` and `cbrtf` itself, as weak symbols (a port of
+CORE-MATH's correctly rounded `cbrt`, and FreeBSD's `cbrtf`), and those definitions take the
+place of glibc's in the linked program. glibc's `cbrt` is not correctly rounded: CI on
+ubuntu-24.04 found 144 results in the differential test 1 to 2 ULP apart from Lean's. On macOS
+both sides use Apple's libm and agree. The runtime therefore calls `cbrtf64` and `cbrtf32` on
+Linux with glibc, glibc's aliases for the same functions, exported since glibc 2.27 under names
+Rust does not define; a program whose Lean code uses `cbrt` needs glibc 2.27 or later on Linux.
+Of the other C math functions Lean's floats call, compiler-builtins replaces on Linux only exact
+ones (`floor`, `ceil`, `round`, `sqrt`, `fabs`), where every correct implementation gives the
+same result; the inexact ones (`sin`, `exp`, `log`, `pow`, ...) are left to the system libm.
+
 ## Toolchain
 
 Pinned to one release, `LEAN_VERSION` in `src/toolchain.rs` of `inlean-codegen`. There is no
@@ -452,14 +465,13 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 
 ## Open decisions
 
-1. The name: `inlean`, or another.
-2. Big-number arithmetic: keep the in-tree schoolbook code, or depend on `num-bigint`.
-3. Visibility of exports. Now: `pub` in the enclosing module, so a private module keeps them
+1. Big-number arithmetic: keep the in-tree schoolbook code, or depend on `num-bigint`.
+2. Visibility of exports. Now: `pub` in the enclosing module, so a private module keeps them
    private. Alternative: a visibility prefix in the macro input.
-4. Lean's `panic!` and out-of-bounds `arr[i]!`: Lean prints a message and continues with a
+3. Lean's `panic!` and out-of-bounds `arr[i]!`: Lean prints a message and continues with a
    default value. The runtime panics instead, so a violated assumption cannot pass unnoticed.
    This is the one place where it deliberately differs from Lean.
-5. `Send`/`Sync` of object wrappers: Lean's scheme (non-atomic counts, objects marked shared when
+4. `Send`/`Sync` of object wrappers: Lean's scheme (non-atomic counts, objects marked shared when
    they cross threads) or atomic counts throughout.
 
 ## Checked facts

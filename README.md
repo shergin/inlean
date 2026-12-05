@@ -25,7 +25,7 @@ linked into your program: the result is plain Rust that calls a small runtime cr
 
 The goal is seamless use of Lean from a Rust program: Lean code is built by cargo with the rest
 of the application, and its values appear as Rust types. Running existing Lean programs is not
-the goal. This is an early prototype, and the name is provisional. The five
+the goal. This is an early prototype. The five
 [principles](https://github.com/shergin/inlean/blob/main/docs/principles/README.md) say what a
 user gets and decide trade-offs; the design, status and limits are described in detail in
 [DESIGN.md](https://github.com/shergin/inlean/blob/main/DESIGN.md).
