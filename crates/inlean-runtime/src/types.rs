@@ -463,3 +463,53 @@ impl std::hash::Hash for Int {
         unsafe { crate::int::hash(self.0, state) }
     }
 }
+
+/// A Lean value of a type that a declaration bound to Rust is generic in.
+///
+/// The Rust function behind such a declaration is generic in the type as well, and this is
+/// what the type is when Lean calls it. So the function can pass the value on, hold it for
+/// the length of the call, clone it and give it back, and cannot look inside: all that a
+/// value of an unknown type allows, in Rust as in Lean. It is a Lean object, so it stays on
+/// the thread it is on.
+///
+/// Every type a declaration is generic in is this one type in Rust, whatever it is in Lean.
+/// What keeps two of them apart is that the Rust function is generic: to it they are
+/// different types. The lifetime closes the one way around that. It is the call's own, so
+/// the type is not `'static`, and a value cannot be kept in a place that outlives the call
+/// or be told apart at run time, which is what it would take to give Lean a value of one
+/// type as a value of another.
+pub struct Generic<'a>(Obj, std::marker::PhantomData<&'a ()>);
+
+impl Generic<'_> {
+    /// # Safety
+    /// `raw` is an object of this runtime, and the caller owns a reference to it.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub unsafe fn from_raw(raw: Obj) -> Self {
+        Generic(raw, std::marker::PhantomData)
+    }
+
+    /// The Lean object, with the reference `self` owned.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn into_raw(self) -> Obj {
+        let raw = self.0;
+        std::mem::forget(self);
+        raw
+    }
+}
+
+impl Clone for Generic<'_> {
+    #[inline]
+    fn clone(&self) -> Self {
+        unsafe { crate::object::inc(self.0) };
+        Generic(self.0, std::marker::PhantomData)
+    }
+}
+
+impl Drop for Generic<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe { dec(self.0) };
+    }
+}

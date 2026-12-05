@@ -225,6 +225,12 @@ fn library_function(model: &str) -> Option<&'static str> {
         "Vec.Model.reverse" => "vec::reverse",
         "Vec.Model.toArray" => "vec::to_array",
         "Vec.Model.ofArray" => "vec::of_array",
+        "Vec.Model.foldl" => "vec::foldl",
+        "Vec.Model.any" => "vec::any",
+        "Vec.Model.all" => "vec::all",
+        "Vec.Model.filter" => "vec::filter",
+        "Vec.Model.map" => "vec::map",
+        "Vec.Model.find?" => "vec::find",
         "VecDeque.Model.empty" => "vec_deque::empty",
         "VecDeque.Model.pushBack" => "vec_deque::push_back",
         "VecDeque.Model.pushFront" => "vec_deque::push_front",
@@ -237,6 +243,11 @@ fn library_function(model: &str) -> Option<&'static str> {
         "VecDeque.Model.getD" => "vec_deque::get_or",
         "VecDeque.Model.toArray" => "vec_deque::to_array",
         "VecDeque.Model.ofArray" => "vec_deque::of_array",
+        "VecDeque.Model.foldl" => "vec_deque::foldl",
+        "VecDeque.Model.any" => "vec_deque::any",
+        "VecDeque.Model.all" => "vec_deque::all",
+        "VecDeque.Model.filter" => "vec_deque::filter",
+        "VecDeque.Model.map" => "vec_deque::map",
         "HashMap.Model.empty" => "hash_map::empty",
         "HashMap.Model.insert" => "hash_map::insert",
         "HashMap.Model.erase" => "hash_map::erase",
@@ -247,12 +258,20 @@ fn library_function(model: &str) -> Option<&'static str> {
         "HashMap.Model.toArray" => "hash_map::to_array",
         "HashMap.Model.keys" => "hash_map::keys",
         "HashMap.Model.values" => "hash_map::values",
+        "HashMap.Model.fold" => "hash_map::fold",
+        "HashMap.Model.any" => "hash_map::any",
+        "HashMap.Model.all" => "hash_map::all",
+        "HashMap.Model.filter" => "hash_map::filter",
         "HashSet.Model.empty" => "hash_set::empty",
         "HashSet.Model.insert" => "hash_set::insert",
         "HashSet.Model.erase" => "hash_set::erase",
         "HashSet.Model.contains" => "hash_set::contains",
         "HashSet.Model.size" => "hash_set::size",
         "HashSet.Model.toArray" => "hash_set::to_array",
+        "HashSet.Model.fold" => "hash_set::fold",
+        "HashSet.Model.any" => "hash_set::any",
+        "HashSet.Model.all" => "hash_set::all",
+        "HashSet.Model.filter" => "hash_set::filter",
         _ => return None,
     })
 }
@@ -287,14 +306,28 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     let mut args = Vec::new();
     let mut objects = false;
     for (i, (param, ir)) in bound.params.iter().zip(&decl.params).enumerate() {
-        if let LeanTy::Sort = param.ty {
-            return Err(format!(
-                "is polymorphic (`{} : {}`); a declaration bound to a Rust function has concrete types",
-                param.name, param.pp
-            ));
-        }
         if matches!(ir.ty, Ty::Erased | Ty::Void) {
-            // A proof: Lean passes nothing for it, and the Rust function has no such parameter.
+            // A proof, or a type the declaration is generic in: Lean passes nothing for it,
+            // and the Rust function has no such parameter. It is generic in the type too.
+            continue;
+        }
+        if let LeanTy::Fun(shape) = &param.ty {
+            let Some((takes, gives)) = shape else {
+                return Err(format!(
+                    "takes `{} : {}`, a function whose type depends on its argument, which has no Rust type",
+                    param.name, param.pp
+                ));
+            };
+            let closure = callback(module, param, takes, gives, i, module_name, runtime)?;
+            objects = true;
+            params.push(format!("x_{i}: {}", repr(ir.ty)));
+            // A function Lean lends stays Lean's. One it gives up is released after the call.
+            let function = format!("{runtime}::Function::from_raw(x_{i})");
+            before.push(match ir.borrow {
+                true => format!("let f{i} = ::core::mem::ManuallyDrop::new({function});"),
+                false => format!("let f{i} = {function};"),
+            });
+            args.push(closure);
             continue;
         }
         if let Some(problem) = boundary::held_problem(&param.ty, module) {
@@ -358,7 +391,10 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     let _ = writeln!(out, "#[doc(hidden)]");
     let _ = writeln!(out, "#[allow(dead_code, non_snake_case, unused_parens, unused_unsafe, unused_variables, clippy::all)]");
     let qualifier = if objects { "unsafe " } else { "" };
-    let _ = writeln!(out, "{qualifier}fn {}({}) -> {} {{", shim_name(module_name, decl), params.join(", "), repr(decl.ret));
+    // A declaration that is generic in a type has a lifetime for the values of that type.
+    let lifetime = if bound.params.iter().any(|p| matches!(p.ty, LeanTy::Sort)) { "<'a>" } else { "" };
+    let name = shim_name(module_name, decl);
+    let _ = writeln!(out, "{qualifier}fn {name}{lifetime}({}) -> {} {{", params.join(", "), repr(decl.ret));
     for path in &held {
         let _ = writeln!(out, "    {runtime}::codec::returned_by_a_trusted_function::<{path}>();");
     }
@@ -385,6 +421,60 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     }
     let _ = writeln!(out, "}}");
     Ok(out)
+}
+
+/// The Rust closure through which a Rust function calls the Lean function it was given as the
+/// parameter `param`, number `index`, of a declaration bound to it.
+///
+/// Lean's closures take and return objects. So each call converts the Rust arguments to Lean
+/// values of their own, as objects, and the object that comes back to the Rust value. An
+/// argument arrives by reference: Lean gets a copy, because what the function returns goes
+/// back into Lean as it is, and could carry a value that was only lent. A value of a type the
+/// declaration is generic in is the Lean value already, and is passed on.
+///
+/// The closure borrows the function from the frame it is made in and holds a Lean object, so
+/// the Rust function can neither keep it past the call nor send it to another thread.
+fn callback(
+    module: &Module,
+    param: &crate::ir::ExportParam,
+    takes: &[LeanTy],
+    gives: &LeanTy,
+    index: usize,
+    module_name: &str,
+    runtime: &str,
+) -> Result<String, String> {
+    let problem = |what: &str, reason: String| format!("takes `{} : {}`, a function {what} {reason}", param.name, param.pp);
+    let cannot_cross = || format!("a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})");
+    let mut parameters = Vec::new();
+    let mut arguments = Vec::new();
+    for (j, ty) in takes.iter().enumerate() {
+        if let Some(reason) = boundary::held_problem(ty, module) {
+            return Err(problem("whose argument is one that", reason));
+        }
+        let surface = surface(ty, runtime, module, module_name).ok_or_else(|| problem("over", cannot_cross()))?;
+        let codec = &surface.codec;
+        match ty {
+            LeanTy::Param(_) => {
+                parameters.push(format!("p{j}: {}", surface.owned));
+                arguments.push(format!("p{j}.into_raw()"));
+            }
+            _ => {
+                parameters.push(format!("p{j}: &{}", surface.owned));
+                arguments.push(format!("<{codec} as {runtime}::Codec>::to_lean(p{j}).into_object()"));
+            }
+        }
+    }
+    if let Some(reason) = boundary::held_problem(gives, module) {
+        return Err(problem("whose result is one that", reason));
+    }
+    let result = surface(gives, runtime, module, module_name).ok_or_else(|| problem("that returns", cannot_cross()))?;
+    let codec = &result.codec;
+    Ok(format!(
+        "|{}| -> {} {{ <{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::take(f{index}.call(&[{}]))) }}",
+        parameters.join(", "),
+        result.owned,
+        arguments.join(", ")
+    ))
 }
 
 /// The declarations bound to Rust functions that code reachable from `root` calls, each with

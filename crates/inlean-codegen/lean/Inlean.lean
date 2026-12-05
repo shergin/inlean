@@ -45,6 +45,12 @@ noncomputable def append (v w : Vec α) : Vec α := ⟨v.items ++ w.items⟩
 noncomputable def reverse (v : Vec α) : Vec α := ⟨v.items.reverse⟩
 noncomputable def toArray (v : Vec α) : Array α := v.items
 noncomputable def ofArray (a : Array α) : Vec α := ⟨a⟩
+noncomputable def foldl {β : Type} (f : β → α → β) (init : β) (v : Vec α) : β := v.items.foldl f init
+noncomputable def any (v : Vec α) (p : α → Bool) : Bool := v.items.any p
+noncomputable def all (v : Vec α) (p : α → Bool) : Bool := v.items.all p
+noncomputable def filter (v : Vec α) (p : α → Bool) : Vec α := ⟨v.items.filter p⟩
+noncomputable def map (v : Vec α) (f : α → α) : Vec α := ⟨v.items.map f⟩
+noncomputable def find? (v : Vec α) (p : α → Bool) : Option α := v.items.find? p
 end Vec.Model
 
 /--
@@ -66,6 +72,12 @@ class Vec.Ops (α : Type) where
   reverse : Vec α → Vec α
   toArray : Vec α → Array α
   ofArray : Array α → Vec α
+  foldl : {β : Type} → (β → α → β) → β → Vec α → β
+  any : Vec α → (α → Bool) → Bool
+  all : Vec α → (α → Bool) → Bool
+  filter : Vec α → (α → Bool) → Vec α
+  map : Vec α → (α → α) → Vec α
+  find? : Vec α → (α → Bool) → Option α
   empty_eq : empty = Vec.Model.empty
   push_eq : ∀ v a, push v a = Vec.Model.push v a
   pop_eq : ∀ v, pop v = Vec.Model.pop v
@@ -80,6 +92,12 @@ class Vec.Ops (α : Type) where
   reverse_eq : ∀ v, reverse v = Vec.Model.reverse v
   toArray_eq : ∀ v, toArray v = Vec.Model.toArray v
   ofArray_eq : ∀ a, ofArray a = Vec.Model.ofArray a
+  foldl_eq : ∀ {β : Type} (f : β → α → β) (init : β) (v : Vec α), foldl f init v = Vec.Model.foldl f init v
+  any_eq : ∀ v p, any v p = Vec.Model.any v p
+  all_eq : ∀ v p, all v p = Vec.Model.all v p
+  filter_eq : ∀ v p, filter v p = Vec.Model.filter v p
+  map_eq : ∀ v f, map v f = Vec.Model.map v f
+  find?_eq : ∀ v p, find? v p = Vec.Model.find? v p
 
 namespace Vec
 variable {α : Type}
@@ -115,6 +133,18 @@ variable [Ops α]
 @[inline] def toArray (v : Vec α) : Array α := Ops.toArray v
 /-- A `Vec` of the elements of a Lean array. Each is converted. -/
 @[inline] def ofArray (a : Array α) : Vec α := Ops.ofArray a
+/-- `f` applied to what it gave for the elements before and to each element in turn, from `init`. -/
+@[inline] def foldl {β : Type} (v : Vec α) (f : β → α → β) (init : β) : β := Ops.foldl f init v
+/-- Whether `p` holds for some element. -/
+@[inline] def any (v : Vec α) (p : α → Bool) : Bool := Ops.any v p
+/-- Whether `p` holds for every element. -/
+@[inline] def all (v : Vec α) (p : α → Bool) : Bool := Ops.all v p
+/-- The elements of `v` that `p` holds for, in their order. -/
+@[inline] def filter (v : Vec α) (p : α → Bool) : Vec α := Ops.filter v p
+/-- `v` with each element replaced by what `f` gives for it. The elements keep their type. -/
+@[inline] def map (v : Vec α) (f : α → α) : Vec α := Ops.map v f
+/-- The first element that `p` holds for. -/
+@[inline] def find? (v : Vec α) (p : α → Bool) : Option α := Ops.find? v p
 
 instance : EmptyCollection (Vec α) := ⟨empty⟩
 instance : Inhabited (Vec α) := ⟨empty⟩
@@ -149,6 +179,16 @@ instance {m : Type u → Type v} [Monad m] : ForIn m (Vec α) α := ⟨fun v ini
   simp [reverse, Ops.reverse_eq, Model.reverse]
 @[simp] theorem toArray_eq (v : Vec α) : v.toArray = v.items := by simp [toArray, Ops.toArray_eq, Model.toArray]
 @[simp] theorem items_ofArray (a : Array α) : (ofArray a).items = a := by simp [ofArray, Ops.ofArray_eq, Model.ofArray]
+@[simp] theorem foldl_eq {β : Type} (v : Vec α) (f : β → α → β) (init : β) : v.foldl f init = v.items.foldl f init := by
+  simp [foldl, Ops.foldl_eq, Model.foldl]
+@[simp] theorem any_eq (v : Vec α) (p : α → Bool) : v.any p = v.items.any p := by simp [any, Ops.any_eq, Model.any]
+@[simp] theorem all_eq (v : Vec α) (p : α → Bool) : v.all p = v.items.all p := by simp [all, Ops.all_eq, Model.all]
+@[simp] theorem items_filter (v : Vec α) (p : α → Bool) : (v.filter p).items = v.items.filter p := by
+  simp [filter, Ops.filter_eq, Model.filter]
+@[simp] theorem items_map (v : Vec α) (f : α → α) : (v.map f).items = v.items.map f := by
+  simp [map, Ops.map_eq, Model.map]
+@[simp] theorem find?_eq (v : Vec α) (p : α → Bool) : v.find? p = v.items.find? p := by
+  simp [find?, Ops.find?_eq, Model.find?]
 
 end Vec
 
@@ -173,6 +213,11 @@ noncomputable def get? (d : VecDeque α) (i : Nat) : Option α := d.items[i]?
 noncomputable def getD (d : VecDeque α) (i : Nat) (fallback : α) : α := (d.items[i]?).getD fallback
 noncomputable def toArray (d : VecDeque α) : Array α := d.items
 noncomputable def ofArray (a : Array α) : VecDeque α := ⟨a⟩
+noncomputable def foldl {β : Type} (f : β → α → β) (init : β) (d : VecDeque α) : β := d.items.foldl f init
+noncomputable def any (d : VecDeque α) (p : α → Bool) : Bool := d.items.any p
+noncomputable def all (d : VecDeque α) (p : α → Bool) : Bool := d.items.all p
+noncomputable def filter (d : VecDeque α) (p : α → Bool) : VecDeque α := ⟨d.items.filter p⟩
+noncomputable def map (d : VecDeque α) (f : α → α) : VecDeque α := ⟨d.items.map f⟩
 end VecDeque.Model
 
 /-- The operations of a `VecDeque α`, for one `α`. `instantiate VecDeque α` makes the instance. -/
@@ -189,6 +234,11 @@ class VecDeque.Ops (α : Type) where
   getD : VecDeque α → Nat → α → α
   toArray : VecDeque α → Array α
   ofArray : Array α → VecDeque α
+  foldl : {β : Type} → (β → α → β) → β → VecDeque α → β
+  any : VecDeque α → (α → Bool) → Bool
+  all : VecDeque α → (α → Bool) → Bool
+  filter : VecDeque α → (α → Bool) → VecDeque α
+  map : VecDeque α → (α → α) → VecDeque α
   empty_eq : empty = VecDeque.Model.empty
   pushBack_eq : ∀ d a, pushBack d a = VecDeque.Model.pushBack d a
   pushFront_eq : ∀ d a, pushFront d a = VecDeque.Model.pushFront d a
@@ -201,6 +251,11 @@ class VecDeque.Ops (α : Type) where
   getD_eq : ∀ d i fallback, getD d i fallback = VecDeque.Model.getD d i fallback
   toArray_eq : ∀ d, toArray d = VecDeque.Model.toArray d
   ofArray_eq : ∀ a, ofArray a = VecDeque.Model.ofArray a
+  foldl_eq : ∀ {β : Type} (f : β → α → β) (init : β) (d : VecDeque α), foldl f init d = VecDeque.Model.foldl f init d
+  any_eq : ∀ d p, any d p = VecDeque.Model.any d p
+  all_eq : ∀ d p, all d p = VecDeque.Model.all d p
+  filter_eq : ∀ d p, filter d p = VecDeque.Model.filter d p
+  map_eq : ∀ d f, map d f = VecDeque.Model.map d f
 
 namespace VecDeque
 variable {α : Type}
@@ -235,6 +290,16 @@ variable [Ops α]
 @[inline] def toArray (d : VecDeque α) : Array α := Ops.toArray d
 /-- A `VecDeque` of the elements of a Lean array. Each is converted. -/
 @[inline] def ofArray (a : Array α) : VecDeque α := Ops.ofArray a
+/-- `f` applied to what it gave for the elements before and to each element in turn, front to back. -/
+@[inline] def foldl {β : Type} (d : VecDeque α) (f : β → α → β) (init : β) : β := Ops.foldl f init d
+/-- Whether `p` holds for some element. -/
+@[inline] def any (d : VecDeque α) (p : α → Bool) : Bool := Ops.any d p
+/-- Whether `p` holds for every element. -/
+@[inline] def all (d : VecDeque α) (p : α → Bool) : Bool := Ops.all d p
+/-- The elements of `d` that `p` holds for, in their order. -/
+@[inline] def filter (d : VecDeque α) (p : α → Bool) : VecDeque α := Ops.filter d p
+/-- `d` with each element replaced by what `f` gives for it. The elements keep their type. -/
+@[inline] def map (d : VecDeque α) (f : α → α) : VecDeque α := Ops.map d f
 
 instance : EmptyCollection (VecDeque α) := ⟨empty⟩
 instance : Inhabited (VecDeque α) := ⟨empty⟩
@@ -262,6 +327,14 @@ instance {m : Type u → Type v} [Monad m] : ForIn m (VecDeque α) α := ⟨fun 
 @[simp] theorem toArray_eq (d : VecDeque α) : d.toArray = d.items := by simp [toArray, Ops.toArray_eq, Model.toArray]
 @[simp] theorem items_ofArray (a : Array α) : (ofArray a).items = a := by
   simp [ofArray, Ops.ofArray_eq, Model.ofArray]
+@[simp] theorem foldl_eq {β : Type} (d : VecDeque α) (f : β → α → β) (init : β) :
+    d.foldl f init = d.items.foldl f init := by simp [foldl, Ops.foldl_eq, Model.foldl]
+@[simp] theorem any_eq (d : VecDeque α) (p : α → Bool) : d.any p = d.items.any p := by simp [any, Ops.any_eq, Model.any]
+@[simp] theorem all_eq (d : VecDeque α) (p : α → Bool) : d.all p = d.items.all p := by simp [all, Ops.all_eq, Model.all]
+@[simp] theorem items_filter (d : VecDeque α) (p : α → Bool) : (d.filter p).items = d.items.filter p := by
+  simp [filter, Ops.filter_eq, Model.filter]
+@[simp] theorem items_map (d : VecDeque α) (f : α → α) : (d.map f).items = d.items.map f := by
+  simp [map, Ops.map_eq, Model.map]
 
 end VecDeque
 
@@ -318,6 +391,14 @@ noncomputable def toArray [LawfulBEq K] (m : HashMap K V) : Array (K × V) :=
   (m.shape.order m.content.toList).val.toArray
 noncomputable def keys [LawfulBEq K] (m : HashMap K V) : Array K := (toArray m).map (·.1)
 noncomputable def values [LawfulBEq K] (m : HashMap K V) : Array V := (toArray m).map (·.2)
+noncomputable def fold [LawfulBEq K] {β : Type} (f : β → K → V → β) (init : β) (m : HashMap K V) : β :=
+  (toArray m).foldl (fun acc entry => f acc entry.1 entry.2) init
+noncomputable def any [LawfulBEq K] (m : HashMap K V) (p : K → V → Bool) : Bool :=
+  m.content.toList.any fun entry => p entry.1 entry.2
+noncomputable def all [LawfulBEq K] (m : HashMap K V) (p : K → V → Bool) : Bool :=
+  m.content.toList.all fun entry => p entry.1 entry.2
+noncomputable def filter [LawfulBEq K] (m : HashMap K V) (p : K → V → Bool) : HashMap K V :=
+  ⟨m.content.filter p, m.shape.next (2, p)⟩
 end HashMap.Model
 
 /--
@@ -336,6 +417,10 @@ class HashMap.Ops (K V : Type) [BEq K] [Hashable K] [LawfulBEq K] where
   toArray : HashMap K V → Array (K × V)
   keys : HashMap K V → Array K
   values : HashMap K V → Array V
+  fold : {β : Type} → (β → K → V → β) → β → HashMap K V → β
+  any : HashMap K V → (K → V → Bool) → Bool
+  all : HashMap K V → (K → V → Bool) → Bool
+  filter : HashMap K V → (K → V → Bool) → HashMap K V
   empty_eq : empty = HashMap.Model.empty
   insert_eq : ∀ m k v, insert m k v = HashMap.Model.insert m k v
   erase_eq : ∀ m k, erase m k = HashMap.Model.erase m k
@@ -346,6 +431,10 @@ class HashMap.Ops (K V : Type) [BEq K] [Hashable K] [LawfulBEq K] where
   toArray_eq : ∀ m, toArray m = HashMap.Model.toArray m
   keys_eq : ∀ m, keys m = HashMap.Model.keys m
   values_eq : ∀ m, values m = HashMap.Model.values m
+  fold_eq : ∀ {β : Type} (f : β → K → V → β) (init : β) (m : HashMap K V), fold f init m = HashMap.Model.fold f init m
+  any_eq : ∀ m p, any m p = HashMap.Model.any m p
+  all_eq : ∀ m p, all m p = HashMap.Model.all m p
+  filter_eq : ∀ m p, filter m p = HashMap.Model.filter m p
 
 namespace HashMap
 variable {K V : Type} [BEq K] [Hashable K] [LawfulBEq K] [Ops K V]
@@ -371,6 +460,18 @@ variable {K V : Type} [BEq K] [Hashable K] [LawfulBEq K] [Ops K V]
 @[inline] def keys (m : HashMap K V) : Array K := Ops.keys m
 /-- The values, in the order of `toArray`. -/
 @[inline] def values (m : HashMap K V) : Array V := Ops.values m
+/--
+`f` applied to what it gave for the entries before and to each entry in turn, from `init`.
+The entries come in the order of `toArray`, which is not said: what can be proved of the
+result is what holds for every order.
+-/
+@[inline] def fold {β : Type} (m : HashMap K V) (f : β → K → V → β) (init : β) : β := Ops.fold f init m
+/-- Whether `p` holds for some entry. -/
+@[inline] def any (m : HashMap K V) (p : K → V → Bool) : Bool := Ops.any m p
+/-- Whether `p` holds for every entry. -/
+@[inline] def all (m : HashMap K V) (p : K → V → Bool) : Bool := Ops.all m p
+/-- `m` with only the entries that `p` holds for. -/
+@[inline] def filter (m : HashMap K V) (p : K → V → Bool) : HashMap K V := Ops.filter m p
 /-- The map that inserting the entries of `a` in turn into an empty map makes. -/
 def ofArray (a : Array (K × V)) : HashMap K V := a.foldl (fun m entry => m.insert entry.1 entry.2) empty
 
@@ -414,6 +515,15 @@ theorem values_eq (m : HashMap K V) : m.values = m.toArray.map (·.2) := by
   simp [values, toArray, Ops.values_eq, Ops.toArray_eq, Model.values]
 @[simp] theorem size_keys (m : HashMap K V) : m.keys.size = m.content.size := by simp [keys_eq]
 @[simp] theorem size_values (m : HashMap K V) : m.values.size = m.content.size := by simp [values_eq]
+theorem fold_eq {β : Type} (m : HashMap K V) (f : β → K → V → β) (init : β) :
+    m.fold f init = m.toArray.foldl (fun acc entry => f acc entry.1 entry.2) init := by
+  simp [fold, toArray, Ops.fold_eq, Ops.toArray_eq, Model.fold]
+@[simp] theorem any_eq (m : HashMap K V) (p : K → V → Bool) :
+    m.any p = m.content.toList.any fun entry => p entry.1 entry.2 := by simp [any, Ops.any_eq, Model.any]
+@[simp] theorem all_eq (m : HashMap K V) (p : K → V → Bool) :
+    m.all p = m.content.toList.all fun entry => p entry.1 entry.2 := by simp [all, Ops.all_eq, Model.all]
+@[simp] theorem content_filter (m : HashMap K V) (p : K → V → Bool) : (m.filter p).content = m.content.filter p := by
+  simp [filter, Ops.filter_eq, Model.filter]
 
 end HashMap
 
@@ -439,6 +549,11 @@ noncomputable def erase [LawfulBEq K] (s : HashSet K) (k : K) : HashSet K :=
 noncomputable def contains [LawfulBEq K] (s : HashSet K) (k : K) : Bool := s.content.contains k
 noncomputable def size [LawfulBEq K] (s : HashSet K) : Nat := s.content.size
 noncomputable def toArray [LawfulBEq K] (s : HashSet K) : Array K := (s.shape.order s.content.toList).val.toArray
+noncomputable def fold [LawfulBEq K] {β : Type} (f : β → K → β) (init : β) (s : HashSet K) : β := (toArray s).foldl f init
+noncomputable def any [LawfulBEq K] (s : HashSet K) (p : K → Bool) : Bool := s.content.toList.any p
+noncomputable def all [LawfulBEq K] (s : HashSet K) (p : K → Bool) : Bool := s.content.toList.all p
+noncomputable def filter [LawfulBEq K] (s : HashSet K) (p : K → Bool) : HashSet K :=
+  ⟨s.content.filter p, s.shape.next (2, p)⟩
 end HashSet.Model
 
 /--
@@ -452,12 +567,20 @@ class HashSet.Ops (K : Type) [BEq K] [Hashable K] [LawfulBEq K] where
   contains : HashSet K → K → Bool
   size : HashSet K → Nat
   toArray : HashSet K → Array K
+  fold : {β : Type} → (β → K → β) → β → HashSet K → β
+  any : HashSet K → (K → Bool) → Bool
+  all : HashSet K → (K → Bool) → Bool
+  filter : HashSet K → (K → Bool) → HashSet K
   empty_eq : empty = HashSet.Model.empty
   insert_eq : ∀ s k, insert s k = HashSet.Model.insert s k
   erase_eq : ∀ s k, erase s k = HashSet.Model.erase s k
   contains_eq : ∀ s k, contains s k = HashSet.Model.contains s k
   size_eq : ∀ s, size s = HashSet.Model.size s
   toArray_eq : ∀ s, toArray s = HashSet.Model.toArray s
+  fold_eq : ∀ {β : Type} (f : β → K → β) (init : β) (s : HashSet K), fold f init s = HashSet.Model.fold f init s
+  any_eq : ∀ s p, any s p = HashSet.Model.any s p
+  all_eq : ∀ s p, all s p = HashSet.Model.all s p
+  filter_eq : ∀ s p, filter s p = HashSet.Model.filter s p
 
 namespace HashSet
 variable {K : Type} [BEq K] [Hashable K] [LawfulBEq K] [Ops K]
@@ -475,6 +598,14 @@ variable {K : Type} [BEq K] [Hashable K] [LawfulBEq K] [Ops K]
 @[inline] def isEmpty (s : HashSet K) : Bool := s.size == 0
 /-- The elements, in the order the Rust set lists them, which is not said. Each is converted. -/
 @[inline] def toArray (s : HashSet K) : Array K := Ops.toArray s
+/-- `f` applied to what it gave for the elements before and to each element in turn, in the order of `toArray`. -/
+@[inline] def fold {β : Type} (s : HashSet K) (f : β → K → β) (init : β) : β := Ops.fold f init s
+/-- Whether `p` holds for some element. -/
+@[inline] def any (s : HashSet K) (p : K → Bool) : Bool := Ops.any s p
+/-- Whether `p` holds for every element. -/
+@[inline] def all (s : HashSet K) (p : K → Bool) : Bool := Ops.all s p
+/-- `s` with only the elements that `p` holds for. -/
+@[inline] def filter (s : HashSet K) (p : K → Bool) : HashSet K := Ops.filter s p
 /-- The set that inserting the elements of `a` in turn into an empty set makes. -/
 def ofArray (a : Array K) : HashSet K := a.foldl insert empty
 
@@ -503,6 +634,14 @@ theorem toArray_perm (s : HashSet K) : s.toArray.toList.Perm s.content.toList :=
 @[simp] theorem mem_toArray (s : HashSet K) (k : K) : k ∈ s.toArray ↔ s.content.contains k = true := by
   rw [← Array.mem_toList_iff, (toArray_perm s).mem_iff]
   simp
+theorem fold_eq {β : Type} (s : HashSet K) (f : β → K → β) (init : β) : s.fold f init = s.toArray.foldl f init := by
+  simp [fold, toArray, Ops.fold_eq, Ops.toArray_eq, Model.fold]
+@[simp] theorem any_eq (s : HashSet K) (p : K → Bool) : s.any p = s.content.toList.any p := by
+  simp [any, Ops.any_eq, Model.any]
+@[simp] theorem all_eq (s : HashSet K) (p : K → Bool) : s.all p = s.content.toList.all p := by
+  simp [all, Ops.all_eq, Model.all]
+@[simp] theorem content_filter (s : HashSet K) (p : K → Bool) : (s.filter p).content = s.content.filter p := by
+  simp [filter, Ops.filter_eq, Model.filter]
 
 end HashSet
 
@@ -586,6 +725,18 @@ def instantiateVec (α : TSyntax `term) (n : String → Ident) : MacroM (TSyntax
       Inlean.Vec.Model.toArray v
     @[extern "Inlean.Vec.Model.ofArray"] def $(n "ofArray") (a : Array $α) : Inlean.Vec $α :=
       Inlean.Vec.Model.ofArray a
+    @[extern "Inlean.Vec.Model.foldl"] def $(n "foldl") {β : Type} (f : @& (β → $α → β)) (init : β)
+        (v : @& Inlean.Vec $α) : β := Inlean.Vec.Model.foldl f init v
+    @[extern "Inlean.Vec.Model.any"] def $(n "any") (v : @& Inlean.Vec $α) (p : @& ($α → Bool)) : Bool :=
+      Inlean.Vec.Model.any v p
+    @[extern "Inlean.Vec.Model.all"] def $(n "all") (v : @& Inlean.Vec $α) (p : @& ($α → Bool)) : Bool :=
+      Inlean.Vec.Model.all v p
+    @[extern "Inlean.Vec.Model.filter"] def $(n "filter") (v : Inlean.Vec $α) (p : @& ($α → Bool)) : Inlean.Vec $α :=
+      Inlean.Vec.Model.filter v p
+    @[extern "Inlean.Vec.Model.map"] def $(n "map") (v : Inlean.Vec $α) (f : @& ($α → $α)) : Inlean.Vec $α :=
+      Inlean.Vec.Model.map v f
+    @[extern "Inlean.Vec.Model.find?"] def $(n "find?") (v : @& Inlean.Vec $α) (p : @& ($α → Bool)) : Option $α :=
+      Inlean.Vec.Model.find? v p
     instance $(n "ops"):ident : Inlean.Vec.Ops $α where
       empty := $(n "empty")
       push := $(n "push")
@@ -601,6 +752,12 @@ def instantiateVec (α : TSyntax `term) (n : String → Ident) : MacroM (TSyntax
       reverse := $(n "reverse")
       toArray := $(n "toArray")
       ofArray := $(n "ofArray")
+      foldl := $(n "foldl")
+      any := $(n "any")
+      all := $(n "all")
+      filter := $(n "filter")
+      map := $(n "map")
+      find? := $(n "find?")
       empty_eq := rfl
       push_eq := fun _ _ => rfl
       pop_eq := fun _ => rfl
@@ -614,7 +771,13 @@ def instantiateVec (α : TSyntax `term) (n : String → Ident) : MacroM (TSyntax
       append_eq := fun _ _ => rfl
       reverse_eq := fun _ => rfl
       toArray_eq := fun _ => rfl
-      ofArray_eq := fun _ => rfl)
+      ofArray_eq := fun _ => rfl
+      foldl_eq := fun _ _ _ => rfl
+      any_eq := fun _ _ => rfl
+      all_eq := fun _ _ => rfl
+      filter_eq := fun _ _ => rfl
+      map_eq := fun _ _ => rfl
+      find?_eq := fun _ _ => rfl)
 
 open Lean in
 def instantiateVecDeque (α : TSyntax `term) (n : String → Ident) : MacroM (TSyntax `command) :=
@@ -641,6 +804,16 @@ def instantiateVecDeque (α : TSyntax `term) (n : String → Ident) : MacroM (TS
       Inlean.VecDeque.Model.toArray d
     @[extern "Inlean.VecDeque.Model.ofArray"] def $(n "ofArray") (a : Array $α) : Inlean.VecDeque $α :=
       Inlean.VecDeque.Model.ofArray a
+    @[extern "Inlean.VecDeque.Model.foldl"] def $(n "foldl") {β : Type} (f : @& (β → $α → β)) (init : β)
+        (d : @& Inlean.VecDeque $α) : β := Inlean.VecDeque.Model.foldl f init d
+    @[extern "Inlean.VecDeque.Model.any"] def $(n "any") (d : @& Inlean.VecDeque $α) (p : @& ($α → Bool)) : Bool :=
+      Inlean.VecDeque.Model.any d p
+    @[extern "Inlean.VecDeque.Model.all"] def $(n "all") (d : @& Inlean.VecDeque $α) (p : @& ($α → Bool)) : Bool :=
+      Inlean.VecDeque.Model.all d p
+    @[extern "Inlean.VecDeque.Model.filter"] def $(n "filter") (d : Inlean.VecDeque $α) (p : @& ($α → Bool)) :
+        Inlean.VecDeque $α := Inlean.VecDeque.Model.filter d p
+    @[extern "Inlean.VecDeque.Model.map"] def $(n "map") (d : Inlean.VecDeque $α) (f : @& ($α → $α)) :
+        Inlean.VecDeque $α := Inlean.VecDeque.Model.map d f
     instance $(n "ops"):ident : Inlean.VecDeque.Ops $α where
       empty := $(n "empty")
       pushBack := $(n "pushBack")
@@ -654,6 +827,11 @@ def instantiateVecDeque (α : TSyntax `term) (n : String → Ident) : MacroM (TS
       getD := $(n "getD")
       toArray := $(n "toArray")
       ofArray := $(n "ofArray")
+      foldl := $(n "foldl")
+      any := $(n "any")
+      all := $(n "all")
+      filter := $(n "filter")
+      map := $(n "map")
       empty_eq := rfl
       pushBack_eq := fun _ _ => rfl
       pushFront_eq := fun _ _ => rfl
@@ -665,7 +843,12 @@ def instantiateVecDeque (α : TSyntax `term) (n : String → Ident) : MacroM (TS
       get?_eq := fun _ _ => rfl
       getD_eq := fun _ _ _ => rfl
       toArray_eq := fun _ => rfl
-      ofArray_eq := fun _ => rfl)
+      ofArray_eq := fun _ => rfl
+      foldl_eq := fun _ _ _ => rfl
+      any_eq := fun _ _ => rfl
+      all_eq := fun _ _ => rfl
+      filter_eq := fun _ _ => rfl
+      map_eq := fun _ _ => rfl)
 
 open Lean in
 def instantiateHashMap (κ α : TSyntax `term) (n : String → Ident) : MacroM (TSyntax `command) :=
@@ -688,6 +871,14 @@ def instantiateHashMap (κ α : TSyntax `term) (n : String → Ident) : MacroM (
       Inlean.HashMap.Model.keys m
     @[extern "Inlean.HashMap.Model.values"] def $(n "values") (m : @& Inlean.HashMap $κ $α) : Array $α :=
       Inlean.HashMap.Model.values m
+    @[extern "Inlean.HashMap.Model.fold"] def $(n "fold") {β : Type} (f : @& (β → $κ → $α → β)) (init : β)
+        (m : @& Inlean.HashMap $κ $α) : β := Inlean.HashMap.Model.fold f init m
+    @[extern "Inlean.HashMap.Model.any"] def $(n "any") (m : @& Inlean.HashMap $κ $α) (p : @& ($κ → $α → Bool)) : Bool :=
+      Inlean.HashMap.Model.any m p
+    @[extern "Inlean.HashMap.Model.all"] def $(n "all") (m : @& Inlean.HashMap $κ $α) (p : @& ($κ → $α → Bool)) : Bool :=
+      Inlean.HashMap.Model.all m p
+    @[extern "Inlean.HashMap.Model.filter"] def $(n "filter") (m : Inlean.HashMap $κ $α) (p : @& ($κ → $α → Bool)) :
+        Inlean.HashMap $κ $α := Inlean.HashMap.Model.filter m p
     instance $(n "ops"):ident : Inlean.HashMap.Ops $κ $α where
       empty := $(n "empty")
       insert := $(n "insert")
@@ -699,6 +890,10 @@ def instantiateHashMap (κ α : TSyntax `term) (n : String → Ident) : MacroM (
       toArray := $(n "toArray")
       keys := $(n "keys")
       values := $(n "values")
+      fold := $(n "fold")
+      any := $(n "any")
+      all := $(n "all")
+      filter := $(n "filter")
       empty_eq := rfl
       insert_eq := fun _ _ _ => rfl
       erase_eq := fun _ _ => rfl
@@ -708,7 +903,11 @@ def instantiateHashMap (κ α : TSyntax `term) (n : String → Ident) : MacroM (
       size_eq := fun _ => rfl
       toArray_eq := fun _ => rfl
       keys_eq := fun _ => rfl
-      values_eq := fun _ => rfl)
+      values_eq := fun _ => rfl
+      fold_eq := fun _ _ _ => rfl
+      any_eq := fun _ _ => rfl
+      all_eq := fun _ _ => rfl
+      filter_eq := fun _ _ => rfl)
 
 open Lean in
 def instantiateHashSet (κ : TSyntax `term) (n : String → Ident) : MacroM (TSyntax `command) :=
@@ -723,6 +922,14 @@ def instantiateHashSet (κ : TSyntax `term) (n : String → Ident) : MacroM (TSy
       Inlean.HashSet.Model.size s
     @[extern "Inlean.HashSet.Model.toArray"] def $(n "toArray") (s : Inlean.HashSet $κ) : Array $κ :=
       Inlean.HashSet.Model.toArray s
+    @[extern "Inlean.HashSet.Model.fold"] def $(n "fold") {β : Type} (f : @& (β → $κ → β)) (init : β)
+        (s : @& Inlean.HashSet $κ) : β := Inlean.HashSet.Model.fold f init s
+    @[extern "Inlean.HashSet.Model.any"] def $(n "any") (s : @& Inlean.HashSet $κ) (p : @& ($κ → Bool)) : Bool :=
+      Inlean.HashSet.Model.any s p
+    @[extern "Inlean.HashSet.Model.all"] def $(n "all") (s : @& Inlean.HashSet $κ) (p : @& ($κ → Bool)) : Bool :=
+      Inlean.HashSet.Model.all s p
+    @[extern "Inlean.HashSet.Model.filter"] def $(n "filter") (s : Inlean.HashSet $κ) (p : @& ($κ → Bool)) :
+        Inlean.HashSet $κ := Inlean.HashSet.Model.filter s p
     instance $(n "ops"):ident : Inlean.HashSet.Ops $κ where
       empty := $(n "empty")
       insert := $(n "insert")
@@ -730,12 +937,20 @@ def instantiateHashSet (κ : TSyntax `term) (n : String → Ident) : MacroM (TSy
       contains := $(n "contains")
       size := $(n "size")
       toArray := $(n "toArray")
+      fold := $(n "fold")
+      any := $(n "any")
+      all := $(n "all")
+      filter := $(n "filter")
       empty_eq := rfl
       insert_eq := fun _ _ => rfl
       erase_eq := fun _ _ => rfl
       contains_eq := fun _ _ => rfl
       size_eq := fun _ => rfl
-      toArray_eq := fun _ => rfl)
+      toArray_eq := fun _ => rfl
+      fold_eq := fun _ _ _ => rfl
+      any_eq := fun _ _ => rfl
+      all_eq := fun _ _ => rfl
+      filter_eq := fun _ _ => rfl)
 
 open Lean in
 macro_rules

@@ -193,7 +193,9 @@ pub enum LeanTy {
     Proof,
     /// A universe: the parameter is a type.
     Sort,
-    Fun,
+    /// A function. The types of its arguments and of its result, when Lean said them: it
+    /// does not for a function whose type depends on an argument.
+    Fun(Option<(Vec<LeanTy>, Box<LeanTy>)>),
     Other,
 }
 
@@ -579,7 +581,13 @@ fn parse_lean_ty(json: &Json) -> Result<LeanTy, String> {
         Some("nat") => string(field(json, "value")?)?.parse().map_or(LeanTy::Other, LeanTy::Lit),
         Some("proof") => LeanTy::Proof,
         Some("sort") => LeanTy::Sort,
-        Some("fun") => LeanTy::Fun,
+        Some("fun") => LeanTy::Fun(match (json.get("params"), json.get("ret")) {
+            (Some(params), Some(ret)) => {
+                let params = arr(params)?.iter().map(parse_lean_ty).collect::<Result<_, _>>()?;
+                Some((params, Box::new(parse_lean_ty(ret)?)))
+            }
+            _ => None,
+        }),
         _ => LeanTy::Other,
     })
 }

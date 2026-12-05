@@ -176,7 +176,18 @@ partial def typeJson (ty : Expr) (params : Array Expr := #[]) : MetaM Json := do
         | _ => pure (Json.mkObj [("kind", "term")])
     return Json.mkObj [("kind", "const"), ("name", Json.str n.toString), ("args", Json.arr args)]
   | .sort .. => return Json.mkObj [("kind", "sort")]
-  | .forallE .. => return Json.mkObj [("kind", "fun")]
+  | .forallE .. =>
+    -- A function type: the types of its arguments and of its result, when no type among them
+    -- depends on an argument. One that does is a function all the same, with nothing said.
+    let rec arrow (ty : Expr) (args : Array Json) : MetaM (Option (Array Json × Json)) := do
+      match ← whnfR ty with
+      | .forallE _ d b _ =>
+        if b.hasLooseBVars then return none
+        arrow b (args.push (← typeJson d params))
+      | ret => return some (args, ← typeJson ret params)
+    match ← arrow ty #[] with
+    | some (args, ret) => return Json.mkObj [("kind", "fun"), ("params", Json.arr args), ("ret", ret)]
+    | none => return Json.mkObj [("kind", "fun")]
   | _ => return Json.mkObj [("kind", "other")]
 
 /--
@@ -191,12 +202,15 @@ def withSignature (d : IR.Decl) (k : Array Expr → Expr → MetaM α) : MetaM �
 
 def exportJson (d : IR.Decl) (exportName : Name) (model : Option Name := none) : MetaM Json := do
   withSignature d fun xs ret => do
+    -- The parameters that are types: the declaration is generic in them, and another
+    -- parameter's type names one by its place among them.
+    let generic ← xs.filterM fun x => do return (← whnf (← inferType x)).isSort
     let ps ← xs.mapM fun x => do
       let ld ← x.fvarId!.getDecl
       return Json.mkObj [
         -- A parameter that a macro wrote has a name with the macro's mark on it.
         ("name", Json.str ld.userName.eraseMacroScopes.toString),
-        ("type", ← typeJson ld.type),
+        ("type", ← typeJson ld.type generic),
         ("pp", Json.str (toString (← ppExpr ld.type)))]
     let doc := (← findDocString? (← getEnv) d.name).getD ""
     let range := (← findDeclarationRanges? d.name).map (·.selectionRange)
@@ -210,7 +224,7 @@ def exportJson (d : IR.Decl) (exportName : Name) (model : Option Name := none) :
       ("sym", Json.str (symOf d.name)),
       ("export", Json.str exportName.toString),
       ("params", Json.arr ps),
-      ("ret", ← typeJson ret),
+      ("ret", ← typeJson ret generic),
       ("retPp", Json.str (toString (← ppExpr ret))),
       ("model", match model with | some m => Json.str m.toString | none => Json.null),
       ("doc", Json.str doc)]
@@ -223,6 +237,10 @@ collected: those can be given a Rust definition.
 partial def collectTypes (ty : Expr) (acc : Array Name) : MetaM (Array Name) := do
   let ty ← whnfR ty
   if ← isProp ty then return acc
+  -- The type of a function that a declaration takes: what its arguments and result are.
+  if let .forallE _ d b _ := ty then
+    if b.hasLooseBVars then return acc
+    return ← collectTypes b (← collectTypes d acc)
   let mut acc := acc
   if let .const n _ := ty.getAppFn then
     let env ← getEnv
@@ -301,6 +319,9 @@ def signatureTypes (d : IR.Decl) (acc : Array Name) : MetaM (Array Name) := do
 partial def collectMaps (ty : Expr) (acc : Array Expr) : MetaM (Array Expr) := do
   let ty ← whnfR ty
   if ← isProp ty then return acc
+  if let .forallE _ d b _ := ty then
+    if b.hasLooseBVars then return acc
+    return ← collectMaps b (← collectMaps d acc)
   let mut acc := acc
   if (ty.isAppOf ``Std.HashMap || ty.isAppOf ``Std.HashSet) && !ty.hasFVar
       && !acc.contains ty then
@@ -348,6 +369,9 @@ def isOpaqueType (n : Name) : MetaM Bool := do
 partial def collectOpaques (ty : Expr) (acc : Array Name) : MetaM (Array Name) := do
   let ty ← whnfR ty
   if ← isProp ty then return acc
+  if let .forallE _ d b _ := ty then
+    if b.hasLooseBVars then return acc
+    return ← collectOpaques b (← collectOpaques d acc)
   let mut acc := acc
   if let .const n _ := ty then
     if !acc.contains n && (← isOpaqueType n) then
@@ -443,19 +467,23 @@ def modelOf? (env : Environment) (n : Name) : Option Name := do
   guard (head == model)
   let args := applied.getAppArgs
   -- What the function takes: types and instances, which Lean fills in, and then values, which
-  -- are written out. The values given have to be the parameters of `n`, and nothing else. A
-  -- declaration may take fewer than the function does, and is then the function all the same.
+  -- are written out. A declaration may take fewer values than the function does, and is then
+  -- the function all the same.
   let rec binders (type : Expr) (filled written : Nat) : Nat × Nat :=
     match type with
     | .forallE _ _ rest .default => binders rest filled (written + 1)
     | .forallE _ _ rest _ => binders rest (filled + 1) written
     | _ => (filled, written)
   let (filled, written) := binders (← env.find? model).type 0 0
-  guard (arity ≤ written && args.size == filled + arity)
-  -- The types and instances the function is used at: nothing in them is a parameter.
-  guard ((args.extract 0 filled).all fun a => !a.hasLooseBVars && !a.hasFVar && !a.hasMVar)
-  -- Then the parameters themselves, the first one first.
-  guard ((List.range arity).all fun i => args[filled + i]? == some (.bvar (arity - 1 - i)))
+  guard (filled ≤ args.size && args.size ≤ filled + written)
+  let passed (a : Expr) : Bool := a matches .bvar _
+  -- A type or an instance the function is used at is one the declaration fixes, with
+  -- nothing in it that is a parameter, or it is a parameter itself: a type that the
+  -- declaration is generic in. The values given are parameters, and nothing else.
+  guard ((args.extract 0 filled).all fun a => passed a || (!a.hasLooseBVars && !a.hasFVar && !a.hasMVar))
+  guard ((args.extract filled args.size).all passed)
+  -- Every parameter of the declaration is given to the function once, the first one first.
+  guard (args.filter passed == (Array.range arity).map fun i => .bvar (arity - 1 - i))
   return model
 
 /--

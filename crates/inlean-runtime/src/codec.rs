@@ -332,6 +332,30 @@ scalars! {
     Float32: f32 as f32, |v| v, |r| r;
 }
 
+/// A value of a type that a declaration bound to Rust is generic in, as [`crate::Generic`]:
+/// the Lean object, passed on as it is.
+pub struct Generic<'a>(PhantomData<&'a ()>);
+
+impl<'a> Codec for Generic<'a> {
+    type Rust = crate::Generic<'a>;
+    type Repr = Obj;
+
+    #[inline]
+    fn into_lean(value: crate::Generic<'a>) -> Value<Self> {
+        unsafe { Value::from_raw(value.into_raw()) }
+    }
+
+    #[inline]
+    fn to_lean(value: &crate::Generic<'a>) -> Value<Self> {
+        Self::into_lean(value.clone())
+    }
+
+    #[inline]
+    fn from_lean(value: Value<Self>) -> crate::Generic<'a> {
+        unsafe { crate::Generic::from_raw(value.into_raw()) }
+    }
+}
+
 /// Lean's `Unit`, where it is part of another type.
 pub struct Unit;
 

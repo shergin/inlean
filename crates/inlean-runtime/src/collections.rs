@@ -14,6 +14,10 @@
 //!
 //! What a Lean object holds for a collection is the collection, or an `Arc` of it where the
 //! block says `instantiate ... as Arc`. Each function takes either, as a [`Slot`].
+//!
+//! A function that Lean passes arrives as a closure, which takes the elements by reference:
+//! each call makes Lean values of them. A fold is generic in what it accumulates, as its Lean
+//! declaration is, and only passes it between the calls.
 
 use crate::Nat;
 use std::borrow::Borrow;
@@ -176,6 +180,34 @@ pub mod vec {
     pub fn of_array<S: Slot<Vec<T>>, T>(array: Vec<T>) -> S {
         S::of(array)
     }
+
+    pub fn foldl<S: Slot<Vec<T>>, T, B>(mut step: impl FnMut(B, &T) -> B, init: B, vec: &S) -> B {
+        vec.inner().iter().fold(init, |acc, element| step(acc, element))
+    }
+
+    pub fn any<S: Slot<Vec<T>>, T>(vec: &S, mut test: impl FnMut(&T) -> bool) -> bool {
+        vec.inner().iter().any(|element| test(element))
+    }
+
+    pub fn all<S: Slot<Vec<T>>, T>(vec: &S, mut test: impl FnMut(&T) -> bool) -> bool {
+        vec.inner().iter().all(|element| test(element))
+    }
+
+    pub fn filter<S: Slot<Vec<T>>, T>(mut vec: S, mut keep: impl FnMut(&T) -> bool) -> S {
+        vec.inner_mut().retain(|element| keep(element));
+        vec
+    }
+
+    pub fn map<S: Slot<Vec<T>>, T>(mut vec: S, mut change: impl FnMut(&T) -> T) -> S {
+        for element in vec.inner_mut() {
+            *element = change(element);
+        }
+        vec
+    }
+
+    pub fn find<S: Slot<Vec<T>>, T: Clone>(vec: &S, mut test: impl FnMut(&T) -> bool) -> Option<T> {
+        vec.inner().iter().find(|element| test(element)).cloned()
+    }
 }
 
 /// `VecDeque<T>`, whose model is the array of its elements from front to back.
@@ -240,6 +272,30 @@ pub mod vec_deque {
 
     pub fn of_array<S: Slot<VecDeque<T>>, T>(array: Vec<T>) -> S {
         S::of(array.into())
+    }
+
+    pub fn foldl<S: Slot<VecDeque<T>>, T, B>(mut step: impl FnMut(B, &T) -> B, init: B, deque: &S) -> B {
+        deque.inner().iter().fold(init, |acc, element| step(acc, element))
+    }
+
+    pub fn any<S: Slot<VecDeque<T>>, T>(deque: &S, mut test: impl FnMut(&T) -> bool) -> bool {
+        deque.inner().iter().any(|element| test(element))
+    }
+
+    pub fn all<S: Slot<VecDeque<T>>, T>(deque: &S, mut test: impl FnMut(&T) -> bool) -> bool {
+        deque.inner().iter().all(|element| test(element))
+    }
+
+    pub fn filter<S: Slot<VecDeque<T>>, T>(mut deque: S, mut keep: impl FnMut(&T) -> bool) -> S {
+        deque.inner_mut().retain(|element| keep(element));
+        deque
+    }
+
+    pub fn map<S: Slot<VecDeque<T>>, T>(mut deque: S, mut change: impl FnMut(&T) -> T) -> S {
+        for element in deque.inner_mut() {
+            *element = change(element);
+        }
+        deque
     }
 }
 
@@ -308,6 +364,24 @@ pub mod hash_map {
     pub fn values<S: Slot<HashMap<K, V>>, K, V: Clone>(map: &S) -> Vec<V> {
         map.inner().values().cloned().collect()
     }
+
+    /// The entries come in the order `to_array` lists them, which is the order of the model.
+    pub fn fold<S: Slot<HashMap<K, V>>, K, V, B>(mut step: impl FnMut(B, &K, &V) -> B, init: B, map: &S) -> B {
+        map.inner().iter().fold(init, |acc, (key, value)| step(acc, key, value))
+    }
+
+    pub fn any<S: Slot<HashMap<K, V>>, K, V>(map: &S, mut test: impl FnMut(&K, &V) -> bool) -> bool {
+        map.inner().iter().any(|(key, value)| test(key, value))
+    }
+
+    pub fn all<S: Slot<HashMap<K, V>>, K, V>(map: &S, mut test: impl FnMut(&K, &V) -> bool) -> bool {
+        map.inner().iter().all(|(key, value)| test(key, value))
+    }
+
+    pub fn filter<S: Slot<HashMap<K, V>>, K, V>(mut map: S, mut keep: impl FnMut(&K, &V) -> bool) -> S {
+        map.inner_mut().retain(|key, value| keep(key, value));
+        map
+    }
 }
 
 /// `HashSet<K>`, whose model is what it holds and the shape its order depends on. What
@@ -343,5 +417,22 @@ pub mod hash_set {
 
     pub fn to_array<S: Slot<HashSet<K>>, K>(set: S) -> Vec<K> {
         set.into_inner().into_iter().collect()
+    }
+
+    pub fn fold<S: Slot<HashSet<K>>, K, B>(mut step: impl FnMut(B, &K) -> B, init: B, set: &S) -> B {
+        set.inner().iter().fold(init, |acc, key| step(acc, key))
+    }
+
+    pub fn any<S: Slot<HashSet<K>>, K>(set: &S, mut test: impl FnMut(&K) -> bool) -> bool {
+        set.inner().iter().any(|key| test(key))
+    }
+
+    pub fn all<S: Slot<HashSet<K>>, K>(set: &S, mut test: impl FnMut(&K) -> bool) -> bool {
+        set.inner().iter().all(|key| test(key))
+    }
+
+    pub fn filter<S: Slot<HashSet<K>>, K>(mut set: S, mut keep: impl FnMut(&K) -> bool) -> S {
+        set.inner_mut().retain(|key| keep(key));
+        set
     }
 }

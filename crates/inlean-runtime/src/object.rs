@@ -877,6 +877,39 @@ pub unsafe fn apply(f: Obj, args: &[Obj]) -> Obj {
     }
 }
 
+/// A Lean function that a declaration bound to Rust was given: a closure, and a reference
+/// to it.
+pub struct Function(Obj);
+
+impl Function {
+    /// # Safety
+    /// `raw` is a closure of this runtime, and the caller owns a reference to it. A value
+    /// that only stands in for a function Lean holds, and is not dropped, may wrap any.
+    #[inline(always)]
+    pub unsafe fn from_raw(raw: Obj) -> Function {
+        Function(raw)
+    }
+
+    /// Calls the function with `arguments`, which it takes over, and gives what it returns.
+    ///
+    /// # Safety
+    /// `arguments` are the objects the function takes, as many as it takes and each a value
+    /// of the type it expects, and the caller owns a reference to each.
+    #[inline]
+    pub unsafe fn call(&self, arguments: &[Obj]) -> Obj {
+        // Applying a closure gives up a reference to it, and this one is kept.
+        inc(self.0);
+        apply(self.0, arguments)
+    }
+}
+
+impl Drop for Function {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe { dec(self.0) };
+    }
+}
+
 /// Gives up a reference to closure `f` whose stored arguments were just copied out: the
 /// copies become owners of the arguments.
 unsafe fn take_stored(f: Obj, stored: &[Obj]) {

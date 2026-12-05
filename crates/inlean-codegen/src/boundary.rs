@@ -154,6 +154,16 @@ pub(crate) fn collection(name: &str) -> Option<(&'static str, usize)> {
     }
 }
 
+/// Whether `ty` is or mentions a type that a declaration is generic in.
+fn generic(ty: &LeanTy) -> bool {
+    match ty {
+        LeanTy::Param(_) => true,
+        LeanTy::Const(_, args) => args.iter().any(generic),
+        LeanTy::Fun(Some((params, ret))) => params.iter().any(generic) || generic(ret),
+        _ => false,
+    }
+}
+
 /// The definition of `name` when it is a foreign type: a type the snippet defines that the
 /// crate has a Rust value stand for. The Lean definition is then a model, which proofs are
 /// about and which only the declarations bound to Rust functions may use: at run time the
@@ -182,6 +192,14 @@ pub(crate) fn held_problem(ty: &LeanTy, module: &Module) -> Option<String> {
     let LeanTy::Const(name, args) = ty else { return None };
     if collection(name).is_some() {
         let short = name.trim_start_matches("Inlean.");
+        // The Rust type of a collection is that of its elements, which a type the
+        // declaration is generic in does not have.
+        if args.iter().any(generic) {
+            return Some(format!(
+                "a `{short}` of a type the declaration is generic in has no Rust type; \
+                 a declaration bound to Rust takes a collection at the types it was instantiated at"
+            ));
+        }
         let key = args.first().filter(|_| matches!(short, "HashMap" | "HashSet"));
         // The Rust collection compares and hashes the Rust value of a key, so that has to
         // agree with equality in Lean, which only a type derived from its structure is known to.
@@ -329,7 +347,16 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
     let rt = cx.rt;
     let (name, args) = match ty {
         // In a type's definition, a parameter is a generic parameter with a codec to match.
-        LeanTy::Param(index) => return Some(Mapping { rust: format!("T{index}"), codec: format!("C{index}") }),
+        LeanTy::Param(index) if cx.container.is_some() => {
+            return Some(Mapping { rust: format!("T{index}"), codec: format!("C{index}") });
+        }
+        // In the signature of a declaration bound to Rust, it is a type the Rust function is
+        // generic in: a Lean value that the function can pass on and cannot look inside.
+        // The lifetime is that of the function that stands between Lean's code and the
+        // Rust function, which is what makes the value the call's own.
+        LeanTy::Param(_) => {
+            return Some(Mapping { rust: format!("{rt}::Generic<'a>"), codec: format!("{rt}::codec::Generic<'a>") });
+        }
         LeanTy::Const(name, args) => (name.as_str(), args),
         _ => return None,
     };
@@ -443,6 +470,10 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
 fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
     let Context { rt, module, .. } = cx;
     let Mapping { rust, codec } = map_default(ty, cx, false)?;
+    if let LeanTy::Param(_) = ty {
+        // A value of a type that Lean's code does not know either: an object, whatever it is.
+        return Some(Surface { param: rust.clone(), owned: rust, ir: Ty::TObj, codec, passing: Passing::Value });
+    }
     let LeanTy::Const(name, args) = ty else { return None };
     let (ir, passing) = match (name.as_str(), args.len()) {
         (name, 0) if scalar(name).is_some() => (scalar(name)?.1, Passing::Value),
