@@ -34,8 +34,10 @@ translator.
 ## Spelled today
 
 Rejected today, by name: types with parameters that are not types, indexed types, proof
-fields, thunks, IO, map keys that hold a float or a map, and any primitive not yet in the
-runtime.
+fields, thunks, IO, map keys that hold a float or a map, map keys that are or hold a type
+the crate names in `Cargo.toml`, opaque types with parameters, an opaque type at the
+boundary that `Cargo.toml` gives no Rust type, a Rust type named for a Lean type that is not
+opaque, and any primitive not yet in the runtime.
 
 ---
 

@@ -48,8 +48,10 @@ something is `impl inlean::Pass<T>`, with `T` the Rust type: the value, which mo
 Lean, or a reference, which is copied. A `String`, `Vec<u8>` or `Vec<f64>` moves without a copy
 at any depth, in both directions. A type Lean passes as a scalar, such as an enumeration,
 crosses as that scalar. A crate picks its own type for a Lean type with an `inlean::Primitive`
-named under `[package.metadata.inlean.types]` in its `Cargo.toml`. Conversions are the `Codec`
-types of `inlean-runtime`.
+named under `[package.metadata.inlean.types]` in its `Cargo.toml`. A value of the crate's own
+that Lean only carries crosses untouched: the block declares `opaque Name : Type`, the crate
+names the Rust type under `[package.metadata.inlean.opaque]`, and the Rust value itself moves
+into Lean and back out. Conversions are the `Codec` types of `inlean-runtime`.
 
 ---
 

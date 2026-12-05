@@ -56,6 +56,8 @@ Works today, end to end:
   limbs, nested freely; and any Lean type as a Rust type the crate names in its `Cargo.toml`.
   A parameter that may own something is `impl Pass<T>`: the value, which moves into Lean, or a
   reference, which is copied.
+- Opaque types: a type the block declares `opaque Name : Type` stands for a Rust type the
+  crate names in its `Cargo.toml`, and Lean carries the Rust value itself, unconverted.
 
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
@@ -261,6 +263,14 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   conversion to Rust is the last of these, which is why a string or a byte array can leave
   Lean without a copy. The object is allocated like any other: a string or an array object
   is 32 bytes and comes from the per-thread pool.
+- **External objects** hold a value of a type the runtime does not know: the Rust value of an
+  opaque type (see Opaque types). The tag is 254, the one Lean uses for objects foreign to its
+  runtime. The header is followed by a pointer to a class, which knows how to free the object
+  and drop the value, and then the value; the header's `other` byte gives the class's
+  offset, so freeing finds it without knowing the type. It is the generic held object of
+  strings and arrays with the class added, allocated like any other object. A type aligned to
+  more than 8 bytes, such as one holding a `u128`, does not fit the pool's blocks and gets a
+  block of its own from the system allocator.
 - A debug build counts live objects per thread (`live_objects()`), so tests can assert that a
   call leaves nothing behind.
 
@@ -283,6 +293,7 @@ The types in an export's signature are what "seamless" means in practice.
 | `Std.HashMap κ α`, `Std.HashSet κ` | `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
 | a primitive type the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the primitive's `Rust` type | `T` |
+| an opaque type of the block that the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the named Rust type | `T` |
 
 A parameter follows one rule. A scalar and a `BitVec` word are the Rust type itself, since
 they are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`, since a
@@ -344,12 +355,15 @@ What is copied and what is moved:
   snippet, from and to an array of entries, built from Lean's own `ofArray` and `toArray`. The
   Rust side converts through them. Keys must be `Eq + Hash` in Rust. Generated types derive
   both unless they hold a float or a map; a key type that cannot be hashed is rejected with a
-  message that says so.
+  message that says so, and so is a key type that is or holds a type the crate names in
+  `Cargo.toml`, which may not be `Eq + Hash`.
 - A type that Lean passes as a scalar crosses as that scalar, with no box: an enumeration (an
   inductive type whose constructors have no fields), a structure that Lean represents as its
   one field when that field is a scalar, and a primitive type of the crate whose Lean type is
   one of these or a scalar. As an element of an array, or a field of a polymorphic type, it
   is boxed, as Lean boxes it.
+- A value of an opaque type is not converted at all: the object holds the Rust value itself,
+  which moves in and moves back out (see Opaque types).
 
 ### Cost of a crossing
 
@@ -377,6 +391,10 @@ depth.
 | `Nat`, 2^100, by reference | 4.2 | 4.2 |
 | `List Nat`, 64 small numbers | 982 | 680 |
 | `Std.HashMap String Nat`, 16 entries | 3900 | 2765 |
+| an opaque type holding a `String`, 64 bytes, by value | not possible | 14 |
+| the same, by reference | not possible | 43 |
+| an opaque `Rc<String>`, by value | not possible | 2.1 |
+| an opaque `[u8; 1024]`, by value | not possible | 126 |
 
 Three costs did not change, for reasons outside the conversions:
 
@@ -384,6 +402,10 @@ Three costs did not change, for reasons outside the conversions:
 - A list costs one object per element, because that is what a Lean list is.
 - A map or set goes through an array of pairs and Lean's own constructors, because the place
   of an entry depends on Lean's hash of its key.
+
+An opaque value costs one object each way and no conversion. What the object holds is the value
+itself, so a large value kept inline is copied into the object and out again: 1024 bytes cost
+126 ns where an `Rc` of the same data costs 2 ns. A large opaque value belongs behind a pointer.
 
 ### Wide integers
 
@@ -485,6 +507,61 @@ formula that comes to about eight times a native fixed-width library.
 foreign type, not a primitive one, and returns when that mechanism exists. With it a 256-bit
 wrapping add took about 46 ns, against 74 ns for `BitVec`, and the swap formula about 252 ns.
 
+### Opaque types
+
+A primitive type is converted into Lean's own representation. An opaque type is not converted
+at all: Lean carries a Rust value it cannot look inside, such as a handle, a parsed URL or an
+`Arc` of the program's state. The block declares the type in plain Lean, `opaque Url : Type`,
+and the crate names its Rust type under `[package.metadata.inlean.opaque]`:
+
+```toml
+"Url" = "crate::Url"
+```
+
+The key is the name of the Lean type, the value the path of the Rust type, starting with
+`crate::` or `::`. A generic type is named through a type alias of the crate
+(`pub type SharedConfig = Arc<Config>;`, then `"Config" = "crate::SharedConfig"`). No trait
+is implemented and no code is written. A parameter is `impl Pass<T>` like any other; a result,
+an element and a field are `T`. A structure or inductive type of the block may have a field of
+an opaque type, and its Rust definition gets a field of the Rust type. The codec is
+`codec::Opaque<T>`.
+
+**Why it is sound.** Lean has no way to look inside a value of a type declared
+`opaque Name : Type`, and no way to make one. The type has no constructors and no eliminator,
+the kernel does not unfold it, and it has no `Inhabited` instance. The routes around that
+(`sorry`, `unsafe`, `unsafeCast`, `@[implemented_by]`, `@[extern]`, a proof as a parameter) are
+already rejected by the trust policy or by the boundary. Lean's compiler passes such a value as
+an object (`tobj`), and compiled code only passes it on, takes another reference to it and
+gives references up (checked against Lean 4.36.0). Code that cannot inspect a value cannot
+depend on what it is, so a theorem about a function over an opaque type holds for every Rust
+value of the named type. The driver reports which types of the block are opaque
+(`collectOpaques` in `Driver.lean`), and the generator refuses a Rust type named for a Lean type
+that is not: a Rust value may only stand for a type Lean cannot look inside.
+
+**Representation and cost.** The value sits in an external object (see Objects). By value it
+moves in, and it moves back out when nothing else in Lean refers to it, so a value that went in
+comes back as the same value, with no clone. A value passed by reference is cloned. The cost
+is one small object each way. A value that Lean holds in two places comes out as one moved
+value and one clone. When Lean gives up the last reference to a value it did not return, the
+Rust value is dropped at that point.
+
+**Requirements.** The Rust type is `Clone`, because Lean may hold one value in several places
+and each must become a Rust value of its own; a type that cannot or should not be cloned goes
+in an `Rc` or an `Arc`. It is `'static`. As a field of a generated struct or enum it must also
+be `Debug` and `PartialEq`, since the generated type derives `Clone`, `Debug` and `PartialEq`;
+it does not derive `Eq` or `Hash`, and an opaque type cannot be a map key.
+
+**Errors.** An opaque type in an exported signature or in a field of a generated type with no
+Rust type in `Cargo.toml` fails the build and says what to add. A Rust type named for a Lean
+type there that is not opaque in the block fails the build. A path that does not start with
+`crate::` or `::` fails the build. A Rust type that is not `Clone` is reported by rustc (the
+trait bound `T: Clone` is not satisfied) at the macro.
+
+**Limits.** The type must be declared in the block itself and have no parameters:
+`opaque Handle (α : Type) : Type` cannot cross. Since nothing can make a value in Lean, the type
+has no `Inhabited` instance, so `xs[i]!` and `get!` over such values are Lean errors; `xs[i]?`
+or pattern matching is used instead. Lean cannot compare, hash or print an opaque value.
+
 ### Maps
 
 `Std.HashMap` is Lean's own verified implementation, translated like any other code. It cannot
@@ -583,6 +660,12 @@ The policy applies to every declaration of a block that has a source range:
 | `unsafe`, `@[implemented_by]` | what runs is not what the proofs are about |
 | `@[extern]`, `@[init]` | nothing to translate |
 
+Opaque types add nothing to what is trusted. A Rust value stands only for a type the block
+declares `opaque Name : Type`, which Lean code has no way to look inside or to make, so a
+theorem about a function over it holds whatever the Rust value is. What the runtime does with
+such a value, holding it, sharing it and dropping it, is part of the runtime that is trusted
+already (see Opaque types).
+
 `partial def` is accepted: it runs as written and nothing can be proved about it. A block can
 run arbitrary code at build time (`#eval`), as any proc macro can. Lean's bundled `leanchecker`
 could replay a block through the kernel as a paranoid mode; not planned yet.
@@ -639,8 +722,8 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
-   enums, generic types, `Int`, `List`, byte and float arrays, maps and sets, `BitVec`, and
-   primitive types the crate chooses.
+   enums, generic types, `Int`, `List`, byte and float arrays, maps and sets, `BitVec`,
+   primitive types the crate chooses, and opaque types.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 

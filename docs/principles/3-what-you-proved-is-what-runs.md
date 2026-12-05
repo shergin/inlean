@@ -61,7 +61,10 @@ Trusted, beyond Lean itself: the IR-to-Rust translator (`inlean-codegen`), the r
 (`inlean-runtime`: objects, `Nat`, `Int`, strings, arrays, closures), and the conversions
 at the boundary. No standard data structure is implemented with a Rust type at the moment:
 the first two, `Inlean.Map` and `Inlean.UInt`, were removed on 2026-12-04 until foreign
-types exist. `Std.HashMap` is Lean's own verified code, translated like any other.
+types exist. `Std.HashMap` is Lean's own verified code, translated like any other. Opaque
+types add nothing to the trusted part: Lean code cannot look inside or make a value of a type
+declared `opaque Name : Type`, so a theorem about it holds for every Rust value that stands
+for it, and the generator refuses a Rust type for any Lean type that is not opaque.
 `bv_decide` and `native_decide` trust Lean's compiler, so they are rejected unless the
 using crate sets `trust-compiler = true` under `[package.metadata.inlean]` in its
 `Cargo.toml`, where a reviewer sees it.
