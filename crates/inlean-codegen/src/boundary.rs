@@ -84,7 +84,7 @@ struct Mapping {
     codec: String,
 }
 
-/// A Lean type as it is written, which is how `Cargo.toml` names the type a bridge is for.
+/// A Lean type as it is written, which is how `Cargo.toml` names the type a primitive is for.
 fn written(ty: &LeanTy) -> String {
     match ty {
         LeanTy::Const(name, args) => {
@@ -106,13 +106,14 @@ fn written(ty: &LeanTy) -> String {
     }
 }
 
-/// The bridge the crate chose for `ty`: the path of a type that implements `Bridge`.
-fn bridge<'a>(ty: &LeanTy, module: &'a Module) -> Option<&'a str> {
-    if module.bridges.is_empty() || !matches!(ty, LeanTy::Const(..)) {
+/// The primitive type the crate chose for `ty`: the path of a type that implements
+/// `Primitive`.
+fn primitive<'a>(ty: &LeanTy, module: &'a Module) -> Option<&'a str> {
+    if module.primitives.is_empty() || !matches!(ty, LeanTy::Const(..)) {
         return None;
     }
     let name = written(ty);
-    module.bridges.iter().find(|(lean, _)| *lean == name).map(|(_, path)| path.as_str())
+    module.primitives.iter().find(|(lean, _)| *lean == name).map(|(_, path)| path.as_str())
 }
 
 /// The Rust type of a `BitVec` or an `Inlean.UInt` of this width: an unsigned integer of the same size, or
@@ -128,16 +129,16 @@ fn word(width: &LeanTy) -> Option<String> {
 /// The Rust type and codec of a Lean type, or `None` for a type that cannot cross yet.
 /// `on_heap` says that the value is already behind a pointer and needs no `Box`.
 fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
-    let Some(path) = bridge(ty, cx.module) else { return map_default(ty, cx, on_heap) };
+    let Some(path) = primitive(ty, cx.module) else { return map_default(ty, cx, on_heap) };
     let rt = cx.rt;
     let default = map_default(ty, cx, true)?;
     Some(Mapping {
-        rust: format!("<{path} as {rt}::Bridge>::Rust"),
+        rust: format!("<{path} as {rt}::Primitive>::Rust"),
         codec: format!("{rt}::codec::Via<{}, {path}>", default.codec),
     })
 }
 
-/// [`map`] for a type the crate has no bridge for.
+/// [`map`] for a type that keeps inlean's own Rust type.
 fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
     let rt = cx.rt;
     let plain = |rust: String| Some(Mapping { codec: format!("{rt}::codec::Plain<{rust}>"), rust });
@@ -224,7 +225,7 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
 pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> Option<Surface> {
     let cx = Context { rt, module, unique, container: None };
     let default = surface_default(ty, cx)?;
-    if bridge(ty, module).is_none() {
+    if primitive(ty, module).is_none() {
         return Some(default);
     }
     // The crate's own type, by value or by reference as the caller has it.
@@ -239,7 +240,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
     })
 }
 
-/// [`surface`] for a type the crate has no bridge for.
+/// [`surface`] for a type that keeps inlean's own Rust type.
 fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
     let Context { rt, module, .. } = cx;
     let Mapping { rust, codec } = map_default(ty, cx, false)?;
@@ -454,7 +455,7 @@ fn hashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> bool {
     let (name, args) = match ty {
         LeanTy::Param(_) => return true,
         // Nothing is known about a type the crate brought.
-        LeanTy::Const(..) if bridge(ty, module).is_some() => return false,
+        LeanTy::Const(..) if primitive(ty, module).is_some() => return false,
         LeanTy::Const(name, args) => (name.as_str(), args),
         _ => return false,
     };
@@ -511,7 +512,7 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
         })?;
         let name = snake_case(&field.name);
         let name = if is_plain_identifier(&name) { name } else { format!("field{i}") };
-        let scalar = match bridge(&field.ty, cx.module) {
+        let scalar = match primitive(&field.ty, cx.module) {
             Some(_) => None,
             None => scalar_of(&field.ty).map(|(_, _, to_ir, from_ir)| (to_ir, from_ir)),
         };

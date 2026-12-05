@@ -294,8 +294,8 @@ pub struct Module {
     /// The exported functions and everything they reach, standard library included.
     pub decls: Vec<Decl>,
     /// The crate's choice of Rust types: a Lean type as it is written, and the path of the
-    /// type that implements `Bridge` for it. Not from Lean; empty until the caller sets it.
-    pub bridges: Vec<(String, String)>,
+    /// type that implements `Primitive` for it. Not from Lean; empty until the caller sets it.
+    pub primitives: Vec<(String, String)>,
 }
 
 impl Module {
@@ -324,7 +324,7 @@ impl Module {
                 .collect::<Result<_, String>>()?,
             None => Vec::new(),
         };
-        Ok(Module { types, adapters, exports, decls, bridges: Vec::new() })
+        Ok(Module { types, adapters, exports, decls, primitives: Vec::new() })
     }
 }
 

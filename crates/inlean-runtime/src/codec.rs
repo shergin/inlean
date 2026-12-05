@@ -329,17 +329,18 @@ impl<W: Word> Codec for BitVec<W> {
     }
 }
 
-/// A Rust type of your choice in place of the one inlean gives a Lean type.
+/// A primitive type of your own: a Rust type of your choice in place of the one inlean gives
+/// a Lean type.
 ///
-/// Signatures and generated types then use [`Bridge::Rust`], with no conversion left to the
-/// caller. The trait is implemented for a marker type, so the Rust type can come from any
+/// Signatures and generated types then use [`Primitive::Rust`], with no conversion left to
+/// the caller. The trait is implemented for a marker type, so the Rust type can come from any
 /// crate. To have a 256-bit integer of a library stand for `BitVec 256`:
 ///
 /// ```
 /// # #[derive(Clone, Copy)] pub struct U256([u64; 4]);
-/// pub struct U256Bridge;
+/// pub struct U256Primitive;
 ///
-/// impl inlean_runtime::Bridge for U256Bridge {
+/// impl inlean_runtime::Primitive for U256Primitive {
 ///     type Lean = [u64; 4]; // what inlean uses for `BitVec 256`
 ///     type Rust = U256;
 ///
@@ -357,9 +358,9 @@ impl<W: Word> Codec for BitVec<W> {
 ///
 /// ```toml
 /// [package.metadata.inlean.types]
-/// "BitVec 256" = "crate::U256Bridge"
+/// "BitVec 256" = "crate::U256Primitive"
 /// ```
-pub trait Bridge {
+pub trait Primitive {
     /// The Rust type inlean gives the Lean type by default.
     type Lean;
     /// The type to use instead.
@@ -370,17 +371,17 @@ pub trait Bridge {
     fn from_lean(value: Self::Lean) -> Self::Rust;
 }
 
-/// The Lean type of codec `C` as the Rust type the bridge `B` chose.
-pub struct Via<C, B>(PhantomData<(C, B)>);
+/// The Lean type of codec `C` as the Rust type the primitive `P` chose.
+pub struct Via<C, P>(PhantomData<(C, P)>);
 
-impl<C: Codec, B: Bridge<Lean = C::Rust>> Codec for Via<C, B> {
-    type Rust = B::Rust;
+impl<C: Codec, P: Primitive<Lean = C::Rust>> Codec for Via<C, P> {
+    type Rust = P::Rust;
 
-    fn to_lean(value: &B::Rust) -> Obj {
-        C::to_lean(&B::to_lean(value))
+    fn to_lean(value: &P::Rust) -> Obj {
+        C::to_lean(&P::to_lean(value))
     }
 
-    unsafe fn from_lean(object: Obj) -> B::Rust {
-        B::from_lean(C::from_lean(object))
+    unsafe fn from_lean(object: Obj) -> P::Rust {
+        P::from_lean(C::from_lean(object))
     }
 }

@@ -1,0 +1,16 @@
+[package]
+name = "inlean-primitive"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# Primitive types are crate-wide, so they live in a crate of their own: `Nat` and `BitVec 256` keep
+# their default types in `inlean-e2e`.
+[package.metadata.inlean.types]
+"BitVec 256" = "crate::U256Primitive"
+"Nat" = "crate::BigPrimitive"
+"Point" = "::inlean_primitive::PointPrimitive"
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }

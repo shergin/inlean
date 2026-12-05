@@ -46,13 +46,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "inlean-bridge"
-version = "0.0.0"
-dependencies = [
- "inlean",
-]
-
-[[package]]
 name = "inlean-codegen"
 version = "0.1.0"
 dependencies = [
@@ -73,6 +66,13 @@ name = "inlean-macros"
 version = "0.1.0"
 dependencies = [
  "inlean-codegen",
+]
+
+[[package]]
+name = "inlean-primitive"
+version = "0.0.0"
+dependencies = [
+ "inlean",
 ]
 
 [[package]]

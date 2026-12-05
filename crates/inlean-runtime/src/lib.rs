@@ -27,7 +27,7 @@ mod types;
 pub mod uint;
 
 pub use object::*;
-pub use codec::{Bridge, Codec};
+pub use codec::{Codec, Primitive};
 pub use types::{FromLean, Int, Nat, ParseIntError, ParseNatError, ToLean, TooLarge};
 
 /// Resolves the name of a function of Lean's C runtime, such as `lean_nat_add`, to the Rust

@@ -1,17 +1,17 @@
-//! End-to-end tests of `inlean::Bridge`: this crate's `Cargo.toml` names its own types for
+//! End-to-end tests of `inlean::Primitive`: this crate's `Cargo.toml` names its own types for
 //! `BitVec 256`, `Nat` and a structure of the block, standing in for a third-party library.
 //! The assertions are in `tests/`.
 
-// Lets `Cargo.toml` name a bridge by an absolute path, as it would one of another crate.
-extern crate self as inlean_bridge;
+// Lets `Cargo.toml` name a primitive by an absolute path, as it would one of another crate.
+extern crate self as inlean_primitive;
 
 /// A 256-bit unsigned integer as a library would have it: four limbs, least significant first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct U256(pub [u64; 4]);
 
-pub struct U256Bridge;
+pub struct U256Primitive;
 
-impl inlean::Bridge for U256Bridge {
+impl inlean::Primitive for U256Primitive {
     type Lean = [u64; 4];
     type Rust = U256;
 
@@ -34,9 +34,9 @@ impl Big {
     }
 }
 
-pub struct BigBridge;
+pub struct BigPrimitive;
 
-impl inlean::Bridge for BigBridge {
+impl inlean::Primitive for BigPrimitive {
     type Lean = inlean::Nat;
     type Rust = Big;
 
@@ -56,9 +56,9 @@ pub struct Pt {
     pub y: i64,
 }
 
-pub struct PointBridge;
+pub struct PointPrimitive;
 
-impl inlean::Bridge for PointBridge {
+impl inlean::Primitive for PointPrimitive {
     type Lean = lean::Point;
     type Rust = Pt;
 
@@ -72,5 +72,5 @@ impl inlean::Bridge for PointBridge {
 }
 
 pub mod lean {
-    inlean::lean_file!("lean/bridge.lean");
+    inlean::lean_file!("lean/primitive.lean");
 }

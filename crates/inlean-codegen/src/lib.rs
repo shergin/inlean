@@ -51,7 +51,7 @@ pub struct Options {
     /// proofs trust only its kernel.
     pub trust_compiler: bool,
     /// Rust types of the crate's choice: a Lean type as it is written, such as `BitVec 256`,
-    /// and the path of the type that implements `Bridge` for it.
+    /// and the path of the type that implements `Primitive` for it.
     pub types: Vec<(String, String)>,
 }
 
@@ -151,7 +151,7 @@ impl Options {
             if !rooted || !plain {
                 return Err(format!(
                     "Cargo.toml gives `{path}` as the Rust type for `{lean}`; \
-                     write the path of a type that implements `inlean::Bridge`, starting with `crate::` or `::`"
+                     write the path of a type that implements `inlean::Primitive`, starting with `crate::` or `::`"
                 ));
             }
         }
@@ -240,10 +240,10 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options
     }
     // Reading and translating the IR recurse once per nesting level of the Lean code. A thread
     // with a large stack makes deep nesting a non-issue, whatever stack the caller runs on.
-    let (module_name, runtime, bridges) = (module_name.to_owned(), runtime.to_owned(), options.types.clone());
+    let (module_name, runtime, primitives) = (module_name.to_owned(), runtime.to_owned(), options.types.clone());
     let translate = move || {
         let mut module = ir::Module::from_json(&report.result).map_err(|e| format!("cannot read Lean's output: {e}"))?;
-        module.bridges = bridges;
+        module.primitives = primitives;
         Ok(emit::emit(&module, &module_name, &runtime))
     };
     let translated: Result<_, String> = std::thread::Builder::new()

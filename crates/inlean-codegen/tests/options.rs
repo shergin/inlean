@@ -93,15 +93,15 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 /// `[package.metadata.inlean.types]`: Lean types as written, quoted keys with spaces and
 /// dots, in every TOML spelling of the table.
 #[test]
-fn bridge_types() {
+fn primitive_types() {
     assert!(types("").is_empty());
     assert!(types("[package.metadata.inlean]\ntrust-compiler = true\n").is_empty());
-    let header = "[package.metadata.inlean.types]\n\"BitVec 256\" = \"crate::U256Bridge\"\nNat = \"::big::NatBridge\"\n";
-    assert_eq!(types(header), pairs(&[("BitVec 256", "crate::U256Bridge"), ("Nat", "::big::NatBridge")]));
+    let header = "[package.metadata.inlean.types]\n\"BitVec 256\" = \"crate::U256Primitive\"\nNat = \"::big::NatPrimitive\"\n";
+    assert_eq!(types(header), pairs(&[("BitVec 256", "crate::U256Primitive"), ("Nat", "::big::NatPrimitive")]));
     // A dotted Lean name stays one key when quoted.
     assert_eq!(
-        types("[package.metadata.inlean.types]\n\"Std.HashMap String Nat\" = 'crate::Bridge'\n"),
-        pairs(&[("Std.HashMap String Nat", "crate::Bridge")])
+        types("[package.metadata.inlean.types]\n\"Std.HashMap String Nat\" = 'crate::Primitive'\n"),
+        pairs(&[("Std.HashMap String Nat", "crate::Primitive")])
     );
     // Runs of spaces in the Lean type count as one.
     assert_eq!(types("[package.metadata.inlean.types]\n\"BitVec   256\" = \"crate::B\"\n"), pairs(&[("BitVec 256", "crate::B")]));
@@ -123,15 +123,15 @@ fn bridge_types() {
 /// A path that is not rooted, or not a plain path, is rejected before Lean runs, with a
 /// message that names the Lean type and the path.
 #[test]
-fn bridge_paths_are_checked() {
+fn primitive_paths_are_checked() {
     use inlean_codegen::Failure;
-    for path in ["U256Bridge", "self::U256Bridge", "super::B", "crate::B<u8>", "crate:: B", "", "crate::B;", "std::B"] {
+    for path in ["U256Primitive", "self::U256Primitive", "super::B", "crate::B<u8>", "crate:: B", "", "crate::B;", "std::B"] {
         let options = Options { types: vec![("BitVec 256".into(), path.into())], ..Options::default() };
         match inlean_codegen::expand("def x : Nat := 1", "m", "::inlean::__rt", &options) {
             Err(Failure::Rejected(diagnostics)) => {
                 let message = &diagnostics[0].message;
                 assert!(message.contains(&format!("`{path}`")) && message.contains("`BitVec 256`"), "{path}: {message}");
-                assert!(message.contains("starting with `crate::` or `::`"), "{path}: {message}");
+                assert!(message.contains("implements `inlean::Primitive`, starting with `crate::` or `::`"), "{path}: {message}");
             }
             Err(Failure::Unavailable(e)) => panic!("{path}: Lean was needed: {e}"),
             Ok(_) => panic!("{path} was accepted"),
