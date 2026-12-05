@@ -3,14 +3,9 @@
 This page covers adding inlean to a crate, getting Lean, build time, committing the results of a
 crate's blocks, and the environment variables.
 
-Add it from crates.io with `cargo add inlean`, or with `inlean = "0.1"` under `[dependencies]`
+Add it from crates.io with `cargo add inlean`, or with `inlean = "0.2"` under `[dependencies]`
 in `Cargo.toml`. It needs Rust 1.88 or later and a macOS or Linux build host, x86-64 or ARM64.
 CI tests it on macOS ARM64 and Linux x86-64; macOS x86-64 and Linux ARM64 have not been run.
-
-The release on crates.io is 0.1.0. This guide describes `main`, which is ahead of it:
-parameters that take a value or a reference, `BitVec`, a crate's own types, opaque and foreign
-types, Rust functions in a block and the collections of `import Inlean` are not in 0.1.0. Until
-the next release they need `inlean = { git = "https://github.com/shergin/inlean" }`.
 
 Lean is needed by the author of a block, not by everyone who builds it: a crate that commits
 its results (see [Committed results](#committed-results)) builds with no Lean at all. The

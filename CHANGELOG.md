@@ -1,0 +1,100 @@
+# Changelog
+
+## 0.2.0
+
+### Added
+
+- `BitVec w` crosses the boundary: as `u8`, `u16`, `u32`, `u64` or `u128` for those widths, and
+  as `[u64; w/64]` for any other multiple of 64. Other widths fail the build. `Nat` converts
+  from and to 64-bit limbs (`Nat::from_limbs`, `to_limbs`, `[u64; N]`). See [types at the
+  boundary](docs/guide/types.md#bitvec).
+- A crate's own types: a type that implements `inlean::Primitive` and is named under
+  `[package.metadata.inlean.types]` stands for a Lean type everywhere, such as a 256-bit
+  integer for `BitVec 256`. See [your own types](docs/guide/primitive-types.md).
+- Opaque types: a block declares `opaque Name : Type`, the crate names a Rust type for it under
+  `[package.metadata.inlean.opaque]`, and the Rust value crosses unconverted. See [opaque
+  types](docs/guide/opaque-types.md).
+- Rust functions in a block: an `@[extern]` declaration runs the Rust function that the crate
+  names under `[package.metadata.inlean.trusted]`, and its Lean body is the model that proofs
+  use. The docs of each export that reaches it say so. See [Rust functions in a
+  block](docs/guide/rust-functions.md).
+- Foreign types: a structure or inductive type of the block named under
+  `[package.metadata.inlean.foreign]` is held as a Rust value, with its Lean definition as the
+  model. See [foreign types](docs/guide/foreign-types.md).
+- Rust's `Vec`, `VecDeque`, `HashMap` and `HashSet` in a block, with `import Inlean`: held as
+  the Rust collections, their operations run Rust's code, and proofs use models in Lean. A
+  block declares the element types of each with `instantiate`, and `instantiate ... as Arc`
+  holds the collection in an `Arc`. See [collections](docs/guide/collections.md).
+- A declaration bound to a Rust function can take a Lean function, which the Rust function
+  receives as a closure, and can be generic in a type. The collections gain `foldl` (`fold` on
+  a map or a set), `any`, `all`, `filter`, `map` and `find?`. See [functions as
+  arguments](docs/guide/rust-functions.md#functions-as-arguments) and [operations that take a
+  function](docs/guide/collections.md#operations-that-take-a-function).
+- A reference to an opaque or foreign value or to a collection of `import Inlean`, passed to an
+  exported function, is lent for the call instead of cloned. See [passing
+  arguments](docs/guide/types.md#passing-arguments).
+- `inlean::Generic`, the type rustc names when a trusted function is not generic in a type its
+  declaration is generic in.
+- The guide, under [`docs/guide/`](docs/guide/README.md), which holds the reference that was in
+  the README.
+- CI runs the runtime's tests under Miri.
+
+### Changed
+
+- Breaking: a parameter of an exported function that may own something is `impl Pass<T>`,
+  which takes the value, moved in, or a reference, copied or lent. In 0.1.0 these were `&[T]`
+  for an array or list, `&HashMap` and `&HashSet` for a map or set, `&` the generated type for
+  a structure or inductive type, `impl Into<String>` for a string, and `impl Into<Vec<u8>>` and
+  `impl Into<Vec<f64>>` for `ByteArray` and `FloatArray`. `Pass` also takes a `&str` for a
+  `String`, a slice or an array for a `Vec`, and `Box`, `&Rc`, `&Arc` and `Cow` forms. `Nat` and
+  `Int` parameters are unchanged. See [passing
+  arguments](docs/guide/types.md#passing-arguments).
+- Breaking: `inlean` exports `Generic`, `Int`, `Nat`, `ParseIntError`, `ParseNatError`, `Pass`,
+  `Primitive` and `TooLarge`. `FromLean` and `ToLean` are gone; the conversions are internal to
+  the runtime.
+- Breaking: stored results are format 6, and results committed to `.inlean/` by 0.1.0
+  (format 2) are not read.
+- `@[extern]` fails the build only when the crate does not name the Rust function for it.
+- `Nat` and `Int` are `Send` and `Sync`. Each holds a number of its own, so a clone of a number
+  too large for the pointer bits copies its limbs.
+- A `String`, `Vec<u8>` or `Vec<f64>` given by value moves into Lean without a copy at any
+  depth, and a result moves out where nothing else in Lean refers to it.
+- A block over fixed-width scalars, enumerations and structures that Lean represents as one
+  scalar field expands to Rust with no `unsafe`.
+- A big number is one allocation, and objects of up to 128 bytes are recycled through a
+  per-thread pool.
+
+### Removed
+
+- `Inlean.Map`. Use `Inlean.HashMap` with `instantiate HashMap K V`. It lists its entries in
+  the order the Rust map does, not in insertion order, and its model says nothing about that
+  order. It has no `insertMany`, `mapValues`, `modify`, `alter`, `toList` or `ofList`. Proofs
+  use simp lemmas down to a `content` of type `Std.HashMap` instead of a list of entries. It
+  crosses unconverted as a `HashMap<K, V>`.
+
+### Fixed
+
+- Scratch files are named uniquely per call, not per process. Blocks checked on several threads
+  of one process raced on the driver file the first time it was written.
+
+### Upgrading from 0.1
+
+1. Change the dependency to `inlean = "0.2"`.
+2. Call sites that pass `&[T]`, `&vec`, `&map`, `&str` or a reference to a generated type
+   compile unchanged. Arguments that `Into` accepted and `Pass` does not need a change: a
+   `char` or `Box<str>` for a `String` (`.to_string()`), a `&str` or `String` for a `ByteArray`
+   (`.as_bytes()`, `.into_bytes()`), and a `&mut` slice (`&*`).
+3. Remove uses of `inlean::FromLean` and `inlean::ToLean`. The conversions are internal now; a
+   type of the crate's own takes part through `inlean::Primitive`.
+4. Replace `Inlean.Map` with `Inlean.HashMap`, add an `instantiate HashMap K V` line for each
+   pair of key and value types, and rewrite proofs that depended on insertion order or on the
+   list model.
+5. If the crate commits `.inlean/`, delete the directory and write it again with
+   `INLEAN_VENDOR=1 cargo build`, which needs Lean 4.36.0.
+
+## 0.1.0 - 2026-12-04
+
+First release. Lean 4.36.0 in a Rust file with `lean!` and `lean_file!`, checked at compile
+time and translated to Rust: scalars, `Nat` and `Int`, strings, arrays and lists, `Option`,
+pairs, `Except`, `Std.HashMap` and `Std.HashSet`, `Inlean.Map`, generated structs and enums, and
+results committed to `.inlean/`.

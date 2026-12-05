@@ -219,7 +219,11 @@ Trusted, not checked: `crate::mul_div` runs for `mulDiv`.
 
 An `@[extern]` declaration that `Cargo.toml` does not name fails the build. [Rust functions in a
 block](https://github.com/shergin/inlean/blob/main/docs/guide/rust-functions.md) has the rules
-and how to test such a function against its model.
+and how to test such a function against its model. Such a declaration can also take a Lean
+function, which the Rust function receives as a closure, and be generic in a type ([functions
+as arguments](https://github.com/shergin/inlean/blob/main/docs/guide/rust-functions.md#functions-as-arguments)).
+The collections build `fold`, `any`, `all`, `filter`, `map` and `find?` on it ([operations that
+take a function](https://github.com/shergin/inlean/blob/main/docs/guide/collections.md#operations-that-take-a-function)).
 
 ### Your own types
 
@@ -255,17 +259,6 @@ so a new block resolves in the editor after the first `cargo check`.
 
 ```sh
 cargo add inlean
-```
-
-That gives 0.1.0 from crates.io, which has the core: scalars, `Nat` and `Int`, strings, arrays
-and lists, `Option`, pairs, `Except`, `Std.HashMap` and `Std.HashSet`, generated structs and
-enums, and committed results. Newer than 0.1.0, and on `main` until the next release:
-parameters that take a value or a reference, `BitVec`, a crate's own types, opaque and foreign
-types, Rust functions in a block, and the collections of `import Inlean`. To use them now:
-
-```toml
-[dependencies]
-inlean = { git = "https://github.com/shergin/inlean" }
 ```
 
 inlean needs Rust 1.88 or later and a macOS or Linux build host, x86-64 or ARM64. It needs Lean
@@ -350,6 +343,8 @@ what else is missing.
   a user of inlean gets, in five outcomes, and how trade-offs between them are decided.
 - [DESIGN.md](https://github.com/shergin/inlean/blob/main/DESIGN.md): how the pieces work,
   the measurements, and the known gaps.
+- [The changelog](https://github.com/shergin/inlean/blob/main/CHANGELOG.md): what changed in
+  each release, and how to upgrade.
 
 ## License
 
