@@ -808,6 +808,64 @@ fn main() {
     bench_loop(m, "HashMap Nat UInt64 small insert from empty", LOOP, || (), |()| lean::map_nat_insert(&small_keys));
     bench_loop(m, "HashMap Nat UInt64 2 limbs insert from empty", LOOP, || (), |()| lean::map_nat_insert(&wide_keys));
 
+    // Operations that take a function, per element, each next to what a block did without
+    // them. The collections are lent, except to `filter`, which takes its own.
+    let evens = |v: &[u64]| v.iter().copied().filter(|x| x % 2 == 0).collect::<Vec<_>>();
+    let even_map = |m: &HashMap<String, u64>| m.iter().filter(|(_, v)| *v % 2 == 0).map(|(k, v)| (k.clone(), *v)).collect::<HashMap<_, _>>();
+    for v in [&numbers16, &numbers4k] {
+        let sum = v.iter().sum::<u64>();
+        assert_eq!(lean::vec_fold_sum(v), sum);
+        assert_eq!(lean::array_fold_sum(v), sum);
+        assert_eq!(lean::vec_filter_even(v.clone()), evens(v));
+        assert_eq!(lean::vec_filter_even_rebuilt(v.clone()), evens(v));
+        assert_eq!(lean::array_filter_even(v.clone()), evens(v));
+    }
+    for v in [&strings, &strings4k] {
+        let length = Nat::from(v.iter().map(|s| s.chars().count() as u64).sum::<u64>());
+        assert_eq!(lean::vec_strings_fold_length(v), length);
+        assert_eq!(lean::vec_strings_length_by_index(v), length);
+    }
+    for map in [&map16, &map4k] {
+        let sum = map.values().sum::<u64>();
+        assert_eq!(lean::map_fold_sum(map), sum);
+        assert_eq!(lean::map_strings_list_once(map), sum);
+        assert_eq!(lean::std_fold_sum(map), sum);
+        assert_eq!(lean::map_filter_even(map.clone()), even_map(map));
+        assert_eq!(lean::map_filter_even_rebuilt(map.clone()), even_map(map));
+        assert_eq!(lean::std_filter_even(map.clone()), even_map(map));
+    }
+    let mut functions = Vec::new();
+    let f = &mut functions;
+    for v in [&numbers16, &numbers4k] {
+        let len = v.len();
+        bench_loop(f, &format!("Vec UInt64 {len} foldl (+), by ref"), len, || (), |()| lean::vec_fold_sum(v));
+        bench_loop(f, &format!("Vec UInt64 {len} sum by v[i], by ref"), len, || (), |()| lean::vec_sum(v));
+        bench_loop(f, &format!("Array UInt64 {len} foldl (+), by ref"), len, || (), |()| lean::array_fold_sum(v));
+    }
+    for v in [&strings, &strings4k] {
+        let len = v.len();
+        bench_loop(f, &format!("Vec String {len} x 32 B foldl length, by ref"), len, || (), |()| lean::vec_strings_fold_length(v));
+        bench_loop(f, &format!("Vec String {len} x 32 B length by v[i], by ref"), len, || (), |()| lean::vec_strings_length_by_index(v));
+    }
+    for map in [&map16, &map4k] {
+        let len = map.len();
+        bench_loop(f, &format!("HashMap String UInt64 {len} fold, sum, by ref"), len, || (), |()| lean::map_fold_sum(map));
+        bench_loop(f, &format!("HashMap String UInt64 {len} toArray, foldl, by ref"), len, || (), |()| lean::map_strings_list_once(map));
+        bench_loop(f, &format!("Std.HashMap String UInt64 {len} fold, sum, by ref"), len, || (), |()| lean::std_fold_sum(map));
+    }
+    for v in [&numbers16, &numbers4k] {
+        let len = v.len();
+        bench_loop(f, &format!("Vec UInt64 {len} filter, by value"), len, || v.clone(), lean::vec_filter_even);
+        bench_loop(f, &format!("Vec UInt64 {len} toArray, filter, ofArray, by value"), len, || v.clone(), lean::vec_filter_even_rebuilt);
+        bench_loop(f, &format!("Array UInt64 {len} filter, by value"), len, || v.clone(), lean::array_filter_even);
+    }
+    for map in [&map16, &map4k] {
+        let len = map.len();
+        bench_loop(f, &format!("HashMap String UInt64 {len} filter, by value"), len, || map.clone(), lean::map_filter_even);
+        bench_loop(f, &format!("HashMap String UInt64 {len} toArray, filter, ofArray, by value"), len, || map.clone(), lean::map_filter_even_rebuilt);
+        bench_loop(f, &format!("Std.HashMap String UInt64 {len} filter, by value"), len, || map.clone(), lean::std_filter_even);
+    }
+
     print_rows("case", &rows);
     println!();
     print_rows(&format!("foreign level, per iteration of a {LOOP}-step loop in Lean"), &loops);
@@ -826,4 +884,6 @@ fn main() {
     print_rows("collections held as Arc (indented) against held as themselves", &arcs);
     println!();
     print_rows("numbers: Nat beside UInt64", &nums);
+    println!();
+    print_rows("functions as arguments, per element", &functions);
 }

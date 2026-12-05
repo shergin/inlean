@@ -330,6 +330,28 @@ types, which are converted on the way in whichever way they are passed.
   for h : i in [0:xs.size] do sum := sum + xs[i]
   return sum
 
+-- Operations that take a function, each next to what a block wrote before they existed: a sum
+-- by index, a listing folded in Lean, a collection rebuilt from a filtered listing.
+@[export vec_fold_sum] def vecFoldSum (v : Vec UInt64) : UInt64 := v.foldl (· + ·) 0
+@[export array_fold_sum] def arrayFoldSum (xs : Array UInt64) : UInt64 := xs.foldl (· + ·) 0
+@[export vec_strings_fold_length] def vecStringsFoldLength (v : Vec String) : Nat := v.foldl (fun n s => n + s.length) 0
+@[export vec_strings_length_by_index] def vecStringsLengthByIndex (v : Vec String) : Nat := Id.run do
+  let mut n := 0
+  for h : i in [0:v.size] do n := n + v[i].length
+  return n
+@[export map_fold_sum] def mapFoldSum (m : HashMap String UInt64) : UInt64 := m.fold (fun acc _ v => acc + v) 0
+@[export std_fold_sum] def stdFoldSum (m : Std.HashMap String UInt64) : UInt64 := m.fold (fun acc _ v => acc + v) 0
+@[export vec_filter_even] def vecFilterEven (v : Vec UInt64) : Vec UInt64 := v.filter (· % 2 == 0)
+@[export vec_filter_even_rebuilt] def vecFilterEvenRebuilt (v : Vec UInt64) : Vec UInt64 :=
+  Vec.ofArray (v.toArray.filter (· % 2 == 0))
+@[export array_filter_even] def arrayFilterEven (xs : Array UInt64) : Array UInt64 := xs.filter (· % 2 == 0)
+@[export map_filter_even] def mapFilterEven (m : HashMap String UInt64) : HashMap String UInt64 :=
+  m.filter (fun _ v => v % 2 == 0)
+@[export map_filter_even_rebuilt] def mapFilterEvenRebuilt (m : HashMap String UInt64) : HashMap String UInt64 :=
+  HashMap.ofArray (m.toArray.filter (·.2 % 2 == 0))
+@[export std_filter_even] def stdFilterEven (m : Std.HashMap String UInt64) : Std.HashMap String UInt64 :=
+  m.filter (fun _ v => v % 2 == 0)
+
 -- Reads through a lent parameter of a trusted function.
 @[extern "label_size"] opaque Label.size (l : @& Label) : UInt64
 @[export label_size] def labelSize (l : Label) : UInt64 := l.size
