@@ -94,13 +94,15 @@ Rust programs already use:
 Nested types use the result form, so `Array (Option String)` is `Vec<Option<String>>`. Lean
 names the error type of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`.
 
-`impl Pass<T>` takes the value or a reference to it. A value of type `T` moves into Lean; a
-`&T` is copied, and the caller keeps its value. It also takes a `Box<T>`, a `&Box<T>`, a
-`&Rc<T>`, a `&Arc<T>` or a `Cow<T>`. For `String` it takes a `&str` or a `Cow<str>`, and for
-`Vec<E>` a `&[E]`, a `&[E; N]`, an `[E; N]` or a `Cow<[E]>`. So `f("text")`, `f(&words)`,
-`f(&[a, b])` and `f(&job)` all work. These forms apply to the argument as a whole, not to what
-it contains: an array of `&str` is not a `Vec<String>`, and is passed as
-`["a", "b"].map(String::from)`.
+`impl Pass<T>` takes the value or a reference to it. A value of type `T` moves into Lean. A
+`&T` of a converted type is copied; a value that Lean holds unconverted, of an opaque or a
+foreign type or a collection of `import Inlean`, is lent for the call instead (see
+[Opaque types](#opaque-types)). Either way the caller keeps its value. It also takes a
+`Box<T>`, a `&Box<T>`, a `&Rc<T>`, a `&Arc<T>` or a `Cow<T>`. For `String` it takes a `&str`
+or a `Cow<str>`, and for `Vec<E>` a `&[E]`, a `&[E; N]`, an `[E; N]` or a `Cow<[E]>`. So
+`f("text")`, `f(&words)`, `f(&[a, b])` and `f(&job)` all work. These forms apply to the
+argument as a whole, not to what it contains: an array of `&str` is not a `Vec<String>`, and is
+passed as `["a", "b"].map(String::from)`.
 
 A `String`, `Vec<u8>` or `Vec<f64>` given by value becomes Lean's string or array without a
 copy, also inside a `Vec`, an `Option`, a tuple, a `Result` or a generated type. A result is
@@ -327,11 +329,19 @@ itself. A structure of the block may have a field of an opaque type, and its Rus
 a field of the Rust type.
 
 Nothing is converted: the Rust value itself sits in a Lean object. A value given by value moves
-in, and comes back out as the same value, with no clone; a value given by reference is cloned.
-The cost is one small object each way. The object holds the value itself, so a large value is
-copied into the object and back; it belongs in a `Box`, an `Rc` or an `Arc`. A value that Lean
-holds in two places comes out as one moved value and one clone. When Lean gives up the last
-reference to a value it does not return, the Rust value is dropped there.
+in, and comes back out as the same value, with no clone. A value given by reference, as a `&T`,
+a `&Box<T>`, a `&Rc<T>` or a `&Arc<T>`, is lent: for the length of the call Lean has an object
+that stands for the caller's value, and nothing is cloned when the call starts. Code that only
+reads the value, a trusted function that takes it with `@&` included, reads the caller's own. A
+clone is made where Lean needs a value of its own: when the value is passed to a function that
+takes it, such as a trusted function without `@&` or an operation that changes a collection,
+and when the lent value comes back out of the call, alone or inside the result. Lean never
+changes the caller's value or moves out of it. Types that are converted, such as `String`, an
+array or a generated struct, are copied from a reference. The cost is one small object each
+way. The object holds the value itself, so a large value is copied into the object and back; it
+belongs in a `Box`, an `Rc` or an `Arc`. A value that Lean holds in two places comes out as one
+moved value and one clone. When Lean gives up the last reference to a value it does not return,
+the Rust value is dropped there.
 
 The Rust type must be `Clone` and `'static`. Lean may hold one value in several places, and
 each becomes a Rust value of its own; a type that cannot or should not be cloned goes in an
@@ -550,11 +560,12 @@ fn main() {
 The key is the name of the Lean type, the value the path of the Rust type, starting with
 `crate::` or `::`; a generic type is named through a type alias of the crate. At run time a
 `Counter` is a Lean object that holds a `crate::Counter`, exactly as for an opaque type:
-nothing is converted, a parameter is `impl Pass<Counter>`, and a result is a
-`Counter`. `incr_value` is proved about the model, and holds for the program if the three
-functions do what their models say. `Counter::incr` checks for overflow because the model's
-`Nat` never wraps: it may stop where the model goes on, but it must not return another
-number. An `Inhabited` instance made from a bound declaration, as above, lets `cs[i]!` work.
+nothing is converted, a parameter is `impl Pass<Counter>`, which lends a `&Counter` for the
+call, and a result is a `Counter`. `incr_value` is proved about the model, and holds for the
+program if the three functions do what their models say. `Counter::incr` checks for overflow
+because the model's `Nat` never wraps: it may stop where the model goes on, but it must not
+return another number. An `Inhabited` instance made from a bound declaration, as above, lets
+`cs[i]!` work.
 
 Each of these rules is a build error when broken:
 
@@ -691,9 +702,12 @@ turn, so a later entry for a key replaces an earlier one.
 On the Rust side a parameter is `impl Pass<HashMap<String, u64>>` and a result is a
 `HashMap<String, u64>`, as for an opaque type. A collection given by value moves into the Lean
 object and back out, so `restock` changes the caller's map in place and returns it, with
-nothing copied. A collection given by reference, as in `total(&prices, &order)`, is cloned on
-the way in. The other forms `impl Pass<Vec<T>>` takes apply too, so `f(&[1, 2, 3])` works for a
-`Vec UInt32` parameter.
+nothing copied. A collection given by reference, as in `total(&prices, &order)`, is lent, as an
+opaque value is. `total` reads the map where it lies; `order.toArray` takes the `Vec`, so the
+lent `Vec` is cloned there. An operation that takes a lent collection, such as `insert` or
+`toArray`, and a lent collection that comes back out of the call, clone it at that point. The
+other forms `impl Pass<Vec<T>>` takes apply too, so `f(&[1, 2, 3])` works for a `Vec UInt32`
+parameter; a slice is copied into a new `Vec`, since there is no `Vec` to lend.
 
 **What can be proved.** `Vec α` and `VecDeque α` are modelled by the array of their elements,
 front to back, in a field `items`. Simp lemmas rewrite each operation to it (`items_push`,
@@ -808,8 +822,6 @@ Each of these is a build error:
 Limits:
 
 - No `Nat` or `Int` inside a collection yet; use a fixed-width integer.
-- A collection passed to an export by reference is cloned. By value it moves and costs
-  nothing.
 - Reading an element converts it from the Rust value: nothing to do for a number, a copy of
   the bytes for a `String`. `toArray`, `keys`, `values` and a `for` loop convert every element,
   each time. `toArray` and a `for` loop take the collection, so one over a collection that the
@@ -851,8 +863,9 @@ A collection of elements has two forms with the same Rust type: a collection of
 `import Inlean` (see [Collections](#collections)), and Lean's own `Array`, `List`,
 `Std.HashMap` and `Std.HashSet`, which are converted at the boundary.
 
-- A collection of `import Inlean` crosses as one small object each way, whatever its size, and
-  a function that takes one by value and returns it changes it in place. Inside Lean each
+- A collection of `import Inlean` crosses as one small object each way, whatever its size. A
+  function that takes one by value and returns it changes it in place, and one that is lent a
+  collection and only reads it copies nothing. Inside Lean each
   operation is a call of Rust's code, reading an element converts it, and only the operations
   listed above exist. The Rust functions are inlean's trusted code, tested against their
   models.

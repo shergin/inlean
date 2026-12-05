@@ -45,10 +45,11 @@ supported type, and compare both directions with what Lean itself computes.
 integers. `Array` and `List` are `Vec`. `Except` is `Result`. `Std.HashMap` and `Std.HashSet`
 are the `std` collections. `BitVec w` is `uN` or `[u64; w/64]`. A parameter that may own
 something is `impl inlean::Pass<T>`, with `T` the Rust type: the value, which moves into
-Lean, or a reference, which is copied. A `String`, `Vec<u8>` or `Vec<f64>` moves without a copy
-at any depth, in both directions. A type Lean passes as a scalar, such as an enumeration,
-crosses as that scalar. A crate picks its own type for a Lean type with an `inlean::Primitive`
-named under `[package.metadata.inlean.types]` in its `Cargo.toml`. A value of the crate's own
+Lean, or a reference, which is copied, or lent to the call when Lean holds the value
+unconverted. A `String`, `Vec<u8>` or `Vec<f64>` moves without a copy at any depth, in both
+directions. A type Lean passes as a scalar, such as an enumeration, crosses as that scalar.
+A crate picks its own type for a Lean type with an `inlean::Primitive` named under
+`[package.metadata.inlean.types]` in its `Cargo.toml`. A value of the crate's own
 that Lean only carries crosses untouched: the block declares `opaque Name : Type`, the crate
 names the Rust type under `[package.metadata.inlean.opaque]`, and the Rust value itself moves
 into Lean and back out. A structure or inductive type of a block can also stand for a value of

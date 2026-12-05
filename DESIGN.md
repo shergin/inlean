@@ -56,7 +56,7 @@ Works today, end to end:
   `Option α` as `Option<T>`, pairs as tuples, `BitVec w` as an unsigned integer or 64-bit
   limbs, nested freely; and any Lean type as a Rust type the crate names in its `Cargo.toml`.
   A parameter that may own something is `impl Pass<T>`: the value, which moves into Lean, or a
-  reference, which is copied.
+  reference, which is copied, or lent when Lean holds the type unconverted.
 - Opaque types: a type the block declares `opaque Name : Type` stands for a Rust type the
   crate names in its `Cargo.toml`, and Lean carries the Rust value itself, unconverted.
 - Trusted functions and foreign types: an `@[extern]` declaration of the block runs a Rust
@@ -282,6 +282,15 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   strings and arrays with the class added, allocated like any other object. A type aligned to
   more than 8 bytes, such as one holding a `u128`, does not fit the pool's blocks and gets a
   block of its own from the system allocator.
+- **Lent objects** stand for an external value without holding it: the header is followed by
+  the address of a value that belongs to the caller of an exported function, who lends it for
+  the call (`Lent` in `object.rs`, made by `lend_external`). The tag is 253, which Lean's
+  runtime uses for `IO.Ref` and `ST.Ref`; inlean's runtime has no primitive that makes a
+  reference cell, so no block's code has one. Lean's code
+  treats a lent object as any external value: it shares it and gives it up. The two places
+  that read an external value look at the tag first: `external` follows the address, and the
+  codec never takes the value out of a lent object, since the value is not the object's to
+  give. Freeing a lent object frees the object only; the value stays with its owner.
 - A debug build counts live objects per thread (`live_objects()`), so tests can assert that a
   call leaves nothing behind.
 
@@ -316,13 +325,13 @@ where `T` is the type of the result column. Nested types use that form
 Rust names it last; the generated signature follows Rust.
 
 `inlean::Pass<T>` is public. It is implemented for `T`, which moves into Lean, and for `&T`,
-which is copied. It is also implemented for `Box<T>`, `&Box<T>`, `&Rc<T>`, `&Arc<T>` and
-`Cow<'_, T>`; for `&str` and `Cow<'_, str>` when `T` is `String`; and for `&[E]`, `&[E; N]`,
-`[E; N]` and `Cow<'_, [E]>` when `T` is `Vec<E>`. A call written against a borrowed signature,
-such as `f(&words)`, `f(&[a, b])`, `f("text")` or `f(&job)`, therefore compiles, and passing
-the value is how a caller moves it. The forms apply to the argument as a whole: inside a
-`Vec`, a tuple or an `Option` the elements are the owned type, so an array of `&str` is not a
-`Vec<String>`.
+which is copied, or lent where the codec can lend (see below). It is also implemented for
+`Box<T>`, `&Box<T>`, `&Rc<T>`, `&Arc<T>` and `Cow<'_, T>`; for `&str` and `Cow<'_, str>` when
+`T` is `String`; and for `&[E]`, `&[E; N]`, `[E; N]` and `Cow<'_, [E]>` when `T` is `Vec<E>`. A
+call written against a borrowed signature, such as `f(&words)`, `f(&[a, b])`, `f("text")` or
+`f(&job)`, therefore compiles, and passing the value is how a caller moves it. The forms apply
+to the argument as a whole: inside a `Vec`, a tuple or an `Option` the elements are the owned
+type, so an array of `&str` is not a `Vec<String>`.
 
 The direction is interoperation with the types Rust programs already use, so several Lean
 types share one Rust type: `Array` and `List` are both `Vec`, and `ByteArray` and
@@ -339,13 +348,34 @@ object, `Obj`, or the unboxed scalar Lean uses for it), and three safe conversio
 - `to_lean(&Rust) -> Value<Self>`, for a value that stays with the caller. A copy.
 - `from_lean(Value<Self>) -> Rust`. What nothing else refers to is taken out, the rest copied.
 
+A fourth, `lent(&Rust) -> Value<Self>`, is `unsafe` and hidden: the Lean value of a value that
+the caller of an exported function passed by reference. By default it is `to_lean`. The codec
+of a held type, `Opaque<T>`, makes a lent object instead (see Objects), so nothing is copied
+when the call starts. `Opaque::from_lean` takes the value out only when the object is
+exclusive and not lent; from a lent object it clones. So a clone is made exactly where Lean
+needs a value of its own: where an operation takes the value without `@&` (`insert`, `push`,
+a trusted function), and where the lent value comes back out in the result. Code that only
+reads it, through `@&`, reads the caller's value. The caller's value is never changed or moved
+out of.
+
 `Value<C>` is a Lean value together with its type and the one reference its holder owns.
-Dropping it releases the reference. That is what makes the conversions safe functions. The
-one unsafe claim at the boundary is `Value::from_raw`, where a wrapper states what the Lean
-function returned. A wrapper whose block uses only scalars makes its result with the safe
-`Value::from_scalar` instead, and has no `unsafe`. A parameter of the form `impl Pass<T>`
-becomes a `Value` through `into_lean` or `to_lean`, chosen by the form of the argument. A
-conversion of a primitive type of the crate may panic; it leaves no Lean object behind, since
+Dropping it releases the reference. That is what makes the conversions safe functions. A
+wrapper makes two unsafe claims. One is `Value::from_raw`, where it states what the Lean
+function returned; a wrapper whose block uses only scalars makes its result with the safe
+`Value::from_scalar` instead. The other is `Pass::lend`, also hidden, through which a parameter
+of a type Lean holds unconverted becomes a `Value`: `into_lean` for a value given up, and
+`Codec::lent` for a reference (`&T`, `&Box<T>`, `&Rc<T>`, `&Arc<T>`). The wrapper calls it in
+an `unsafe` block, which claims that every reference Lean takes to the value is given up
+before the argument's borrow ends. The claim holds because the
+argument's borrow lasts at least until the wrapper returns, and the wrapper converts what Lean
+returned before it returns, so a lent value in the result comes out as a clone; and Lean keeps
+nothing from one call to the next but constants, which are closed terms and cannot contain an
+argument. A panic that unwinds through the generated code leaks the objects in its frames, lent
+ones included, and a leaked object is never read again. The block is written only for a
+parameter whose codec is `codec::Opaque`, the one that lends. Every other `impl Pass<T>`
+parameter goes through the safe `Pass::pass`, which converts, so a wrapper over numbers,
+strings and the block's own structures makes no such claim.
+A conversion of a primitive type of the crate may panic; it leaves no Lean object behind, since
 what was made so far is held by `Value`s or a guard and released as the panic unwinds.
 
 What is copied and what is moved:
@@ -353,7 +383,7 @@ What is copied and what is moved:
 - A `String`, `Vec<u8>` or `Vec<f64>` given by value becomes the Lean object without a copy,
   because the runtime keeps exactly that Rust value inside the object (see Objects). This
   holds at any depth: inside a `Vec`, an `Option`, a pair, a `Result`, a struct or an enum. A
-  value given by reference is copied.
+  value given by reference is copied, a `&str` or a slice included.
 - A result is taken apart by the rule Lean's own compiled code follows: an object that
   nothing else in Lean refers to is taken, so its fields and its buffer move out and a string
   that went in by value comes back in the same buffer; an object that is still shared is
@@ -375,8 +405,10 @@ What is copied and what is moved:
   one of these or a scalar. As an element of an array, or a field of a polymorphic type, it
   is boxed, as Lean boxes it.
 - A value of an opaque type is not converted at all: the object holds the Rust value itself,
-  which moves in and moves back out (see Opaque types). So is a collection of `import Inlean`
-  (see Collections).
+  which moves in and moves back out (see Opaque types). So is a value of a foreign type and a
+  collection of `import Inlean` (see Collections). Given by reference, as `&T`, `&Box<T>`,
+  `&Rc<T>` or `&Arc<T>`, such a value is lent for the call. Only the argument as a whole is
+  lent: a `&Vec<Url>` for an `Array Url` is converted, and each element is cloned.
 
 ### Cost of a crossing
 
@@ -464,9 +496,8 @@ nothing is made or freed between calls; median nanoseconds.
 | `Vec<u64>`, 4,096 numbers | 2 to 12 | 30,700 |
 
 A collection of the library crosses in about 10 ns at any size: the object that holds it is
-made and freed, and nothing in it is touched. Passed by reference it is cloned on the way in,
-which costs what the clone costs: 0.5 µs for the map of 16 entries and 120 µs for the one of
-4,096.
+made and freed, and nothing in it is touched. A collection passed by reference is lent, which
+costs the same; the numbers for that are further down.
 
 Then the work inside Lean, per step of a loop in one exported call:
 
@@ -501,6 +532,25 @@ A map that a function takes and returns is changed in place: a count costs 72 ns
 16 entries and 74 in one of 65,536. When the code keeps the old map, each step clones it,
 579 ns at 16 entries against 212 for Lean's map, which copies its table and shares its keys,
 and 1.9 ms at 65,536.
+
+With a reference lent, a call that only reads costs what the reading costs, at any size; median
+nanoseconds per call:
+
+| Call | Lent | By value | Lean's own, by reference |
+| --- | --- | --- | --- |
+| one `getD` in a `HashMap<String, u64>` of 16 entries | 59 | 254 | 2,190 |
+| the same, 4,096 entries | 60 | 45,800 | 589,000 |
+| `size` of a `Vec<String>` of 4,096 strings | 10 | 52,000 | 142,000 |
+| a sum by index over a `Vec<u64>` of 4,096, per element | 5.0 | 5.5 | 14.7 |
+| a trusted function reading an opaque `String` holder | 7 | 18 | |
+
+By value, the call here ends with Lean freeing the collection it was given, which is what the
+middle column measures; a collection that is passed back does not pay it. Lean's own
+collection is converted from the reference, entry by entry. A function that changes a lent map
+clones it once, 0.5 µs at 16 entries and 119 µs at 4,096, where the same change to a map passed
+by value and passed back costs 56 ns. A function that returns a lent value costs what it did
+before lending, since the clone moved from the way in to the way out, and about 5 ns more
+for a value as small as a counter.
 
 ### Wide integers
 
@@ -639,8 +689,10 @@ and foreign types), and the message for a name in the wrong table says which one
 
 **Representation and cost.** The value sits in an external object (see Objects). By value it
 moves in, and it moves back out when nothing else in Lean refers to it, so a value that went in
-comes back as the same value, with no clone. A value passed by reference is cloned. The cost
-is one small object each way. A value that Lean holds in two places comes out as one moved
+comes back as the same value, with no clone. A value passed by reference is lent: Lean gets a
+lent object that points at the caller's value (see Objects and the boundary), reads it there,
+and clones it only where an operation takes it or it comes back out. The cost is one small
+object each way. A value that Lean holds in two places comes out as one moved
 value and one clone. When Lean gives up the last reference to a value it did not return, the
 Rust value is dropped at that point.
 
@@ -982,7 +1034,7 @@ paths and says how many of their arguments are element types; the rest are insta
 
 - `map_default` gives the Rust type `::std::collections::HashMap<K, V>` from the result forms
   of the element types, and the codec `codec::Opaque<...>` over it; `surface_default` passes it
-  as an object, by value or by reference (`impl Pass<T>`);
+  as an object, by value or by reference (`impl Pass<T>`), and a reference is lent;
 - `crossing` visits the element types, so a structure inside a collection gets its Rust
   definition, and stops at the collection;
 - `held_problem` checks the key rule above and then `counted`: an element type that is or holds
@@ -1240,9 +1292,9 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   a Lean object with a count that is not atomic. The fix is for `Nat` and `Int` to own their
   object outright, so that they are `Send` and `Sync`; a large number passed by reference would
   then be copied.
-- A collection passed to an export by reference is cloned, as every opaque and foreign value
-  is. The fix is to lend the caller's value to the call without a copy, which is sound because
-  nothing a call returns can still point at it; it would help every held type.
+- A `&str` or a slice passed for a converted type is copied in: a `&str` becomes a new Lean
+  string and a `&[T]` a new array. A Lean string or array owns its buffer, so a borrowed one
+  cannot stand in for it the way a lent object stands for a held value.
 - Reading an element of a collection converts it: free for a number, a copy of the bytes for a
   `String`, since the collection holds Rust values and cannot hand out a share of a Lean
   object. `toArray`, `keys`, `values` and `for` convert every element, and `toArray` and `for`
@@ -1339,6 +1391,9 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   `live_objects()` as one object for each instantiation whose `empty` was used.
 - Lean reports a missing `LawfulBEq` once for each declaration an `instantiate` writes, all at
   the `instantiate` line.
+- Lean 4.36.0's `lean.h` gives tag 253 to reference cells (`LeanRef`, behind `IO.Ref` and
+  `ST.Ref`) and 254 to external objects. The runtime implements no primitive that makes a
+  reference cell, so 253 is free for its lent objects.
 - Unstable in proc macros as of rustc 1.100: `Span::join`, `Literal::subspan`, `Diagnostic`,
   tracked paths. Hence token-range spans via a spanned `compile_error!`, and `include_bytes!` to
   track `lean_file!` inputs.
