@@ -457,3 +457,68 @@ mod held_in_arc {
         }
     }
 }
+
+// The same scripts over collections of `Nat` and `Int` (`lean/numbers.lean`), with numbers on
+// both sides of 2^63 and 2^64.
+
+mod numbers {
+    use super::*;
+    use inlean::{Int, Nat};
+    use inlean_collections::numbers as block;
+
+    /// `mkNat` of the block: `b` when it is even, and `b * 2^64 + b` otherwise.
+    fn mk_nat(b: u64) -> Nat {
+        if b % 2 == 0 {
+            Nat::from(b)
+        } else {
+            Nat::from_limbs(&[b, b])
+        }
+    }
+
+    /// `mkInt` of the block: `-b` when `b` is even, and `mkNat b` otherwise.
+    fn mk_int(b: u64) -> Int {
+        if b % 2 == 0 {
+            Int::from(-(b as i128))
+        } else {
+            Int::from(mk_nat(b))
+        }
+    }
+
+    #[test]
+    fn a_vec_of_nats() {
+        for (start, steps) in scripts(21) {
+            let start: Vec<Nat> = start.iter().map(|&b| mk_nat(b.wrapping_mul(0x9e37_79b9_7f4a_7c15))).collect();
+            let reference = vec_reference(mk_nat, start.clone(), &steps);
+            assert_eq!(block::num_vec_run(start.clone(), &steps), reference, "{steps:?}");
+            assert_eq!(block::num_vec_run(&start, &steps), reference, "{steps:?}");
+            assert_eq!(block::num_vec_model(&start, &steps), reference, "the model: {steps:?}");
+        }
+    }
+
+    #[test]
+    fn a_map_with_nat_keys() {
+        for (start, steps) in scripts(22) {
+            let map: HashMap<Nat, u64> = start.iter().map(|&k| (mk_nat(k), k)).collect();
+            let empty = || block::num_map_empty(0);
+            let (m, log) = map_reference(mk_nat, empty, map.clone(), &steps);
+            let (got, got_log) = block::num_map_run(map.clone(), &steps);
+            assert_eq!(got_log, log, "{steps:?}");
+            assert_eq!(listing(&got), listing(&m), "the order: {steps:?}");
+            assert_eq!(block::num_map_model(listing(&map), &steps), (sorted(listing(&m)), log), "the model: {steps:?}");
+        }
+    }
+
+    #[test]
+    fn a_set_of_ints() {
+        for (start, steps) in scripts(23) {
+            let set: HashSet<Int> = start.iter().map(|&k| mk_int(k)).collect();
+            let empty = || block::num_set_empty(0);
+            let (s, log) = set_reference(mk_int, empty, set.clone(), &steps);
+            let (got, got_log) = block::num_set_run(&set, &steps);
+            assert_eq!(got_log, log, "{steps:?}");
+            assert!(got.iter().eq(s.iter()), "the order: {steps:?}");
+            let model = block::num_set_model(set.iter().cloned().collect::<Vec<_>>(), &steps);
+            assert_eq!(model, (sorted(s.iter().cloned().collect()), log), "the model: {steps:?}");
+        }
+    }
+}

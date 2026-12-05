@@ -509,6 +509,35 @@ impl Index {
     }
 }
 
+/// The Rust value of `BigCounter`, whose model is a structure over a `Nat`: a counter that
+/// does not overflow, since it holds a `Nat` itself. A `Nat` is `Send` and `Sync`, so a value
+/// that holds one may be kept for every thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BigCounter(pub Nat);
+
+impl BigCounter {
+    pub fn zero() -> BigCounter {
+        BigCounter(Nat::from(0u8))
+    }
+
+    pub fn add(self, k: &Nat) -> BigCounter {
+        let (a, b) = (self.0.to_limbs(), k.to_limbs());
+        let mut sum = Vec::with_capacity(a.len().max(b.len()) + 1);
+        let mut carry = 0u128;
+        for i in 0..a.len().max(b.len()) {
+            let total = *a.get(i).unwrap_or(&0) as u128 + *b.get(i).unwrap_or(&0) as u128 + carry;
+            sum.push(total as u64);
+            carry = total >> 64;
+        }
+        sum.push(carry as u64);
+        BigCounter(Nat::from_limbs(&sum))
+    }
+
+    pub fn value(&self) -> Nat {
+        self.0.clone()
+    }
+}
+
 pub mod lean {
     inlean::lean_file!("lean/foreign.lean");
 }

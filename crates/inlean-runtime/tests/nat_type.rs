@@ -175,10 +175,14 @@ fn clone_and_drop_balance() {
             assert_eq!(live_objects(), start + 1, "a big number is one heap object");
         }
         let copies: Vec<Nat> = (0..10).map(|_| big.clone()).collect();
-        // Clones share the object.
+        // Each clone of a big number is an object of its own, so that a `Nat` can go to any
+        // thread; a small one is the pointer bits.
         if cfg!(debug_assertions) {
-            assert_eq!(live_objects(), start + 1);
+            assert_eq!(live_objects(), start + 11);
         }
+        assert!(copies.iter().all(|c| c.as_raw() != big.as_raw()));
+        let small_copy = Nat::from(7u8).clone();
+        assert_eq!(small_copy.as_raw(), Nat::from(7u8).as_raw());
         drop(big);
         assert_eq!(copies[9].to_string(), "123456789012345678901234567890123456789");
         let small = Nat::from(7u8);

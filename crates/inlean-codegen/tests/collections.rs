@@ -352,37 +352,54 @@ fn a_malformed_instantiation() {
     }
 }
 
-fn cannot_hold(decl: &str, param: &str, short: &str, found: &str) -> String {
-    let a = if found == "Int" { "an" } else { "a" };
-    format!(
-        "`{decl}` takes `{param}`, but a `{short}` cannot hold {a} `{found}` yet: the Rust collection can end up where every thread \
-         reads it, and {a} `{found}` is a Lean object that only one thread may count; use a fixed-width integer"
-    )
-}
-
+/// A collection can hold `Nat` and `Int`: directly, in an `Option`, in a structure of the
+/// block, as a map's key and as its value. The Rust types are `inlean::Nat` and `inlean::Int`,
+/// which are `Send` and `Sync`.
 #[test]
-fn nat_and_int_cannot_be_held() {
+fn nat_and_int_can_be_held() {
     let snippet = "import Inlean\nopen Inlean\n\
-                   structure Box where\n  n : Nat\n  deriving DecidableEq, Hashable\n\
-                   instantiate Vec Nat\ninstantiate Vec (Option Nat)\ninstantiate Vec Box\n\
-                   instantiate HashMap String Int\ninstantiate HashMap Nat String\ninstantiate HashSet Int\n\
-                   @[export a] def a (v : Vec Nat) : Nat := v.size\n\
-                   @[export b] def b (v : Vec (Option Nat)) : Nat := v.size\n\
-                   @[export c] def c (v : Vec Box) : Nat := v.size\n\
-                   @[export d] def d (m : HashMap String Int) : Nat := m.size\n\
-                   @[export e] def e (m : HashMap Nat String) : Nat := m.size\n\
-                   @[export f] def f (n : UInt64) : HashSet Int := ({} : HashSet Int).insert n.toNat";
-    let messages: Vec<String> = rejection(snippet, &Options::default()).into_iter().map(|(_, m)| m).collect();
-    for expected in [
-        cannot_hold("a", "v : Inlean.Vec Nat", "Vec", "Nat"),
-        cannot_hold("b", "v : Inlean.Vec (Option Nat)", "Vec", "Nat"),
-        cannot_hold("c", "v : Inlean.Vec Box", "Vec", "Nat"),
-        cannot_hold("d", "m : Inlean.HashMap String Int", "HashMap", "Int"),
-        cannot_hold("e", "m : Inlean.HashMap Nat String", "HashMap", "Nat"),
-    ] {
-        assert!(messages.contains(&expected), "{expected}\nin {messages:#?}");
-    }
-    assert!(messages.iter().any(|m| m.starts_with("`f` returns") && m.contains("a `HashSet` cannot hold an `Int` yet")), "{messages:#?}");
+                   structure Order where\n  item : String\n  quantity : Nat\n  deriving DecidableEq, Hashable\n\
+                   instantiate Vec Nat\ninstantiate Vec (Option Nat)\ninstantiate Vec Order\n\
+                   instantiate HashMap Nat Int\ninstantiate HashSet Int\n\
+                   @[export squares] def squares (n : Nat) : Vec Nat := Id.run do\n  \
+                   let mut out : Vec Nat := {}\n  for i in [0:n] do out := out.push (2 ^ (40 * i))\n  return out\n\
+                   @[export somes] def somes (v : Vec (Option Nat)) : Nat := v.toArray.foldl (fun s o => s + o.getD 0) 0\n\
+                   @[export quantities] def quantities (v : Vec Order) : Nat := v.toArray.foldl (fun s o => s + o.quantity) 0\n\
+                   @[export negate] def negate (m : HashMap Nat Int) (k : Nat) : HashMap Nat Int := m.insert k (-(m.getD k 0))\n\
+                   @[export ints] def ints (n : UInt64) : HashSet Int := ({} : HashSet Int).insert (-(n.toNat : Int))";
+    let code = code(snippet, &Options::default());
+    let rt = "::inlean_runtime";
+    assert!(code.contains(&format!("pub fn squares(n: impl ::core::convert::Into<{rt}::Nat>) -> ::std::vec::Vec<{rt}::Nat> {{")), "{code}");
+    assert!(code.contains(&format!("pub fn somes(v: impl {rt}::Pass<::std::vec::Vec<::core::option::Option<{rt}::Nat>>>) -> {rt}::Nat {{")), "{code}");
+    assert!(code.contains(&format!("pub fn quantities(v: impl {rt}::Pass<::std::vec::Vec<Order>>) -> {rt}::Nat {{")), "{code}");
+    assert!(code.contains(&format!(
+        "pub fn negate(m: impl {rt}::Pass<::std::collections::HashMap<{rt}::Nat, {rt}::Int>>, k: impl ::core::convert::Into<{rt}::Nat>) -> ::std::collections::HashMap<{rt}::Nat, {rt}::Int> {{"
+    )), "{code}");
+    assert!(code.contains(&format!("pub fn ints(n: u64) -> ::std::collections::HashSet<{rt}::Int> {{")), "{code}");
+    // A shim that returns such a collection asserts that it may be kept for all threads.
+    assert!(code.contains(&format!("returned_by_a_trusted_function::<::std::collections::HashMap<{rt}::Nat, {rt}::Int>>()")), "{code}");
+    assert!(code.contains("pub quantity: ::inlean_runtime::Nat"), "{code}");
+    support::run(
+        &code,
+        r#"
+        use ::inlean_runtime::{Int, Nat};
+        use std::collections::{HashMap, HashSet};
+        let v = squares(Nat::from(3u8));
+        assert_eq!(v, vec![Nat::from(1u8), Nat::from(1u64 << 40), Nat::from_limbs(&[0, 1 << 16])]);
+        assert_eq!(somes(vec![Some(Nat::from_limbs(&[0, 1])), None, Some(Nat::from(1u8))]), Nat::from_limbs(&[1, 1]));
+        let orders = vec![Order { item: "a".into(), quantity: Nat::from_limbs(&[0, 2]) }, Order { item: "b".into(), quantity: Nat::from(3u8) }];
+        assert_eq!(quantities(&orders), Nat::from_limbs(&[3, 2]));
+        let big = Nat::from_limbs(&[5, 6]);
+        let mut m: HashMap<Nat, Int> = HashMap::new();
+        m.insert(big.clone(), Int::from(-(1i128 << 100)));
+        let m = negate(m, &big);
+        assert_eq!(m[&big], Int::from(1i128 << 100));
+        assert_eq!(ints(u64::MAX), [Int::from(-(u64::MAX as i128))].into_iter().collect::<HashSet<_>>());
+        // Sent to another thread and used there.
+        let back = std::thread::spawn(move || negate(m, &big)).join().unwrap();
+        assert_eq!(back[&Nat::from_limbs(&[5, 6])], Int::from(-(1i128 << 100)));
+        "#,
+    );
 }
 
 #[test]

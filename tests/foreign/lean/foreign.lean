@@ -306,3 +306,21 @@ lives, so that the tests can check it is the caller's. -/
 @[export counter_value_times] def valueTimes (c : Counter) : Nat → Nat
   | 0 => 0
   | n + 1 => c.value + valueTimes c n
+
+/-! A Rust value that holds a `Nat`, which is `Send` and `Sync`: a counter with no overflow.
+A Rust function returns it, so it may be kept for every thread. -/
+
+structure BigCounter where
+  n : Nat
+
+@[extern "big_counter_zero"] def BigCounter.zero : BigCounter := ⟨0⟩
+@[extern "big_counter_add"] def BigCounter.add (c : BigCounter) (k : @& Nat) : BigCounter := ⟨c.n + k⟩
+@[extern "big_counter_value"] def BigCounter.value (c : @& BigCounter) : Nat := c.n
+
+theorem BigCounter.add_value (c : BigCounter) (k : Nat) : (c.add k).value = c.value + k := rfl
+
+@[export big_counter_count] def BigCounter.count (k : Nat) (times : Nat) : BigCounter :=
+  times.fold (fun _ _ c => c.add k) BigCounter.zero
+@[export big_counter_add] def bigCounterAdd (c : BigCounter) (k : Nat) : BigCounter := c.add k
+@[export big_counter_value] def bigCounterValue (c : BigCounter) : Nat := c.value
+@[export big_counter_zero_value] def bigCounterZeroValue (k : Nat) : Nat := (BigCounter.zero.add k).value

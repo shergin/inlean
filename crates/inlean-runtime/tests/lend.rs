@@ -354,7 +354,7 @@ fn lent_values_inside_what_is_returned() {
 }
 
 /// A codec that converts lends as `to_lean` does: a `String` is copied into an object of its
-/// own, a `Nat` is shared with a reference of its own, and the caller's value is untouched.
+/// own, and so is a big `Nat`, and the caller's value is untouched.
 #[test]
 fn a_converting_codec_lends_a_copy() {
     balanced(|| {
@@ -364,9 +364,9 @@ fn a_converting_codec_lends_a_copy() {
         assert_eq!(codec::String::from_lean(value), text);
         let big = Nat::from_limbs(&[1, 2, 3]);
         let value = unsafe { codec::Nat::lent(&big) };
-        // A `Nat` is a Lean object already: `to_lean` shares it, with a reference of its own.
-        assert_eq!(value.as_raw(), big.as_raw());
-        assert!(!unsafe { is_exclusive(big.as_raw()) });
+        // A big `Nat` is copied into an object of its own: the caller's is never counted.
+        assert_ne!(value.as_raw(), big.as_raw());
+        assert!(unsafe { is_exclusive(big.as_raw()) && is_exclusive(value.as_raw()) });
         assert_eq!(codec::Nat::from_lean(value), big);
         assert_eq!(big.to_limbs(), [1, 2, 3]);
         let small = Nat::from(5u8);

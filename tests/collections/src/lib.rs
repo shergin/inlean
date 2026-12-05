@@ -85,6 +85,11 @@ pub mod arc {
     inlean::lean_file!("lean/arc.lean");
 }
 
+/// Collections of `Nat` and `Int`: the block of `lean/numbers.lean`.
+pub mod numbers {
+    inlean::lean_file!("lean/numbers.lean");
+}
+
 pub mod lean {
     inlean::lean_file!("lean/collections.lean");
 }

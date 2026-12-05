@@ -24,6 +24,7 @@ publish = false
 "Tree" = "crate::Tree"
 "Key" = "crate::Key"
 "Index" = "crate::Index"
+"BigCounter" = "crate::BigCounter"
 
 # The Rust functions that run for the block's `@[extern]` declarations, by Lean name.
 [package.metadata.inlean.trusted]
@@ -86,6 +87,9 @@ publish = false
 "Index.get" = "crate::Index::get"
 "Url.address" = "crate::Url::address"
 "Counter.address" = "crate::Counter::address"
+"BigCounter.zero" = "crate::BigCounter::zero"
+"BigCounter.add" = "crate::BigCounter::add"
+"BigCounter.value" = "crate::BigCounter::value"
 # No block of this crate declares it: an entry that no export reaches is ignored.
 "unused" = "crate::does_not_exist"
 

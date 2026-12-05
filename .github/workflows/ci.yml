@@ -154,4 +154,4 @@ jobs:
         run: >-
           cargo miri test -p inlean-runtime --no-fail-fast
           --test array --test boundary --test codec --test codec_except --test int_type
-          --test lend --test limbs --test nat_type --test opaque --test refcount --test sarray --test scalar
+          --test lend --test limbs --test nat_type --test number_threads --test opaque --test refcount --test sarray --test scalar

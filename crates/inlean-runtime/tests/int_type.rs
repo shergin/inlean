@@ -161,6 +161,11 @@ fn clone_drop_and_round_trip_balance() {
     {
         let big = i("-123456789012345678901234567890123456789");
         let copies: Vec<Int> = (0..10).map(|_| big.clone()).collect();
+        // Each clone of a big number is an object of its own.
+        assert!(copies.iter().all(|c| c.as_raw() != big.as_raw()));
+        if cfg!(debug_assertions) {
+            assert_eq!(live_objects(), start + 11);
+        }
         drop(big);
         assert_eq!(copies[3].to_string(), "-123456789012345678901234567890123456789");
         for text in ["0", "-2147483649", "2147483648", "-99999999999999999999999"] {
