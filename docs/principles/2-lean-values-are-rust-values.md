@@ -21,6 +21,9 @@ of a part of it.
   the same Rust value.
 - Where a standard Rust type and a Lean type mean the same thing, the Lean side may be
   *implemented by* the Rust type. See [the tensions](tensions.md).
+- When the type a Rust programmer would choose is not inlean's but a crate's, such as a
+  256-bit integer from a fixed-width integer library, the user's crate can name it once and
+  every signature and generated type uses it.
 
 ## Not this
 
@@ -40,6 +43,8 @@ compare both directions with what Lean itself computes.
 `Nat` and `Int` are `inlean::Nat` and `inlean::Int`, which convert from and to the machine
 integers. `String`, `ByteArray` and `FloatArray` move. `Array` and `List` are slices in and
 `Vec` out. `Except` is `Result`. `Std.HashMap` and `Std.HashSet` are the `std` collections.
+`BitVec w` is `uN` or `[u64; w/64]`. A crate picks its own type for a Lean type with an
+`inlean::Bridge` named under `[package.metadata.inlean.types]` in its `Cargo.toml`.
 Conversions are the `Codec` types of `inlean-runtime`.
 
 ---
