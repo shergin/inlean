@@ -338,3 +338,16 @@ types, which are converted on the way in whichever way they are passed.
 -- A change to a map: one of a lent map's own is made for it.
 @[export map_insert] def mapInsert (m : HashMap String UInt64) (k : String) (v : UInt64) : HashMap String UInt64 :=
   m.insert k v
+
+/-
+The counterparts of the functions of `arc.lean`, on collections held as themselves.
+-/
+
+instantiate Vec (Vec UInt64)
+
+@[export rows_read] def rowsRead (n : Nat) (rows : Vec (Vec UInt64)) : UInt64 :=
+  n.fold (fun i _ acc => acc + (rows.getD (i % 64) {}).getD (i % 1024) 0) (0 : UInt64)
+
+@[export map_and_changed] def mapAndChanged (m : HashMap String UInt64) (k : String) (v : UInt64) :
+    HashMap String UInt64 × HashMap String UInt64 :=
+  (m, m.insert k v)

@@ -17,6 +17,11 @@ mod lean {
     inlean::lean_file!("lean/crossing.lean");
 }
 
+/// The same functions with the collections held in an `Arc`, a choice made per block.
+mod arc {
+    inlean::lean_file!("lean/arc.lean");
+}
+
 /// A user id of the crate's own, in place of the generated `UserId`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct UserId(u64);
@@ -647,6 +652,115 @@ fn main() {
         });
     }
 
+    // Collections held in an `Arc`, each next to the same function on the collection held as
+    // itself, timed again here so that the pair comes from the same moment.
+    let fresh = |map: &HashMap<String, u64>| Arc::new(map.clone());
+    let table: Vec<Vec<u64>> = (0..64u64).map(|r| (0..1024).map(|i| r * 1024 + i).collect()).collect();
+    let arc_rows: Vec<Arc<Vec<u64>>> = table.iter().cloned().map(Arc::new).collect();
+    let rows_expected = (0..n).fold(0u64, |acc, i| acc.wrapping_add((i % 64) * 1024 + i % 1024));
+    let arc4k = fresh(&map4k);
+    let paired = |map: &HashMap<String, u64>| {
+        let mut changed = map.clone();
+        changed.insert(added.clone(), 9);
+        (map.clone(), changed)
+    };
+
+    assert_eq!(arc::arc_map_strings_get(lookups, &keys1k), expected_lookups);
+    assert_eq!(arc::arc_map_strings_insert(&keys10k), n);
+    assert_eq!(arc::arc_map_strings_count(n, &keys1k), counted(n));
+    assert_eq!(arc::arc_vec_push_sum(n, 7), expected_push_sum);
+    for map in [&map16, &map64k] {
+        let unique = fresh(map);
+        let before = Arc::as_ptr(&unique);
+        let out = arc::arc_map_bump(n, &keys16, unique);
+        assert_eq!(Arc::as_ptr(&out), before, "a unique map is changed in place");
+        assert_eq!(*out, bumped(map, n));
+    }
+    assert_eq!(*arc::arc_map_bump_shared(n, &keys16, fresh(&map16)), bumped_shared(&map16, n));
+    assert_eq!(*arc::arc_map_bump_shared(shared_large, &keys16, fresh(&map64k)), bumped_shared(&map64k, shared_large));
+    assert!(Arc::ptr_eq(&arc::arc_same_hash_map(&arc4k), &arc4k));
+    assert!(Arc::ptr_eq(&arc::arc_same_hash_map(arc4k.clone()), &arc4k));
+    assert_eq!(lean::rows_read(n, &table), rows_expected);
+    assert_eq!(arc::arc_rows_read(n, &arc_rows), rows_expected);
+    for map in [&map16, &map4k] {
+        let shared = fresh(map);
+        assert_eq!(lean::map_and_changed(map, added.as_str(), 9), paired(map));
+        assert_eq!(lean::map_and_changed(map.clone(), added.as_str(), 9), paired(map));
+        let (same, changed) = arc::arc_map_and_changed(&shared, added.as_str(), 9);
+        assert!(Arc::ptr_eq(&same, &shared));
+        assert_eq!((*same).clone(), paired(map).0);
+        assert_eq!((*changed).clone(), paired(map).1);
+        let (same, changed) = arc::arc_map_and_changed(fresh(map), added.as_str(), 9);
+        assert_eq!(((*same).clone(), (*changed).clone()), paired(map));
+    }
+
+    let mut arcs = Vec::new();
+    let a = &mut arcs;
+    let lean_sink = RefCell::new(Vec::new());
+    let arc_sink = RefCell::new(Vec::new());
+    let made_lean = |map: &HashMap<String, u64>| {
+        lean_sink.borrow_mut().clear();
+        map.clone()
+    };
+    let made_arc = |map: &HashMap<String, u64>| {
+        arc_sink.borrow_mut().clear();
+        fresh(map)
+    };
+    let keep_lean = |map| lean_sink.borrow_mut().push(map);
+    let keep_arc = |map| arc_sink.borrow_mut().push(map);
+    // Per step, nothing shared.
+    bench_loop(a, "HashMap String UInt64 1024 getD", LOOKUPS, || (), |()| lean::map_strings_get(lookups, &keys1k));
+    bench_loop(a, "  as Arc", LOOKUPS, || (), |()| arc::arc_map_strings_get(lookups, &keys1k));
+    bench_loop(a, "HashMap String UInt64 insert from empty", LOOP, || (), |()| lean::map_strings_insert(&keys10k));
+    bench_loop(a, "  as Arc", LOOP, || (), |()| arc::arc_map_strings_insert(&keys10k));
+    bench_loop(a, "HashMap String UInt64 count (getD, insert)", LOOP, || (), |()| lean::map_strings_count(n, &keys1k));
+    bench_loop(a, "  as Arc", LOOP, || (), |()| arc::arc_map_strings_count(n, &keys1k));
+    for map in [&map16, &map64k] {
+        let name = format!("HashMap String UInt64 {}, count in place", map.len());
+        bench_loop(a, &name, LOOP, || made_lean(map), |m| keep_lean(lean::map_bump(n, &keys16, m)));
+        bench_loop(a, "  as Arc", LOOP, || made_arc(map), |m| keep_arc(arc::arc_map_bump(n, &keys16, m)));
+    }
+    bench_loop(a, "Vec UInt64 push, then v[i] sum", LOOP, || (), |()| lean::vec_push_sum(n, 7));
+    bench_loop(a, "  as Arc", LOOP, || (), |()| arc::arc_vec_push_sum(n, 7));
+    // Where something is shared.
+    for map in [&map16, &map4k] {
+        let name = format!("HashMap String UInt64 {}, same", map.len());
+        let shared = fresh(map);
+        bench(a, &format!("{name}, by ref"), || (), |()| lean::same_hash_map(map));
+        bench(a, "  as Arc", || (), |()| arc::arc_same_hash_map(&shared));
+        bench_passed_back(a, &format!("{name}, by value, passed back"), map.clone(), lean::same_hash_map);
+        bench_passed_back(a, "  as Arc", fresh(map), arc::arc_same_hash_map);
+    }
+    bench_loop(a, "Vec (Vec UInt64) 64 x 1024, getD row, getD, by ref", LOOP, || (), |()| lean::rows_read(n, &table));
+    bench_loop(a, "  inner Vec UInt64 as Arc", LOOP, || (), |()| arc::arc_rows_read(n, &arc_rows));
+    for map in [&map16, &map4k] {
+        let name = format!("HashMap String UInt64 {}, (m, m.insert k v)", map.len());
+        let shared = fresh(map);
+        bench(a, &format!("{name}, by ref"), || (), |()| lean::map_and_changed(map, added.as_str(), 9));
+        bench(a, "  as Arc", || (), |()| arc::arc_map_and_changed(&shared, added.as_str(), 9));
+        bench(a, &format!("{name}, by value"), || map.clone(), |m| lean::map_and_changed(m, added.as_str(), 9));
+        bench(a, "  as Arc", || fresh(map), |m| arc::arc_map_and_changed(m, added.as_str(), 9));
+    }
+    bench_loop(a, "HashMap String UInt64 16, old map kept", LOOP, || made_lean(&map16), |m| {
+        keep_lean(lean::map_bump_shared(n, &keys16, m))
+    });
+    bench_loop(a, "  as Arc", LOOP, || made_arc(&map16), |m| keep_arc(arc::arc_map_bump_shared(n, &keys16, m)));
+    bench_loop(
+        a,
+        &format!("HashMap String UInt64 65536, old map kept ({SHARED_LARGE} steps)"),
+        SHARED_LARGE,
+        || made_lean(&map64k),
+        |m| keep_lean(lean::map_bump_shared(shared_large, &keys16, m)),
+    );
+    bench_loop(a, "  as Arc", SHARED_LARGE, || made_arc(&map64k), |m| {
+        keep_arc(arc::arc_map_bump_shared(shared_large, &keys16, m))
+    });
+    // Crossing of the `Arc` itself.
+    bench(a, "Arc<HashMap<String, u64>> 4096, same, by value", || arc4k.clone(), arc::arc_same_hash_map);
+    bench_passed_back(a, "Arc<HashMap<String, u64>> 4096, same, by value, passed back", arc4k.clone(), arc::arc_same_hash_map);
+    bench(a, "Arc<HashMap<String, u64>> 4096, same, by ref", || (), |()| arc::arc_same_hash_map(&arc4k));
+    drop((lean_sink, arc_sink));
+
     print_rows("case", &rows);
     println!();
     print_rows(&format!("foreign level, per iteration of a {LOOP}-step loop in Lean"), &loops);
@@ -661,4 +775,6 @@ fn main() {
     print_rows(&format!("collections, a count in a map taken and returned, per step of {LOOP}"), &places);
     println!();
     print_rows("lending, a call with a held value by reference against by value", &lends);
+    println!();
+    print_rows("collections held as Arc (indented) against held as themselves", &arcs);
 }
