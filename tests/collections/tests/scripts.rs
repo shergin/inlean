@@ -370,3 +370,90 @@ fn hash_set_of_strings() {
         assert_eq!(elements, sorted(s.iter().cloned().collect()), "the model: {start:?} {steps:?}");
     }
 }
+
+// The same scripts over collections held in `Arc`s (`lean/arc.lean`), against the same models
+// and the same Rust references.
+
+mod held_in_arc {
+    use super::*;
+    use inlean_collections::arc;
+    use std::sync::Arc;
+
+    #[test]
+    fn vecs() {
+        for (start, steps) in scripts(11) {
+            let reference = vec_reference(|b| b, start.clone(), &steps);
+            let (got, log) = arc::arc_vec_u64_run(Arc::new(start.clone()), &steps);
+            assert_eq!((Arc::unwrap_or_clone(got), log), reference, "{start:?} {steps:?}");
+            assert_eq!(vec_u64_model(&start, &steps), reference, "the model: {start:?} {steps:?}");
+            let strings: Vec<String> = start.iter().map(u64::to_string).collect();
+            let reference = vec_reference(|b| b.to_string(), strings.clone(), &steps);
+            let (got, log) = arc::arc_vec_string_run(&Arc::new(strings.clone()), &steps);
+            assert_eq!(((*got).clone(), log), reference, "{start:?} {steps:?}");
+            let bools: Vec<bool> = start.iter().map(|x| x % 2 == 0).collect();
+            let reference = vec_reference(|b| b % 2 == 0, bools.clone(), &steps);
+            let (got, log) = arc::arc_vec_bool_run(Arc::new(bools.clone()), &steps);
+            assert_eq!(((*got).clone(), log), reference, "{start:?} {steps:?}");
+            assert_eq!(vec_bool_model(&bools, &steps), reference);
+        }
+    }
+
+    #[test]
+    fn deques() {
+        for (start, steps) in scripts(12) {
+            let deque: VecDeque<u64> = start.iter().copied().collect();
+            let (d, log) = deque_reference(|b| b, deque.clone(), &steps);
+            let (got, got_log) = arc::arc_deque_u64_run(Arc::new(deque.clone()), &steps);
+            assert_eq!(((*got).clone(), got_log), (d.clone(), log.clone()), "{start:?} {steps:?}");
+            assert_eq!(deque_u64_model(&start, &steps), (Vec::from(d), log));
+            let words: VecDeque<String> = start.iter().map(u64::to_string).collect();
+            let (d, log) = deque_reference(|b| b.to_string(), words.clone(), &steps);
+            let (got, got_log) = arc::arc_deque_string_run(&Arc::new(words), &steps);
+            assert_eq!(((*got).clone(), got_log), (d, log), "{start:?} {steps:?}");
+        }
+    }
+
+    #[test]
+    fn maps() {
+        for (start, steps) in scripts(13) {
+            let map: HashMap<u64, u64> = start.iter().map(|&k| (k, k * 10)).collect();
+            let empty = || Arc::unwrap_or_clone(arc::arc_map_u64_empty(0));
+            let (m, log) = map_reference(|a| a, empty, map.clone(), &steps);
+            let (got, got_log) = arc::arc_map_u64_run(Arc::new(map.clone()), &steps);
+            assert_eq!(got_log, log, "{start:?} {steps:?}");
+            assert_eq!(*got, m);
+            assert_eq!(listing(&got), listing(&m), "the order: {start:?} {steps:?}");
+            let (entries, model_log) = map_u64_model(listing(&map), &steps);
+            assert_eq!((entries, model_log), (sorted(listing(&m)), log), "the model: {start:?} {steps:?}");
+            let words: HashMap<String, u64> = start.iter().map(|&k| (k.to_string(), k)).collect();
+            let empty = || Arc::unwrap_or_clone(arc::arc_map_string_empty(0));
+            let (m, log) = map_reference(|a| a.to_string(), empty, words.clone(), &steps);
+            // Lent, and kept by the caller: Lean's changes are made on a copy.
+            let held = Arc::new(words.clone());
+            let (got, got_log) = arc::arc_map_string_run(&held, &steps);
+            assert_eq!(got_log, log, "{start:?} {steps:?}");
+            assert_eq!(listing(&got), listing(&m), "the order: {start:?} {steps:?}");
+            assert_eq!(*held, words, "the caller's map is as it was");
+            assert_eq!(map_string_model(listing(&words), &steps), (sorted(listing(&m)), log));
+        }
+    }
+
+    #[test]
+    fn sets() {
+        for (start, steps) in scripts(14) {
+            let set: HashSet<u64> = start.iter().copied().collect();
+            let empty = || Arc::unwrap_or_clone(arc::arc_set_u64_empty(0));
+            let (s, log) = set_reference(|a| a, empty, set.clone(), &steps);
+            let (got, got_log) = arc::arc_set_u64_run(Arc::new(set.clone()), &steps);
+            assert_eq!(got_log, log, "{start:?} {steps:?}");
+            assert!(got.iter().eq(s.iter()), "the order: {start:?} {steps:?}");
+            assert_eq!(set_u64_model(set.iter().copied().collect::<Vec<_>>(), &steps), (sorted(s.iter().copied().collect()), log));
+            let words: HashSet<String> = start.iter().map(u64::to_string).collect();
+            let empty = || Arc::unwrap_or_clone(arc::arc_set_string_empty(0));
+            let (s, log) = set_reference(|a| a.to_string(), empty, words.clone(), &steps);
+            let (got, got_log) = arc::arc_set_string_run(&Arc::new(words.clone()), &steps);
+            assert_eq!(got_log, log, "{start:?} {steps:?}");
+            assert!(got.iter().eq(s.iter()), "the order: {start:?} {steps:?}");
+        }
+    }
+}

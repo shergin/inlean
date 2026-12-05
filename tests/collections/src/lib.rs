@@ -80,6 +80,11 @@ pub fn map_address(map: &std::collections::HashMap<String, u64>) -> u64 {
     std::ptr::from_ref(map) as usize as u64
 }
 
+/// Collections held in `Arc`s: the blocks of `lean/arc.lean`.
+pub mod arc {
+    inlean::lean_file!("lean/arc.lean");
+}
+
 pub mod lean {
     inlean::lean_file!("lean/collections.lean");
 }

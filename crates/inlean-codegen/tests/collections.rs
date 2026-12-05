@@ -522,3 +522,82 @@ fn code_of_mixed() -> String {
         &Options::default(),
     )
 }
+
+// Collections held in an `Arc`: `instantiate ... as Arc`.
+
+const HELD_MAP: &str = "::std::sync::Arc<::std::collections::HashMap<::std::string::String, u64>>";
+
+const IN_ARC: &str = r#"import Inlean
+open Inlean
+instantiate HashMap String UInt64 as Arc
+instantiate Vec (HashMap String UInt64)
+@[export restock] def restock (m : HashMap String UInt64) (k : String) (x : UInt64) : HashMap String UInt64 := m.insert k x
+@[export first] def first (v : Vec (HashMap String UInt64)) : HashMap String UInt64 := v.getD 0 {}
+@[export count] def count (v : Vec (HashMap String UInt64)) : Nat := v.size
+"#;
+
+#[test]
+fn a_collection_held_in_an_arc() {
+    let code = code(IN_ARC, &Options::default());
+    assert!(code.contains(&format!(
+        "pub fn restock(m: impl ::inlean_runtime::Pass<{HELD_MAP}>, k: impl ::inlean_runtime::Pass<::std::string::String>, x: u64) -> {HELD_MAP} {{"
+    )), "{code}");
+    assert!(code.contains(&format!("unsafe {{ ::inlean_runtime::Pass::lend::<::inlean_runtime::codec::Opaque<{HELD_MAP}>>(m) }}")), "{code}");
+    assert!(code.contains(&format!("<::inlean_runtime::codec::Opaque<{HELD_MAP}> as ::inlean_runtime::Codec>::from_lean(result)")), "{code}");
+    // As the element of a plain collection.
+    assert!(code.contains(&format!("pub fn count(v: impl ::inlean_runtime::Pass<::std::vec::Vec<{HELD_MAP}>>) -> ::inlean_runtime::Nat {{")), "{code}");
+    assert!(code.contains(&format!("::inlean_runtime::codec::Opaque<::std::vec::Vec<{HELD_MAP}>>")), "{code}");
+    // A shim that returns it asserts that the `Arc` may be kept for all threads, and runs the
+    // same function of the library as for the plain map.
+    let insert = shim(&code, "Inlean.Instances.«HashMap String UInt64».insert");
+    assert!(insert.contains(&format!("::inlean_runtime::codec::returned_by_a_trusted_function::<{HELD_MAP}>();")), "{insert}");
+    assert!(insert.contains("::inlean_runtime::collections::hash_map::insert(a0, a1, "), "{insert}");
+    let empty = shim(&code, "Inlean.Instances.«HashMap String UInt64».empty");
+    assert!(empty.contains(&format!("returned_by_a_trusted_function::<{HELD_MAP}>()")), "{empty}");
+    // The mark makes no Rust definition.
+    assert!(!code.contains("held") && !code.contains("HeldIn"), "{code}");
+    support::run(
+        &code,
+        r#"
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        let m: Arc<HashMap<String, u64>> = Arc::new([("a".to_owned(), 1)].into_iter().collect());
+        let at = Arc::as_ptr(&m);
+        let m = restock(m, "b", 2);
+        assert_eq!((Arc::as_ptr(&m), m.len()), (at, 2));
+        let v = vec![m.clone()];
+        assert!(Arc::ptr_eq(&first(&v), &m));
+        assert_eq!(count(v), ::inlean_runtime::Nat::from(1u8));
+        "#,
+    );
+}
+
+#[test]
+fn a_holder_other_than_arc_is_rejected() {
+    let messages = rejection(
+        "import Inlean\nopen Inlean\ninstantiate Vec String as Rc\ninstantiate HashMap String as Arc\ninstantiate Vec as Arc",
+        &Options::default(),
+    );
+    for (line, message) in [
+        (3, "a collection is held `as Arc` or as itself, not as `Rc`"),
+        (4, "`instantiate HashMap` takes two types, of a key and of a value"),
+        (5, "`instantiate Vec` takes one type, the type of an element"),
+    ] {
+        assert!(messages.contains(&(line, message.to_owned())), "{message}\nin {messages:#?}");
+    }
+}
+
+/// An `Arc` of a collection may be kept for every thread, so its elements must be `Send` and
+/// `Sync`; rustc says so for an opaque element type that is not.
+#[test]
+fn an_arc_of_elements_that_are_not_sync_fails_in_rustc() {
+    let snippet = "import Inlean\nopen Inlean\nopaque Cell : Type\ninstantiate Vec Cell as Arc\n\
+                   @[export add] def add (v : Vec Cell) (c : Cell) : Vec Cell := v.push c";
+    let options = Options { opaque: pairs(&[("Cell", "crate::Cell")]), ..Options::default() };
+    let generated = code(snippet, &options);
+    assert!(generated.contains("returned_by_a_trusted_function::<::std::sync::Arc<::std::vec::Vec<crate::Cell>>>()"), "{generated}");
+    let program = format!("#[derive(Clone)]\npub struct Cell(std::rc::Rc<()>);\n{generated}");
+    let errors = support::compile_errors(&program, "let _ = add(Vec::<Cell>::new().into(), Cell(Default::default()));");
+    assert!(errors.contains("KeptByLeanForAllThreads"), "{errors}");
+    assert!(errors.contains("cannot be sent between threads safely") || errors.contains("cannot be shared between threads safely"), "{errors}");
+}

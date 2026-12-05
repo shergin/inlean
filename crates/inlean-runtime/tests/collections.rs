@@ -9,10 +9,11 @@
 //! `Copy` entries by copying it whole and one of other entries entry by entry, so both kinds are
 //! checked. If a release of the standard library broke one of these, these tests would fail.
 
-use inlean_runtime::collections::{hash_map, hash_set, vec, vec_deque};
+use inlean_runtime::collections::{hash_map, hash_set, vec, vec_deque, Slot};
 use inlean_runtime::Nat;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
+use std::sync::Arc;
 
 /// A small deterministic generator (xorshift), so that every run checks the same cases.
 struct Rng(u64);
@@ -54,44 +55,55 @@ fn strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
-#[test]
-fn vec_against_the_standard_vec() {
+/// Each function of `vec` against the standard `Vec`, with the collection held as `S`.
+fn vec_checks<S: Slot<Vec<String>>>(wrap: impl Fn(Vec<String>) -> S) {
     for items in [strings(&[]), strings(&["a"]), strings(&["a", "b", "c", "b"])] {
-        assert_eq!(vec::empty::<String>(), Vec::<String>::new());
+        let held = wrap(items.clone());
+        assert_eq!(vec::empty::<S, String>().into_inner(), Vec::<String>::new());
         let mut pushed = items.clone();
         pushed.push("z".to_owned());
-        assert_eq!(vec::push(items.clone(), "z".to_owned()), pushed);
+        assert_eq!(vec::push(wrap(items.clone()), "z".to_owned()).into_inner(), pushed);
         let mut popped = items.clone();
         popped.pop();
-        assert_eq!(vec::pop(items.clone()), popped);
-        assert_eq!(vec::back(&items), items.last().cloned());
-        assert_eq!(vec::size(&items), n(items.len() as u64));
+        assert_eq!(vec::pop(wrap(items.clone())).into_inner(), popped);
+        assert_eq!(vec::back(&held), items.last().cloned());
+        assert_eq!(vec::size(&held), n(items.len() as u64));
         for i in indexes(items.len()) {
             let at = place(&i).and_then(|p| items.get(p)).cloned();
-            assert_eq!(vec::get(&items, &i), at, "get {i}");
+            assert_eq!(vec::get(&held, &i), at, "get {i}");
             if let Some(element) = &at {
-                assert_eq!(&vec::index(&items, &i), element, "index {i}");
+                assert_eq!(&vec::index(&held, &i), element, "index {i}");
             }
             let fallback = "fallback".to_owned();
-            assert_eq!(vec::get_or(&items, &i, &fallback), at.clone().unwrap_or(fallback.clone()), "get_or {i}");
+            assert_eq!(vec::get_or(&held, &i, &fallback), at.clone().unwrap_or(fallback.clone()), "get_or {i}");
             let mut set = items.clone();
             if let Some(slot) = place(&i).and_then(|p| set.get_mut(p)) {
                 *slot = "set".to_owned();
             }
-            assert_eq!(vec::set(items.clone(), &i, "set".to_owned()), set, "set {i}");
+            assert_eq!(vec::set(wrap(items.clone()), &i, "set".to_owned()).into_inner(), set, "set {i}");
             let mut truncated = items.clone();
             truncated.truncate(place(&i).unwrap_or(usize::MAX));
-            assert_eq!(vec::truncate(items.clone(), &i), truncated, "truncate {i}");
+            assert_eq!(vec::truncate(wrap(items.clone()), &i).into_inner(), truncated, "truncate {i}");
         }
         let other = strings(&["x", "y"]);
-        assert_eq!(vec::append(items.clone(), &other), [items.clone(), other.clone()].concat());
-        assert_eq!(vec::append(other.clone(), &items), [other.clone(), items.clone()].concat());
+        assert_eq!(vec::append(wrap(items.clone()), &wrap(other.clone())).into_inner(), [items.clone(), other.clone()].concat());
+        assert_eq!(vec::append(wrap(other.clone()), &wrap(items.clone())).into_inner(), [other.clone(), items.clone()].concat());
         let mut reversed = items.clone();
         reversed.reverse();
-        assert_eq!(vec::reverse(items.clone()), reversed);
-        assert_eq!(vec::to_array(items.clone()), items);
-        assert_eq!(vec::of_array(items.clone()), items);
+        assert_eq!(vec::reverse(wrap(items.clone())).into_inner(), reversed);
+        assert_eq!(vec::to_array(wrap(items.clone())), items);
+        assert_eq!(vec::of_array::<S, String>(items.clone()).into_inner(), items);
     }
+}
+
+#[test]
+fn vec_against_the_standard_vec() {
+    vec_checks(|v| v);
+}
+
+#[test]
+fn vec_in_an_arc_against_the_standard_vec() {
+    vec_checks(Arc::new);
 }
 
 /// The functions that take a `Vec` by value change it in place: the buffer is the same.
@@ -111,8 +123,8 @@ fn vec_functions_change_in_place() {
     assert_eq!(items.capacity(), 16);
 }
 
-#[test]
-fn vec_deque_against_the_standard_deque() {
+/// Each function of `vec_deque` against the standard `VecDeque`, with the deque held as `S`.
+fn vec_deque_checks<S: Slot<VecDeque<u64>>>(wrap: impl Fn(VecDeque<u64>) -> S) {
     for items in [vec![], vec![1u64], vec![1, 2, 3, 4]] {
         // A deque whose elements wrap around the end of its buffer.
         let mut deque: VecDeque<u64> = VecDeque::with_capacity(4);
@@ -121,37 +133,49 @@ fn vec_deque_against_the_standard_deque() {
         deque.pop_front();
         deque.pop_front();
         assert_eq!(deque, items.iter().copied().collect::<VecDeque<_>>());
-        assert_eq!(vec_deque::empty::<u64>(), VecDeque::<u64>::new());
+        let held = wrap(deque.clone());
+        assert_eq!(vec_deque::empty::<S, u64>().into_inner(), VecDeque::<u64>::new());
         let mut expected = deque.clone();
         expected.push_back(7);
-        assert_eq!(vec_deque::push_back(deque.clone(), 7), expected);
+        assert_eq!(vec_deque::push_back(wrap(deque.clone()), 7).into_inner(), expected);
         let mut expected = deque.clone();
         expected.push_front(7);
-        assert_eq!(vec_deque::push_front(deque.clone(), 7), expected);
+        assert_eq!(vec_deque::push_front(wrap(deque.clone()), 7).into_inner(), expected);
         let mut expected = deque.clone();
         expected.pop_back();
-        assert_eq!(vec_deque::pop_back(deque.clone()), expected);
+        assert_eq!(vec_deque::pop_back(wrap(deque.clone())).into_inner(), expected);
         let mut expected = deque.clone();
         expected.pop_front();
-        assert_eq!(vec_deque::pop_front(deque.clone()), expected);
-        assert_eq!(vec_deque::front(&deque), deque.front().copied());
-        assert_eq!(vec_deque::back(&deque), deque.back().copied());
-        assert_eq!(vec_deque::size(&deque), n(deque.len() as u64));
+        assert_eq!(vec_deque::pop_front(wrap(deque.clone())).into_inner(), expected);
+        assert_eq!(vec_deque::front(&held), deque.front().copied());
+        assert_eq!(vec_deque::back(&held), deque.back().copied());
+        assert_eq!(vec_deque::size(&held), n(deque.len() as u64));
         for i in indexes(deque.len()) {
-            assert_eq!(vec_deque::get(&deque, &i), place(&i).and_then(|p| deque.get(p)).copied(), "get {i}");
-            assert_eq!(vec_deque::get_or(&deque, &i, 99), place(&i).and_then(|p| deque.get(p)).copied().unwrap_or(99), "get_or {i}");
+            assert_eq!(vec_deque::get(&held, &i), place(&i).and_then(|p| deque.get(p)).copied(), "get {i}");
+            assert_eq!(vec_deque::get_or(&held, &i, 99), place(&i).and_then(|p| deque.get(p)).copied().unwrap_or(99), "get_or {i}");
         }
-        assert_eq!(vec_deque::to_array(deque.clone()), deque.iter().copied().collect::<Vec<_>>());
-        assert_eq!(vec_deque::to_array(deque.clone()), items);
-        assert_eq!(vec_deque::of_array(items.clone()), deque);
+        assert_eq!(vec_deque::to_array(wrap(deque.clone())), deque.iter().copied().collect::<Vec<_>>());
+        assert_eq!(vec_deque::to_array(wrap(deque.clone())), items);
+        assert_eq!(vec_deque::of_array::<S, u64>(items.clone()).into_inner(), deque);
     }
 }
 
 #[test]
-fn hash_map_against_the_standard_map() {
+fn vec_deque_against_the_standard_deque() {
+    vec_deque_checks(|d| d);
+}
+
+#[test]
+fn vec_deque_in_an_arc_against_the_standard_deque() {
+    vec_deque_checks(Arc::new);
+}
+
+/// Each function of `hash_map` against the standard `HashMap` over a random script, with the
+/// map held as `S`.
+fn hash_map_checks<S: Slot<HashMap<String, u64>>, N: Slot<HashMap<u32, String>>>() {
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-    let mut map: HashMap<String, u64> = hash_map::empty();
-    assert!(map.is_empty());
+    let mut map: S = hash_map::empty();
+    assert!(map.inner().is_empty());
     let mut reference: HashMap<String, u64> = HashMap::new();
     for _ in 0..2000 {
         let key = format!("k{}", rng.below(64));
@@ -173,22 +197,37 @@ fn hash_map_against_the_standard_map() {
         assert_eq!(hash_map::get_or(&map, &probe, 7), reference.get(&probe).copied().unwrap_or(7));
         assert_eq!(hash_map::size(&map), n(reference.len() as u64));
     }
+    let listed: Vec<(String, u64)> = map.inner().iter().map(|(k, v)| (k.clone(), *v)).collect();
+    assert_eq!(hash_map::keys(&map), listed.iter().map(|e| e.0.clone()).collect::<Vec<_>>());
+    assert_eq!(hash_map::values(&map), listed.iter().map(|e| e.1).collect::<Vec<_>>());
+    let map = map.into_inner();
     assert_eq!(map, reference);
+    assert_eq!(hash_map::to_array(S::of(map.clone())), listed);
     // A key given by value, as Lean gives a number.
-    let numbers: HashMap<u32, String> = hash_map::insert(hash_map::empty(), 3, "three".to_owned());
+    let numbers: N = hash_map::insert(hash_map::empty(), 3, "three".to_owned());
     assert_eq!(hash_map::get(&numbers, 3), Some("three".to_owned()));
     assert_eq!(hash_map::get(&numbers, 4), None);
     let fallback = "none".to_owned();
     assert_eq!(hash_map::get_or(&numbers, 3, &fallback), "three");
     assert_eq!(hash_map::get_or(&numbers, 4, &fallback), "none");
     assert!(hash_map::contains(&numbers, 3));
-    assert!(hash_map::erase(numbers, 3).is_empty());
+    assert!(hash_map::erase(numbers, 3).inner().is_empty());
 }
 
 #[test]
-fn hash_set_against_the_standard_set() {
+fn hash_map_against_the_standard_map() {
+    hash_map_checks::<HashMap<String, u64>, HashMap<u32, String>>();
+}
+
+#[test]
+fn hash_map_in_an_arc_against_the_standard_map() {
+    hash_map_checks::<Arc<HashMap<String, u64>>, Arc<HashMap<u32, String>>>();
+}
+
+/// Each function of `hash_set` against the standard `HashSet`, with the set held as `S`.
+fn hash_set_checks<S: Slot<HashSet<u64>>, W: Slot<HashSet<String>>>() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    let mut set: HashSet<u64> = hash_set::empty();
+    let mut set: S = hash_set::empty();
     let mut reference: HashSet<u64> = HashSet::new();
     for _ in 0..2000 {
         let key = rng.below(64);
@@ -203,10 +242,23 @@ fn hash_set_against_the_standard_set() {
         assert_eq!(hash_set::contains(&set, probe), reference.contains(&probe));
         assert_eq!(hash_set::size(&set), n(reference.len() as u64));
     }
+    let listed: Vec<u64> = set.inner().iter().copied().collect();
+    let set = set.into_inner();
     assert_eq!(set, reference);
-    let words: HashSet<String> = hash_set::insert(hash_set::empty(), "a".to_owned());
+    assert_eq!(hash_set::to_array(S::of(set)), listed);
+    let words: W = hash_set::insert(hash_set::empty(), "a".to_owned());
     assert!(hash_set::contains(&words, &"a".to_owned()));
-    assert!(hash_set::erase(words, &"a".to_owned()).is_empty());
+    assert!(hash_set::erase(words, &"a".to_owned()).inner().is_empty());
+}
+
+#[test]
+fn hash_set_against_the_standard_set() {
+    hash_set_checks::<HashSet<u64>, HashSet<String>>();
+}
+
+#[test]
+fn hash_set_in_an_arc_against_the_standard_set() {
+    hash_set_checks::<Arc<HashSet<u64>>, Arc<HashSet<String>>>();
 }
 
 /// `to_array`, `keys` and `values` list in the one order the map has, which `into_iter` and
@@ -436,4 +488,137 @@ fn an_empty_table_of_another_thread_lists_alike() {
     let here = fill();
     let there = std::thread::spawn(fill).join().unwrap();
     assert_eq!(here, there);
+}
+
+// A collection held in an `Arc` (`instantiate ... as Arc`): a change is made in place when the
+// `Arc` is the only one, and on a copy of the holder's own when another holder shares it.
+
+/// Every changing function on a unique `Arc` changes the collection in place.
+#[test]
+fn a_unique_arc_is_changed_in_place() {
+    let mut v: Vec<u64> = Vec::with_capacity(16);
+    v.extend([1, 2, 3]);
+    let held = Arc::new(v);
+    let at = Arc::as_ptr(&held);
+    let buffer = held.as_ptr();
+    let held = vec::push(held, 4);
+    let held = vec::set(held, &n(0), 9);
+    let held = vec::pop(held);
+    let held = vec::reverse(held);
+    let held = vec::truncate(held, &n(2));
+    let held = vec::append(held, &Arc::new(vec![5, 6]));
+    assert_eq!(*held, vec![3, 2, 5, 6]);
+    assert_eq!((Arc::as_ptr(&held), held.as_ptr(), Arc::strong_count(&held)), (at, buffer, 1));
+    let d = Arc::new(VecDeque::from([1u64, 2]));
+    let at = Arc::as_ptr(&d);
+    let d = vec_deque::pop_front(vec_deque::pop_back(vec_deque::push_front(vec_deque::push_back(d, 3), 0)));
+    assert_eq!((*d).clone(), VecDeque::from([1, 2]));
+    assert_eq!((Arc::as_ptr(&d), Arc::strong_count(&d)), (at, 1));
+    let m: Arc<HashMap<String, u64>> = hash_map::empty();
+    let at = Arc::as_ptr(&m);
+    let m = hash_map::erase(hash_map::insert(hash_map::insert(m, "a".to_owned(), 1), "b".to_owned(), 2), &"a".to_owned());
+    assert_eq!((Arc::as_ptr(&m), Arc::strong_count(&m), m.len()), (at, 1, 1));
+    let s: Arc<HashSet<u64>> = hash_set::empty();
+    let at = Arc::as_ptr(&s);
+    let s = hash_set::erase(hash_set::insert(s, 1), 2);
+    assert_eq!((Arc::as_ptr(&s), Arc::strong_count(&s), s.len()), (at, 1, 1));
+}
+
+/// A change to a shared `Arc` is made on a copy; the other holder's collection is untouched.
+#[test]
+fn a_shared_arc_is_copied_for_a_change() {
+    let kept = Arc::new(vec![1u64, 2, 3]);
+    let changed = vec::push(kept.clone(), 4);
+    assert!(!Arc::ptr_eq(&kept, &changed));
+    assert_eq!((&*kept, &*changed), (&vec![1, 2, 3], &vec![1, 2, 3, 4]));
+    assert_eq!((Arc::strong_count(&kept), Arc::strong_count(&changed)), (1, 1));
+    for change in [
+        |v: Arc<Vec<u64>>| vec::set(v, &n(1), 9),
+        |v: Arc<Vec<u64>>| vec::truncate(v, &n(1)),
+        |v: Arc<Vec<u64>>| vec::pop(v),
+        |v: Arc<Vec<u64>>| vec::reverse(v),
+        |v: Arc<Vec<u64>>| vec::append(v, &Arc::new(vec![7])),
+    ] {
+        let changed = change(kept.clone());
+        assert!(!Arc::ptr_eq(&kept, &changed));
+        assert_eq!(*kept, vec![1, 2, 3]);
+    }
+    let kept = Arc::new(VecDeque::from([1u64, 2]));
+    for change in [
+        |d: Arc<VecDeque<u64>>| vec_deque::push_back(d, 3),
+        |d: Arc<VecDeque<u64>>| vec_deque::push_front(d, 0),
+        |d: Arc<VecDeque<u64>>| vec_deque::pop_back(d),
+        |d: Arc<VecDeque<u64>>| vec_deque::pop_front(d),
+    ] {
+        let changed = change(kept.clone());
+        assert!(!Arc::ptr_eq(&kept, &changed));
+        assert_eq!(*kept, VecDeque::from([1, 2]));
+    }
+}
+
+/// A change that cannot change anything does not copy a shared `Arc`: the same one comes back.
+#[test]
+fn a_change_of_nothing_does_not_copy_a_shared_arc() {
+    let kept = Arc::new(vec![1u64, 2, 3]);
+    for unchanged in [
+        vec::set(kept.clone(), &n(3), 9),
+        vec::set(kept.clone(), &Nat::from_limbs(&[0, 1]), 9),
+        vec::truncate(kept.clone(), &n(3)),
+        vec::truncate(kept.clone(), &n(u64::MAX)),
+        vec::truncate(kept.clone(), &Nat::from_limbs(&[0, 1])),
+        vec::append(kept.clone(), &Arc::new(vec![])),
+    ] {
+        assert!(Arc::ptr_eq(&kept, &unchanged));
+    }
+    let empty = Arc::new(VecDeque::<u64>::new());
+    assert!(Arc::ptr_eq(&empty, &vec_deque::pop_back(empty.clone())));
+    assert!(Arc::ptr_eq(&empty, &vec_deque::pop_front(empty.clone())));
+    let empty: Arc<Vec<u64>> = Arc::new(vec![]);
+    assert!(Arc::ptr_eq(&empty, &vec::pop(empty.clone())));
+}
+
+/// For a hash table every changing function on a shared `Arc` returns a copy, even one that
+/// changes no entry: the copy lists in the original's order, and keeps in step with a plain
+/// table given the same operations, which is the clone-order property through `Arc::make_mut`.
+#[test]
+fn a_shared_hash_table_is_always_copied_and_keeps_the_order() {
+    let mut rng = Rng(0x1357_9bdf_2468_ace0);
+    for _ in 0..100 {
+        let mut plain: HashMap<String, u64> = hash_map::empty();
+        let mut plain_set: HashSet<u64> = hash_set::empty();
+        for _ in 0..rng.below(200) {
+            let k = rng.below(150);
+            if rng.below(4) == 0 {
+                plain = hash_map::erase(plain, &format!("k{k}"));
+                plain_set = hash_set::erase(plain_set, k);
+            } else {
+                plain = hash_map::insert(plain, format!("k{k}"), k);
+                plain_set = hash_set::insert(plain_set, k);
+            }
+        }
+        let mut held = Arc::new(plain.clone());
+        let mut held_set = Arc::new(plain_set.clone());
+        assert!(held.iter().eq(plain.iter()) && held_set.iter().eq(plain_set.iter()));
+        for _ in 0..100 {
+            let k = rng.below(300);
+            let (other, other_set) = (held.clone(), held_set.clone());
+            let before: Vec<(String, u64)> = other.iter().map(|(k, v)| (k.clone(), *v)).collect();
+            if rng.below(3) == 0 {
+                held = hash_map::erase(held, &format!("k{k}"));
+                held_set = hash_set::erase(held_set, k);
+                plain = hash_map::erase(plain, &format!("k{k}"));
+                plain_set = hash_set::erase(plain_set, k);
+            } else {
+                held = hash_map::insert(held, format!("k{k}"), k);
+                held_set = hash_set::insert(held_set, k);
+                plain = hash_map::insert(plain, format!("k{k}"), k);
+                plain_set = hash_set::insert(plain_set, k);
+            }
+            assert!(!Arc::ptr_eq(&held, &other) && !Arc::ptr_eq(&held_set, &other_set), "a copy, also for an absent key");
+            assert!(other.iter().map(|(k, v)| (k.clone(), *v)).eq(before), "the other holder's map is untouched");
+            assert!(held.iter().eq(plain.iter()), "the copy keeps in step with the plain map");
+            assert!(held_set.iter().eq(plain_set.iter()));
+            assert_eq!(hash_map::keys(&held), hash_map::keys(&plain));
+        }
+    }
 }
