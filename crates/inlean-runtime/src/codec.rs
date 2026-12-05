@@ -215,6 +215,9 @@ pub trait Codec: Sized {
 
     /// The Rust value of a Lean value. What nothing else refers to is taken out of it, and
     /// the rest is copied.
+    ///
+    /// A codec whose representation is a scalar must accept every value of that scalar
+    /// here, since [`Value::from_scalar`] makes a value of it from any.
     fn from_lean(value: Value<Self>) -> Self::Rust;
 }
 

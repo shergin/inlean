@@ -270,10 +270,12 @@ fn trivial_structure_is_its_field() {
     assert!(code.contains("type Repr = <::inlean_runtime::codec::UInt64 as ::inlean_runtime::Codec>::Repr;"), "{code}");
     assert!(code.contains("pub fn consume(x: impl ::inlean_runtime::Pass<Cents>) -> u32"), "{code}");
     assert!(code.contains("l_f(lean_0.into_raw())"), "{code}");
-    // Nothing in the expansion is an object, so the wrapper needs no `unsafe` claim.
+    // Nothing in the expansion is an object, so neither the wrapper nor the codec needs an
+    // `unsafe` claim: both make their values with `from_scalar`.
     let wrapper = &code[code.find("pub fn consume").unwrap()..];
     assert!(wrapper.contains("::inlean_runtime::Value::<::inlean_runtime::codec::UInt32>::from_scalar(__m::l_f("), "{code}");
-    assert!(!wrapper.contains("unsafe"), "{code}");
+    assert!(code.contains("::inlean_runtime::Value::from_scalar(<::inlean_runtime::codec::UInt64 as ::inlean_runtime::Codec>::into_lean(field).into_raw())"), "{code}");
+    assert!(!code.lines().any(|l| !l.trim_start().starts_with("#[") && l.contains("unsafe")), "{code}");
     assert!(!code.contains("box_uint64") && !code.contains("unbox_uint64"), "{code}");
     run(
         &code,
@@ -292,6 +294,36 @@ fn trivial_structure_is_its_field() {
         // In an array it is boxed like its field.
         let items = vec![Cents { amount: 1 }, Cents { amount: u64::MAX }];
         assert_eq!(roundtrip::<Array<__CentsCodec>>(&items), items);
+        assert_eq!(live_objects(), start);
+        "#,
+    );
+}
+
+/// `structure Name where text : String` is passed as its `String` object. The claim that the
+/// structure's value is its field's is an object cast, so it stays `unsafe`.
+#[test]
+fn trivial_structure_of_an_object_is_its_field() {
+    let name = type_def("Name", "obj", true, Some(0), &[ctor("Name.mk", 0, 1, 0, 0, &[field("text", &lean_ty("String"), &object(0))])]);
+    let code = emit_ok(&module_using(&[name], "Name", "obj"));
+    assert!(code.contains("pub struct Name {\n    pub text: ::std::string::String,\n}"), "{code}");
+    assert!(code.contains("type Repr = <::inlean_runtime::codec::String as ::inlean_runtime::Codec>::Repr;"), "{code}");
+    assert!(code.contains("unsafe { value.cast() }"), "{code}");
+    assert!(!code.contains("from_scalar(<::inlean_runtime::codec::String"), "{code}");
+    run(
+        &code,
+        r#"
+        use inlean_runtime::live_objects;
+        let start = live_objects();
+        for text in ["", "a", "héllo 日本", &"x".repeat(1000)] {
+            let n = Name { text: text.into() };
+            assert_eq!(roundtrip::<__NameCodec>(&n), n);
+            assert_eq!(roundtrip_owned::<__NameCodec>(n.clone()), n);
+            assert_eq!(consume(&n), 0);
+            assert_eq!(consume(n.clone()), 0);
+        }
+        let items = vec![Name { text: "one".into() }, Name { text: String::new() }];
+        assert_eq!(roundtrip::<Array<__NameCodec>>(&items), items);
+        drop(items);
         assert_eq!(live_objects(), start);
         "#,
     );

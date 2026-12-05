@@ -624,10 +624,18 @@ fn definition(def: &TypeDef, rt: &str, module: &Module, unique: &str) -> Result<
         let field = fields.get(index as usize).ok_or("a structure Lean represents as its field has no such field")?;
         let inner = format!("<{} as {rt}::Codec>", field.codec);
         let bind = format!("let {} = value;", with_fields(ctor, vec![format!("{}: field", field.name)]));
+        // A scalar is a value of either codec without a claim, which keeps `unsafe` out of a
+        // block over scalars. For an object the claim is the one Lean makes: the structure
+        // is its field.
+        let scalar = surface(&field.def.ty, rt, module, unique).is_some_and(|s| s.ir.scalar().is_some());
+        let recast = |value: String| match scalar {
+            true => format!("{rt}::Value::from_scalar({value}.into_raw())"),
+            false => format!("unsafe {{ {value}.cast() }}"),
+        };
         repr = format!("{inner}::Repr");
-        into_lean = format!("{bind} unsafe {{ {inner}::into_lean(field).cast() }}");
-        to_lean = format!("{bind} unsafe {{ {inner}::to_lean(field).cast() }}");
-        let value = format!("{}: {inner}::from_lean(unsafe {{ value.cast() }})", field.name);
+        into_lean = format!("{bind} {}", recast(format!("{inner}::into_lean(field)")));
+        to_lean = format!("{bind} {}", recast(format!("{inner}::to_lean(field)")));
+        let value = format!("{}: {inner}::from_lean({})", field.name, recast("value".to_owned()));
         from_lean = with_fields(ctor, vec![value]);
     } else if let Some(scalar) = def.ir.scalar() {
         // An enumeration: Lean passes the number of the constructor.
