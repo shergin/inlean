@@ -1,12 +1,15 @@
 inlean::lean! {
-    @[export saturating_double]
-    def saturatingDouble (x : UInt32) : UInt32 :=
-      if x <= 2147483647 then 2 * x else 4294967295
+    @[export midpoint]
+    def midpoint (lo hi : UInt32) : UInt32 := lo + (hi - lo) / 2
 
-    theorem saturatingDouble_max : saturatingDouble 4294967295 = 4294967295 := by decide
+    theorem midpoint_ge (lo hi : UInt32) (h : lo <= hi) : lo <= midpoint lo hi := by
+      grind [midpoint]
+
+    theorem midpoint_le (lo hi : UInt32) (h : lo <= hi) : midpoint lo hi <= hi := by
+      grind [midpoint]
 }
 
 fn main() {
-    println!("{}", saturating_double(21));
-    println!("{}", saturating_double(3_000_000_000));
+    println!("{}", midpoint(10, 20));                       // 15
+    println!("{}", midpoint(4_000_000_000, 4_000_000_002)); // 4000000001
 }
