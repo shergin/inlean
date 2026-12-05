@@ -333,25 +333,26 @@ scalars! {
 }
 
 /// A value of a type that a declaration bound to Rust is generic in, as [`crate::Generic`]:
-/// the Lean object, passed on as it is.
-pub struct Generic<'a>(PhantomData<&'a ()>);
+/// the Lean object, passed on as it is. `N` is the type's place among the declaration's
+/// type parameters.
+pub struct Generic<'a, const N: usize>(PhantomData<&'a ()>);
 
-impl<'a> Codec for Generic<'a> {
-    type Rust = crate::Generic<'a>;
+impl<'a, const N: usize> Codec for Generic<'a, N> {
+    type Rust = crate::Generic<'a, N>;
     type Repr = Obj;
 
     #[inline]
-    fn into_lean(value: crate::Generic<'a>) -> Value<Self> {
+    fn into_lean(value: crate::Generic<'a, N>) -> Value<Self> {
         unsafe { Value::from_raw(value.into_raw()) }
     }
 
     #[inline]
-    fn to_lean(value: &crate::Generic<'a>) -> Value<Self> {
+    fn to_lean(value: &crate::Generic<'a, N>) -> Value<Self> {
         Self::into_lean(value.clone())
     }
 
     #[inline]
-    fn from_lean(value: Value<Self>) -> crate::Generic<'a> {
+    fn from_lean(value: Value<Self>) -> crate::Generic<'a, N> {
         unsafe { crate::Generic::from_raw(value.into_raw()) }
     }
 }

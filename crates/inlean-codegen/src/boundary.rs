@@ -353,9 +353,14 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
         // In the signature of a declaration bound to Rust, it is a type the Rust function is
         // generic in: a Lean value that the function can pass on and cannot look inside.
         // The lifetime is that of the function that stands between Lean's code and the
-        // Rust function, which is what makes the value the call's own.
-        LeanTy::Param(_) => {
-            return Some(Mapping { rust: format!("{rt}::Generic<'a>"), codec: format!("{rt}::codec::Generic<'a>") });
+        // Rust function, which is what makes the value the call's own. The index makes each
+        // type parameter a Rust type of its own, so that the Rust function has to be generic
+        // in each: to one that is not, two of them would be values it may swap.
+        LeanTy::Param(index) => {
+            return Some(Mapping {
+                rust: format!("{rt}::Generic<'a, {index}>"),
+                codec: format!("{rt}::codec::Generic<'a, {index}>"),
+            });
         }
         LeanTy::Const(name, args) => (name.as_str(), args),
         _ => return None,

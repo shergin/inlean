@@ -472,15 +472,18 @@ impl std::hash::Hash for Int {
 /// value of an unknown type allows, in Rust as in Lean. It is a Lean object, so it stays on
 /// the thread it is on.
 ///
-/// Every type a declaration is generic in is this one type in Rust, whatever it is in Lean.
-/// What keeps two of them apart is that the Rust function is generic: to it they are
-/// different types. The lifetime closes the one way around that. It is the call's own, so
-/// the type is not `'static`, and a value cannot be kept in a place that outlives the call
-/// or be told apart at run time, which is what it would take to give Lean a value of one
-/// type as a value of another.
-pub struct Generic<'a>(Obj, std::marker::PhantomData<&'a ()>);
+/// Each type a declaration is generic in is a type of its own in Rust: `N` is the type's
+/// place among the declaration's type parameters. A Rust function therefore has to be
+/// generic in each of them apart. One that takes two values as one type, where they have
+/// two types in Lean, could give Lean a value of one type as a value of the other, and
+/// does not compile.
+///
+/// The lifetime closes the other way to do that. It is the call's own, so the type is not
+/// `'static`, and a value cannot be kept in a place that outlives the call or be told apart
+/// at run time.
+pub struct Generic<'a, const N: usize>(Obj, std::marker::PhantomData<&'a ()>);
 
-impl Generic<'_> {
+impl<const N: usize> Generic<'_, N> {
     /// # Safety
     /// `raw` is an object of this runtime, and the caller owns a reference to it.
     #[doc(hidden)]
@@ -499,7 +502,7 @@ impl Generic<'_> {
     }
 }
 
-impl Clone for Generic<'_> {
+impl<const N: usize> Clone for Generic<'_, N> {
     #[inline]
     fn clone(&self) -> Self {
         unsafe { crate::object::inc(self.0) };
@@ -507,7 +510,7 @@ impl Clone for Generic<'_> {
     }
 }
 
-impl Drop for Generic<'_> {
+impl<const N: usize> Drop for Generic<'_, N> {
     #[inline]
     fn drop(&mut self) {
         unsafe { dec(self.0) };
