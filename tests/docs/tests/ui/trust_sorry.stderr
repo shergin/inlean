@@ -1,0 +1,5 @@
+error: `saturatingDouble_max` depends on `sorry`
+ --> tests/ui/trust_sorry.rs:6:13
+  |
+6 |     theorem saturatingDouble_max : saturatingDouble 4294967295 = 4294967295 := sorry
+  |             ^^^^^^^^^^^^^^^^^^^^

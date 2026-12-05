@@ -1,0 +1,117 @@
+error: `grind` failed
+       case grind.1
+       lo hi : UInt32
+       h : lo ≤ hi
+       h_1 : ¬lo ≤ midpoint lo hi
+       h_2 : lo + hi = (lo + hi) / 2
+       ⊢ False
+       [grind] Goal diagnostics
+         [facts] Asserted facts
+           [prop] lo ≤ hi
+           [prop] ¬lo ≤ midpoint lo hi
+           [prop] lo.toBitVec.toNat ≤ 4294967295
+           [prop] hi.toBitVec.toNat ≤ 4294967295
+           [prop] (midpoint lo hi).toBitVec.toNat ≤ 4294967295
+           [prop] midpoint lo hi = (lo + hi) / 2
+           [prop] (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 % 2 + -1 ≤ 0
+           [prop] -1 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 % 2) ≤ 0
+           [prop] 2 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 / 2) +
+                     -1 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296) +
+                   (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 % 2 =
+                 0
+           [prop] (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 + -4294967295 ≤ 0
+           [prop] -1 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296) ≤ 0
+           [prop] -1 * ↑lo.toBitVec.toNat + -1 * ↑hi.toBitVec.toNat +
+                     4294967296 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) / 4294967296) +
+                   (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 =
+                 0
+           [prop] (lo + hi).toBitVec.toNat ≤ 4294967295
+           [prop] ((lo + hi) / 2).toBitVec.toNat ≤ 4294967295
+           [prop] (midpoint lo hi).toBitVec.toNat = ((lo + hi) / 2).toBitVec.toNat
+           [prop] (midpoint lo hi).toBitVec.toNat = ((lo + hi) / 2).toBitVec.toNat
+           [prop] (lo.toBitVec.toNat + hi.toBitVec.toNat) % 4294967296 / 2 = ((lo + hi) / 2).toBitVec.toNat
+           [prop] (lo + hi).toBitVec.toNat = (lo.toBitVec.toNat + hi.toBitVec.toNat) % 4294967296
+           [prop] lo + hi = (lo + hi) / 2
+           [prop] (lo + hi).toBitVec.toNat = ((lo + hi) / 2).toBitVec.toNat
+           [prop] (lo.toBitVec.toNat + hi.toBitVec.toNat) % 4294967296 = ((lo + hi) / 2).toBitVec.toNat
+         [eqc] True propositions
+           [prop] (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 + -4294967295 ≤ 0
+           [prop] (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 % 2 + -1 ≤ 0
+           [prop] -1 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296) ≤ 0
+           [prop] -1 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 % 2) ≤ 0
+           [prop] lo.toBitVec.toNat ≤ hi.toBitVec.toNat
+           [prop] lo.toBitVec.toNat ≤ 4294967295
+           [prop] hi.toBitVec.toNat ≤ 4294967295
+           [prop] (midpoint lo hi).toBitVec.toNat ≤ 4294967295
+           [prop] lo ≤ hi
+           [prop] lo + hi = (lo + hi) / 2
+           [prop] (lo + hi).toBitVec.toNat ≤ 4294967295
+           [prop] ((lo + hi) / 2).toBitVec.toNat ≤ 4294967295
+         [eqc] False propositions
+           [prop] lo.toBitVec.toNat ≤ (midpoint lo hi).toBitVec.toNat
+           [prop] lo ≤ midpoint lo hi
+         [eqc] Equivalence classes
+           [eqc] {(midpoint lo hi).toBitVec,
+               (lo + hi).toBitVec,
+               ((lo + hi) / 2).toBitVec,
+               lo.toBitVec + hi.toBitVec,
+               (lo.toBitVec + hi.toBitVec) / 2}
+           [eqc] {(midpoint lo hi).toBitVec.toNat,
+               (lo + hi).toBitVec.toNat,
+               ((lo + hi) / 2).toBitVec.toNat,
+               (lo.toBitVec + hi.toBitVec).toNat,
+               ((lo.toBitVec + hi.toBitVec) / 2).toNat,
+               (lo.toBitVec.toNat + hi.toBitVec.toNat) % 4294967296 / 2,
+               (lo.toBitVec.toNat + hi.toBitVec.toNat) % 4294967296}
+           [eqc] {midpoint lo hi, lo + hi, (lo + hi) / 2}
+           [eqc] others
+             [eqc] {↑(midpoint lo hi).toBitVec.toNat,
+                 ↑(lo + hi).toBitVec.toNat,
+                 ↑((lo + hi) / 2).toBitVec.toNat,
+                 ↑((lo.toBitVec.toNat + hi.toBitVec.toNat) % 4294967296 / 2),
+                 ↑((lo.toBitVec.toNat + hi.toBitVec.toNat) % 4294967296)}
+             [eqc] {↑0,
+                 0,
+                 -1 * ↑lo.toBitVec.toNat + -1 * ↑hi.toBitVec.toNat +
+                     4294967296 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) / 4294967296) +
+                   (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296,
+                 2 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 / 2) +
+                     -1 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296) +
+                   (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 % 2}
+         [cases] Case analyses
+           [cases] [1/2]: lo + hi = (lo + hi) / 2
+             [cases] source: Model-based theory combination at argument #0 of
+                   ((lo + hi) / 2).toBitVec
+                 and
+                   (lo + hi).toBitVec
+         [ematch] E-matching patterns
+           [thm] BitVec.toNat_zero_length: [@BitVec.toNat `[0] #0]
+           [thm] midpoint.eq_1: [midpoint #1 #0]
+           [thm] BitVec.toNat_zero: [@BitVec.toNat #0 (@OfNat.ofNat (BitVec _) `[0] _)]
+           [thm] BitVec.toNat_one: [@BitVec.toNat #1 (@OfNat.ofNat (BitVec _) `[1] _)]
+         [cutsat] Assignment satisfying linear constraints
+           [assign] lo.toBitVec := 1
+           [assign] hi.toBitVec := 4294967295
+           [assign] (midpoint lo hi).toBitVec := 0
+           [assign] midpoint lo hi := 0
+           [assign] (lo + hi).toBitVec := 0
+           [assign] ((lo + hi) / 2).toBitVec := 0
+         [ring] Ring `Int`
+           [basis] Basis
+             [_] ↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat + -1 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296) +
+                     -4294967296 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) / 4294967296) =
+                   0
+             [_] ↑(midpoint lo hi).toBitVec.toNat + -1 * ↑((lo + hi) / 2).toBitVec.toNat = 0
+             [_] (↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 % 2 +
+                       2 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296 / 2) +
+                     -1 * ((↑lo.toBitVec.toNat + ↑hi.toBitVec.toNat) % 4294967296) =
+                   0
+             [_] ↑(lo + hi).toBitVec.toNat + -1 * ↑((lo + hi) / 2).toBitVec.toNat = 0
+       [grind] Diagnostics
+         [ematch] E-matching Diagnostics
+           [thm] Theorem Instance Count
+             [thm] midpoint.eq_1 ↦ 1
+ --> tests/ui/readme_midpoint.rs:6:7
+  |
+6 |       grind [midpoint]
+  |       ^^^^^^^^^^^^^^^^

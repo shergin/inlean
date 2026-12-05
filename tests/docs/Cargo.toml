@@ -1,0 +1,44 @@
+[package]
+name = "inlean-docs"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# The Rust examples of README.md and docs/guide, one binary each in `src/bin/`. The tables are the
+# documents' `toml` blocks, which `tests/docs.rs` checks are all here; each binary is a crate of
+# its own, so `crate::` names the type or function of the example that uses it. The entries after
+# a blank line are for `lean` blocks of the guide that no `toml` block accompanies.
+
+[package.metadata.inlean.types]
+"BitVec 256" = "crate::U256Primitive"
+
+[package.metadata.inlean.opaque]
+"Url" = "crate::Url"
+
+"Token" = "crate::Token"
+
+[package.metadata.inlean.foreign]
+"Counter" = "crate::Counter"
+
+[package.metadata.inlean.trusted]
+"mulDiv" = "crate::mul_div"
+"shout" = "crate::shout"
+"iterate" = "crate::iterate"
+"countWhere" = "crate::count_where"
+"Counter.zero" = "crate::Counter::zero"
+"Counter.incr" = "crate::Counter::incr"
+"Counter.value" = "crate::Counter::value"
+
+"Token.parse" = "crate::Token::parse"
+"Token.text" = "crate::Token::text"
+"Url.host" = "crate::Url::host"
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }
+# For the `ruint` example of docs/guide/primitive-types.md. Later releases need Rust 1.90, and CI
+# builds the workspace with 1.88.
+ruint = "~1.17"
+
+[dev-dependencies]
+trybuild = "1.0.110"
