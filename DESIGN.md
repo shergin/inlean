@@ -68,6 +68,9 @@ Works today, end to end:
   `HashSet`, held as Rust values, or in an `Arc` with `instantiate ... as Arc`, with
   operations that run the standard library's code and models in Lean that proofs use. The
   trust is inlean's, and the crate names nothing.
+- Functions as arguments: a bound declaration can take a Lean function, which the Rust function
+  receives as a closure, and can be generic in a type. The collections have a fold, `any`,
+  `all`, `filter`, `map` and `find?` on top of that.
 
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
@@ -556,8 +559,8 @@ consequence of holding Rust values:
   keys, is copied for it, also when the key is in the map already.
 - `toArray` builds a Lean array of pairs, an object for each entry and for each part of it,
   and clones the map first when the map is used afterwards; at a map's last use it costs 40.
-  `values` costs 12. A fold over the map without a listing needs an operation that takes a
-  function, which does not exist yet.
+  `values` costs 12. A fold by callback, added since, makes no listing but converts each
+  entry for its call, and costs 61 (see *Functions as arguments*).
 
 A map that a function takes and returns is changed in place: a count costs 72 ns in a map of
 16 entries and 74 in one of 65,536. When the code keeps the old map, each step clones it,
@@ -851,7 +854,8 @@ object in its place would be used after it is freed, or read as the number. An e
 name a foreign type fails with the declaration that looked inside; an entry from a map or set
 function fails the block at its first export. Among the declarations the exports reach, one
 that the table lists but that has Lean code fails (no Rust function would run for it), and a
-bound declaration with a type parameter fails (a Rust function has concrete types). A table
+bound declaration that takes a function it cannot convert fails (see *Functions as
+arguments* below). A table
 entry for a declaration no export reaches is ignored, since one table serves every block of
 the crate. No Rust definition is generated for a foreign type, nor for a type that only a
 model mentions, and no codec for a map that only a model mentions: `crossing` in `boundary.rs`
@@ -906,16 +910,17 @@ rustc reports at the macro.
 
 **`Sync`.** Lean extracts a closed term, an expression with no free variables such as
 `Counter.zero.incr`, into a constant that is computed once and then read by every thread (see
-Objects). A bound declaration can be called in such a term, so what it returns can be in a
-value that several threads read at once, through `&T` in a lend or a clone. The shim therefore
-calls `codec::returned_by_a_trusted_function::<T>()` for every opaque or foreign Rust type
-that its result type can hold (`held_types`). The function requires
-`T: codec::KeptByLeanForAllThreads`, a trait every `Sync` type implements. Both exist for their
-names: rustc reports the type that is not `Sync` and then says that the type has to implement
-the trait, by a bound of the function, which is how the reason reaches the user. A value that
-only arrives through an export's argument is never part of a constant, so a type that is not
-returned by a bound declaration needs no `Sync`. `inlean::Nat` and `inlean::Int` are `Sync`
-(see the boundary), so a returned foreign type may hold them.
+Objects). A bound declaration can be called in such a term, so what it returns can be in a value
+that several threads read at once, through `&T` in a lend or a clone. The shim therefore calls
+`codec::returned_by_a_trusted_function::<T>()` for every opaque or foreign Rust type that its
+result type can hold (`held_types`). The function requires `T: codec::KeptByLeanForAllThreads`,
+a trait every `Sync` type implements. Both exist for their names: rustc reports the type that is
+not `Sync` and then says that the type has to implement the trait, by a bound of the function,
+which is how the reason reaches the user. A value that only arrives through an export's argument
+is never part of a constant, so a type that is not returned by a bound declaration needs no
+`Sync`. A value that a bound declaration's Rust function gives to a Lean function it takes can
+be part of one too, and its type is not checked yet (see Known gaps). `inlean::Nat` and
+`inlean::Int` are `Sync` (see the boundary), so a returned foreign type may hold them.
 
 **Panics.** A trusted function that panics unwinds through the shim and the generated code as
 any Rust panic does. The generated code holds Lean objects as raw pointers with no destructor,
@@ -927,6 +932,76 @@ and never left half-updated, since the runtime changes no object while Rust code
 `#eval` and `native_decide` over code that calls one fail with Lean's "Could not find native
 implementation of external declaration". The kernel never runs compiled code: `rfl`, `decide`
 and `simp` unfold the model.
+
+### Functions as arguments
+
+A bound declaration can take a Lean function, and be generic in a type. Both arrived on
+2026-12-05 for the collections' fold and `filter`, and are open to a crate's own trusted
+functions as well ([the guide](docs/guide/rust-functions.md#functions-as-arguments)).
+
+**What the driver reports.** `typeJson` describes a function type as
+`{"kind":"fun","params":[..],"ret":..}`, and leaves the two out when a type in it depends on an
+argument. A parameter of the declaration whose type is a sort is a type the declaration is
+generic in, and another parameter's type names it as `{"kind":"param","index":i}`, `i` its
+place among those parameters. The collectors of types, maps and opaque types look through
+function types. `modelOf?` lets a declaration pass its own type parameters to a model function:
+each parameter of the declaration is still given to it once, in order.
+
+**The shim.** A Lean function arrives as a closure object, lent or given up. The shim wraps it
+in a `Function` (`object.rs`), under `ManuallyDrop` when it is lent, and gives the Rust
+function a Rust closure that `callback` in `emit.rs` writes: it converts each argument with
+`Codec::to_lean` into a Lean value of its own, boxes it as an object, calls the closure through
+`Function::call`, and converts the object that comes back with `Value::take` and
+`Codec::from_lean`. `Function::call` takes a reference to the closure before `apply` gives one
+up, so the closure lives across calls. An argument is not lent, as an argument of an export is:
+what the Lean function returns goes back into Lean as it is, and could carry a lent value past
+the call. The closure borrows the `Function` from the shim's frame, so it is not `'static`, and
+it holds an `Obj`, so it is not `Send`: the Rust function can neither keep it nor hand it to
+another thread. A function type that depends on its argument, one that takes or returns a
+function, and one over a type that cannot cross are rejected by name.
+
+**Type parameters.** A type parameter is erased: Lean passes nothing for it, and the Rust
+function has no parameter for it. A value of it is `Generic<'a, N>` (`types.rs`), the Lean
+object with its reference, with the codec `codec::Generic<'a, N>`; the shim is
+`fn name<'a>(...)`. The Rust function is generic in the type, can clone, drop, keep and return
+the value, and cannot look inside it. Two things keep it from giving Lean a value of one type
+as a value of another. `N` is the type's place among the declaration's type parameters, so
+each is a Rust type of its own, and a function that takes two of them as one type is a type
+error. The lifetime is the shim's, so the type is not `'static`: a value cannot be stored in a
+place that outlives the call, nor told apart with `Any`. A type parameter inside a collection of
+the library has no Rust type, since the collection's is that of its elements, and is rejected
+(`held_problem`).
+
+**Panics.** A panic in Rust code that the Lean function reaches unwinds through it, the closure,
+the Rust function and the shim, as a panic in a trusted function does. The closure gave up its
+reference before the Lean code ran, so what is lost is what the Lean code in flight held: in
+the tests, none at all for a step that had passed everything on, and one object for a fold
+step that held its accumulator.
+
+**Cost.** Each call boxes a number and copies a string, a structure or a collection held as
+itself; median nanoseconds per element over 4,096 elements, lent unless said:
+
+| Work | By callback | Without |
+| --- | --- | --- |
+| sum of a `Vec UInt64`: `foldl`, against a loop over `v[i]` | 20.0 | 5.2 |
+| the same over 16 elements | 21.6 | 8.0 |
+| lengths of 32-byte strings of a `Vec String`: `foldl`, against `v[i]` | 54.4 | 49.9 |
+| sum of a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 61.1 | 56.4 |
+| the same over 16 entries | 63.1 | 66.5 |
+| the even numbers of a `Vec UInt64`, by value: `filter`, against `toArray`, `filter`, `ofArray` | 17.5 | 14.2 |
+| the same over 16 elements | 18.7 | 23.2 |
+| the even values of a `HashMap String UInt64`, by value: `filter`, against a rebuild by `toArray`, `filter`, `ofArray` | 72.1 | 93.9 |
+| the same over 16 entries | 72.7 | 112.0 |
+
+`Array.foldl` over a Lean `Array UInt64` of 4,096 costs 11.9, and `Std.HashMap.filter` over a
+map converted from the same Rust map 211 per entry with the conversion. The callback does not
+beat the paths it was meant to replace by much, and loses to `v[i]`: the cost of a step is the
+conversion of what the closure takes, a boxed number and a new Lean string, which a listing pays
+too. What the operations save is the rebuilt collection in `filter`, and the code: `filter` and
+`map` keep the Rust collection and change it in place. The reads the first version of the
+collections measured as their weak points, a 32-byte string out of a `Vec` at 60 ns against 13
+for Lean's array and a listing of a map at 59 per entry against 3.6 for `Std.HashMap.fold`, are
+where they were.
 
 ### Collections
 
@@ -953,6 +1028,14 @@ for". `isEmpty`, `HashMap.ofArray`, `HashSet.ofArray`, `for` and `m[k]?` are Lea
 the operations and are translated like any other code. A map's or a set's `ofArray` is a
 fold of `insert`, so that it is the model by construction; a `Vec`'s is an operation, since a
 Lean array already crosses as a `Vec`.
+
+The operations that take a function are a fold, `any`, `all`, `filter` and, on `Vec` and
+`VecDeque`, `map` and `find?`. A fold is generic in its accumulator (see *Functions as
+arguments*). Their models are Lean's own operations on `items` for `Vec` and `VecDeque`; on a
+map or a set `any` and `all` are over `content.toList`, `filter` filters `content` and gives a
+new shape, and a fold is a fold over `toArray`, so it goes in the listing's order, which the
+runtime's `iter()` keeps. A map's `retain` removes in place, so the listing of the result is
+that of the map less what was removed; the model does not say so.
 
 The Rust functions name no element type: the shim calls each with the Rust values of its
 arguments, and rustc finds `K` and `V` from the collection. An argument that Lean gives up
@@ -1065,7 +1148,7 @@ it:
 
 - `Shape.initial`, the shape of every map that an `empty` makes;
 - `Shape.next shape step`, the shape after a change that `step` says all about: `(0, k, v)` for
-  `insert k v` and `(1, k)` for `erase k`;
+  `insert k v`, `(1, k)` for `erase k` and `(2, p)` for `filter p`;
 - `Shape.order shape entries : { listed // listed.Perm entries }`, the order in which a map of
   this shape lists `entries`. Its type is all that is known of it: some permutation.
 
@@ -1180,7 +1263,8 @@ version has no `model`, so the format is version 4 (`FORMAT` in `src/lean.rs`), 
 every committed result. The name of a committed result does not include the library's text.
 A change to a model, or to the name of a model function, changes what a committed result was
 checked against, so it needs a new format version as well. The `held` list that `as Arc` adds
-made the format version 5.
+made the format version 5. The description of function types and type parameters in a
+signature made it version 6.
 
 ### Maps
 
@@ -1427,8 +1511,19 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   `String`, since the collection holds Rust values and cannot hand out a share of a Lean
   object. `toArray`, `keys`, `values` and `for` convert every element, and `toArray` and `for`
   take the collection, so over a collection that is used afterwards they copy it first.
-- No operation of a collection takes a function (`filter`, `retain`, `map`); that waits for
-  closures as arguments of a Rust function. Until then it is a fold over `toArray`.
+- A Rust value that a trusted function gives to a Lean function it takes is not checked to be
+  `Sync`, though Lean can keep it in a constant that every thread reads, as it can a returned
+  value. `crates/inlean-codegen/tests/functions.rs` holds the failing case
+  (`what_a_callback_receives_must_be_sync`).
+- A declaration of a collection's fold written by hand at a concrete accumulator, which the
+  driver accepts as the operation, does not compile: the shim gives the step the accumulator by
+  reference, and the Rust fold passes it by value
+  (`a_fold_written_by_hand_at_a_fixed_accumulator`). `instantiate` writes the fold generic in
+  the accumulator, which works.
+- A Lean function given to Rust gets each element as a Lean value of its own, so a fold by
+  callback converts what a listing converts, and costs about as much per element. A map's
+  `map` and `find?`, and a `map` that changes the element type, are not built.
+- An exported function cannot take a function from Rust, and cannot be generic.
 - No `BTreeMap` or `BTreeSet`. Their order is defined, so the model is simple, but the order of
   keys in Rust has to be the order in Lean, which needs its own rule for keys.
 - The hasher is the standard one: `HashMap<K, V, S>` with another `S` is another type.

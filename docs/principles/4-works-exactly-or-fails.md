@@ -45,24 +45,26 @@ translator.
 
 ## Spelled today
 
-Rejected today, by name: types with parameters that are not types, indexed types, proof
-fields, thunks, IO, map keys that hold a float or a map, map keys that are or hold a type the
-crate names in `Cargo.toml`, opaque types with parameters, an opaque type at the boundary
-that `Cargo.toml` gives no Rust type, a type named in the wrong table of `Cargo.toml`, a
-foreign type that the block does not define, that takes parameters or that Lean passes as a
-number, compiled code that builds or takes apart a foreign type, an `@[extern]` declaration
-that `Cargo.toml` does not list, a listed declaration that an export reaches and that is not
-`@[extern]`, a polymorphic bound declaration, a key of a map or set of `import Inlean` whose
-Rust value may not compare as the Lean value does, compiled code that looks inside such a
-collection, a declaration bound to a function of inlean's library that is not exactly that
-function, and any primitive not yet in the runtime. A collection used at element types the
-block does not `instantiate` is Lean's error that the instance is missing, with a line added
-that says what to write; an error Lean gives once for each declaration that `instantiate`
-writes is reported once. A Rust type that is not `Clone`, a trusted function of the wrong
-Rust type, and a returned Rust type that is not `Sync` are rustc errors at the macro (see *On
-record*). Whether a trusted function computes what its declaration says cannot be checked: it
-is the crate's stated claim, and each export's documentation names the trusted functions it
-relies on.
+Rejected today, by name: types with parameters that are not types, indexed types, proof fields,
+thunks, IO, map keys that hold a float or a map, map keys that are or hold a type the crate
+names in `Cargo.toml`, opaque types with parameters, an opaque type at the boundary that
+`Cargo.toml` gives no Rust type, a type named in the wrong table of `Cargo.toml`, a foreign type
+that the block does not define, that takes parameters or that Lean passes as a number, compiled
+code that builds or takes apart a foreign type, an `@[extern]` declaration that `Cargo.toml`
+does not list, a listed declaration that an export reaches and that is not `@[extern]`, a
+function that a bound declaration takes whose type depends on its argument or whose arguments or
+result cannot cross, a collection of a type that a bound declaration is generic in, a
+polymorphic export, a key of a map or set of `import Inlean` whose Rust value may not compare as
+the Lean value does, compiled code that looks inside such a collection, a declaration bound to a
+function of inlean's library that is not exactly that function, and any primitive not yet in the
+runtime. A collection used at element types the block does not `instantiate` is Lean's error
+that the instance is missing, with a line added that says what to write; an error Lean gives
+once for each declaration that `instantiate` writes is reported once. A Rust type that is not
+`Clone`, a trusted function of the wrong Rust type, one that takes two type parameters of its
+declaration as one type or asks for a type parameter to be `'static`, and a returned Rust type
+that is not `Sync` are rustc errors at the macro (see *On record*). Whether a trusted function
+computes what its declaration says cannot be checked: it is the crate's stated claim, and each
+export's documentation names the trusted functions it relies on.
 
 ---
 

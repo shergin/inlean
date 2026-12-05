@@ -35,7 +35,9 @@ A collection of elements has two forms with the same Rust type: a collection of 
 
 Use a collection of `import Inlean` when the collection is large, crosses often, or is kept by
 Rust code between calls. Use Lean's own when Lean code does most of the work on it within a
-call, or needs operations that take a function.
+call, or needs more of Lean's library than the collection's operations. Those include a fold,
+`any`, `all`, `filter`, `map` and `find?`, but each call of the function they take converts
+the element it is given.
 
 ---
 

@@ -61,20 +61,88 @@ The operations:
 
 - `Vec`: `empty` (also `{}`, `∅` and `default`), `push`, `pop`, `back?`, `size`, `isEmpty`,
   `get?`, `getD`, `v[i]`, `set`, `truncate`, `append` (`++`), `reverse`, `toArray`, `ofArray`,
-  and `for x in v`. `v[i]` needs a proof of `i < v.size` in scope, as in
-  `if h : i < v.size then v[i] else 0` or `for h : i in [0:v.size]`.
+  `foldl`, `any`, `all`, `filter`, `map`, `find?`, and `for x in v`. `v[i]` needs a proof of
+  `i < v.size` in scope, as in `if h : i < v.size then v[i] else 0` or
+  `for h : i in [0:v.size]`.
 - `VecDeque`: `empty`, `pushBack`, `pushFront`, `popBack`, `popFront`, `front?`, `back?`,
-  `size`, `isEmpty`, `get?`, `getD`, `toArray`, `ofArray`, and `for x in d`.
+  `size`, `isEmpty`, `get?`, `getD`, `toArray`, `ofArray`, `foldl`, `any`, `all`, `filter`,
+  `map`, `find?`, and `for x in d`.
 - `HashMap`: `empty`, `insert`, `erase`, `get?`, `m[k]?`, `getD`, `contains`, `size`,
-  `isEmpty`, `toArray`, `keys`, `values`, `ofArray`, and `for (k, v) in m`.
+  `isEmpty`, `toArray`, `keys`, `values`, `ofArray`, `fold`, `any`, `all`, `filter`, and
+  `for (k, v) in m`.
 - `HashSet`: `empty`, `insert`, `erase`, `contains`, `size`, `isEmpty`, `toArray`, `ofArray`,
-  and `for k in s`.
+  `fold`, `any`, `all`, `filter`, and `for k in s`.
 
 `pop`, `popBack` and `popFront` return the collection without the element; `back?` and
 `front?` read it. `getD` returns the element, or the fallback where there is none, with no
 `Option` in between; the fallback is copied only when it is the answer. `set` and `truncate`
 past the end leave the collection as it is. `ofArray` of a map or a set inserts the entries in
 turn, so a later entry for a key replaces an earlier one.
+
+## Operations that take a function
+
+`foldl`, `fold`, `any`, `all`, `filter`, `map` and `find?` take a Lean function and run Rust's
+own loop over the collection, which calls the function for each element:
+
+```rust
+use std::collections::HashMap;
+
+inlean::lean!(r#"
+import Inlean
+open Inlean
+
+instantiate HashMap String UInt64
+instantiate Vec UInt64
+
+@[export stock_value]
+def stockValue (stock : HashMap String UInt64) (price : UInt64) : UInt64 :=
+  stock.fold (fun sum _ count => sum + count * price) 0
+
+@[export in_stock]
+def inStock (stock : HashMap String UInt64) : HashMap String UInt64 :=
+  stock.filter fun _ count => count > 0
+
+@[export evens]
+def evens (v : Vec UInt64) : Vec UInt64 := (v.filter (· % 2 == 0)).map (· / 2)
+
+theorem evens_size (v : Vec UInt64) : (evens v).size ≤ v.size := by
+  simp [evens, Array.size_filter_le]
+"#);
+
+fn main() {
+    let stock = HashMap::from([("tea".to_owned(), 3), ("milk".to_owned(), 0)]);
+    println!("{}", stock_value(&stock, 400));        // 1200
+    println!("{:?}", in_stock(stock));               // {"tea": 3}
+    println!("{:?}", evens(vec![1, 2, 3, 4]));       // [1, 2]
+}
+```
+
+The function can capture values of the block, as `price` above. `foldl` and `fold` take any
+accumulator, a number, a string, a structure or another collection; they visit a `Vec` and a
+`VecDeque` front to back, and a map or a set in the order of `toArray`. A map's functions take
+the key and the value as two arguments. `map` keeps the element type: `f : α → α`. `any` and
+`all` stop at the first element that decides them, as Rust's do. `filter` and `map` take the
+collection, so they change one given up by value and held nowhere else in place, and copy a
+lent one first; `foldl`, `fold`, `any`, `all` and `find?` only read it.
+
+Each call of the function converts the element it is given into a Lean value of its own, and
+Lean's closures take every argument as an object. A number is boxed, a string is copied into a
+Lean string, and an element that is a structure, an opaque value or a collection not held `as
+Arc` is copied. Measured per element, median nanoseconds, over 4,096 elements:
+
+| Work | By callback | Without |
+| --- | --- | --- |
+| a sum over a `Vec UInt64`: `foldl`, against a loop over `v[i]` | 20 | 5.2 |
+| the lengths of 32-byte strings of a `Vec String`: `foldl`, against `v[i]` | 54 | 50 |
+| a sum over a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 61 | 56 |
+| the even values of a `Vec UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 18 | 14 |
+| the even values of a `HashMap String UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 72 | 94 |
+
+So a callback is not faster than reading or listing the elements, except in `filter` on a map,
+which keeps the Rust map where the other way builds a new one. What it gives is the operation
+itself: `filter` and `map` keep the collection and change it in place, and a fold or `any`
+needs no `toArray` in the code. Lean's own `Std.HashMap.fold`, which converts nothing, costs
+3.6 ns per entry.
 
 ## On the Rust side
 
@@ -196,6 +264,26 @@ The `shape` stands for everything else the order depends on, and nothing is know
 Two maps are equal in Lean only if their contents and their shapes are, so no theorem can say
 in what order a map lists its entries, or that two maps with the same entries list them alike.
 
+The operations that take a function have simp lemmas too. On a `Vec` and a `VecDeque` they
+rewrite to Lean's own operations on `items`: `foldl_eq`, `any_eq`, `all_eq`, `items_filter`,
+`items_map` and `find?_eq`. On a map or a set, `any_eq` and `all_eq` state `any` and `all` over
+`content.toList`, and `content_filter` says that `filter` keeps what `Std.HashMap.filter` keeps.
+A fold goes in the order of `toArray` (`fold_eq`, not a simp lemma), so what can be proved of
+it is what holds for every order: a fold whose step does not care about the order has a value
+fixed by what the map holds, and `toArray_perm` with Lean's `List.Perm.foldl_eq'` proves it.
+
+```lean
+theorem stock_sum (m : HashMap String UInt64) :
+    m.fold (fun acc _ v => acc + v) 0 = m.content.toList.foldl (fun acc e => acc + e.2) 0 := by
+  rw [HashMap.fold_eq, ← Array.foldl_toList]
+  apply List.Perm.foldl_eq' (HashMap.toArray_perm m)
+  intro x _ y _ z
+  simp only [UInt64.add_assoc, UInt64.add_comm x.2]
+```
+
+A fold whose result depends on the order, such as one that lists the keys, has no theorem that
+names its result.
+
 ## Keys
 
 A key of a `HashMap` and an element of a `HashSet` need `BEq`, `Hashable` and `LawfulBEq`:
@@ -271,8 +359,10 @@ Each of these is a build error:
   `toArray`, `keys`, `values` and a `for` loop convert every element, each time. `toArray` and
   a `for` loop take the collection, so one over a collection that the code uses afterwards
   copies the collection first.
-- No operation takes a function: there is no `map`, `filter` or `fold` on a collection. Use
-  `toArray` and the operations of `Array`.
+- A function passed to an operation gets each element as a value of its own, so an element
+  that is not a number is copied for each call (see [Operations that take a
+  function](#operations-that-take-a-function)). `map` cannot change the element type, and a
+  map or a set has no `map` or `find?`.
 - A collection has no `==`: two collections cannot be compared in Lean, and a collection
   cannot be a key of a map or an element of a set.
 - The hasher is the standard one. A `HashMap<K, V, S>` with another `S` is another type and

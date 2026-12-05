@@ -14,12 +14,15 @@ runs for the declaration (see [Rust functions in a block](rust-functions.md)).
 A crate that binds declarations to Rust functions, or has Rust values stand for types of a
 block, also fails the build on: a declaration listed under `[package.metadata.inlean.trusted]`
 that an export reaches and that is not `@[extern]`; a path in that table that does not start
-with `crate::` or `::`; a polymorphic bound declaration; compiled code that builds or takes
-apart a foreign type; a type named in the wrong table, `opaque` or `foreign`; and a foreign type
-that the block does not define, that takes parameters, or that Lean passes as a number (see
-[Foreign types](foreign-types.md)). A trusted function whose signature does not match its
-declaration, and a returned type that is not `Sync`, are reported by rustc at the macro. Whether
-a trusted function computes what its declaration says is not checked, and cannot be.
+with `crate::` or `::`; a function that a bound declaration takes whose type depends on its
+argument, or whose arguments or result cannot cross; a collection of a type the declaration is
+generic in; compiled code that builds or takes apart a foreign type; a type named in the wrong
+table, `opaque` or `foreign`; and a foreign type that the block does not define, that takes
+parameters, or that Lean passes as a number (see [Foreign types](foreign-types.md)). A trusted
+function whose signature does not match its declaration, a trusted function that is not generic
+in each type its declaration is generic in, and a returned type that is not `Sync`, are reported
+by rustc at the macro. Whether a trusted function computes what its declaration says is not
+checked, and cannot be.
 
 A block that uses the collections of `import Inlean` also fails the build on: a collection used
 at element types it does not `instantiate`, an `instantiate` of the wrong form, a key type
