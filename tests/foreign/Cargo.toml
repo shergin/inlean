@@ -1,0 +1,91 @@
+[package]
+name = "inlean-foreign"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# Rust values that Lean carries for opaque types: `Url` is declared `opaque Url : Type`,
+# `Token` with the `NonemptyType` idiom.
+[package.metadata.inlean.opaque]
+"Url" = "crate::Url"
+"Token" = "crate::Token"
+"Shared" = "crate::Shared"
+
+# Rust values that stand for structures and an inductive type of the blocks, whose Lean
+# definitions are their models.
+[package.metadata.inlean.foreign]
+"Counter" = "crate::Counter"
+"Account" = "crate::Account"
+"Shape" = "crate::Shape"
+"Name" = "crate::Name"
+"Memo" = "crate::Memo"
+"Registry" = "crate::Registry"
+"Tree" = "crate::Tree"
+"Key" = "crate::Key"
+"Index" = "crate::Index"
+
+# The Rust functions that run for the block's `@[extern]` declarations, by Lean name.
+[package.metadata.inlean.trusted]
+"mix" = "crate::mix"
+"halve" = "crate::halve"
+"mulDiv" = "crate::mul_div"
+"highHalf" = "crate::high_half"
+"Shared.make" = "crate::Shared::make"
+"Shared.name" = "crate::Shared::name"
+"shiftWord" = "crate::shift_word"
+"digitCount" = "crate::digit_count"
+"intAbs" = "crate::int_abs"
+"reverse" = "crate::reverse"
+"shout" = "crate::shout"
+"checksum" = "crate::checksum"
+"floatSum" = "crate::float_sum"
+"doubleAll" = "crate::double_all"
+"longest" = "crate::longest"
+"checkedSub" = "crate::checked_sub"
+"Point.swap" = "crate::point_swap"
+"Point.dot" = "crate::point_dot"
+"scale" = "crate::scale"
+"answer" = "crate::answer"
+"step" = "crate::step"
+"Url.host" = "crate::Url::host"
+"Url.intoText" = "crate::Url::into_text"
+"Url.hosts" = "crate::Url::hosts"
+"Token.parse" = "crate::Token::parse"
+"Token.text" = "crate::Token::text"
+"Token.append" = "crate::Token::append"
+"Counter.zero" = "crate::Counter::zero"
+"Counter.origin" = "crate::Counter::origin"
+"limit" = "crate::limit"
+"Counter.incr" = "crate::Counter::incr"
+"Counter.add" = "crate::Counter::add"
+"Counter.value" = "crate::Counter::value"
+"Counter.same" = "crate::Counter::same"
+"Account.open" = "crate::Account::open"
+"Account.deposit" = "crate::Account::deposit"
+"Account.balance" = "crate::Account::balance"
+"Account.holder" = "crate::Account::holder"
+"Shape.mkCircle" = "crate::Shape::circle"
+"Shape.mkRect" = "crate::Shape::rect"
+"Shape.size" = "crate::Shape::size"
+"Shape.scale" = "crate::Shape::scale"
+"Name.ofString" = "crate::Name::of_string"
+"Name.length" = "crate::Name::length"
+"Name.greet" = "crate::Name::greet"
+"Memo.new" = "crate::Memo::new"
+"Memo.get" = "crate::Memo::get"
+"Registry.empty" = "crate::Registry::empty"
+"Registry.add" = "crate::Registry::add"
+"Registry.count" = "crate::Registry::count"
+"Tree.mkLeaf" = "crate::Tree::leaf"
+"Tree.join" = "crate::Tree::join"
+"Tree.size" = "crate::Tree::size"
+"Key.new" = "crate::Key::new"
+"Index.empty" = "crate::Index::empty"
+"Index.bump" = "crate::Index::bump"
+"Index.get" = "crate::Index::get"
+# No block of this crate declares it: an entry that no export reaches is ignored.
+"unused" = "crate::does_not_exist"
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }

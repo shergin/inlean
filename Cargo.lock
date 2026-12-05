@@ -69,6 +69,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "inlean-foreign"
+version = "0.0.0"
+dependencies = [
+ "inlean",
+]
+
+[[package]]
 name = "inlean-macros"
 version = "0.1.0"
 dependencies = [

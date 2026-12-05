@@ -1,0 +1,5 @@
+error: `shout` is `@[extern]`: there is no Lean code to translate. To have a Rust function run in its place, name the function in Cargo.toml, as `"shout" = "crate::..."` under `[package.metadata.inlean.trusted]`; nothing then checks that it computes what `shout` says
+ --> tests/ui/extern_unlisted.rs:3:9
+  |
+3 |     def shout (s : String) : String := s
+  |         ^^^^^
