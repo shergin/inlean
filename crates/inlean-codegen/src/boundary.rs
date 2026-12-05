@@ -84,9 +84,61 @@ struct Mapping {
     codec: String,
 }
 
+/// A Lean type as it is written, which is how `Cargo.toml` names the type a bridge is for.
+fn written(ty: &LeanTy) -> String {
+    match ty {
+        LeanTy::Const(name, args) => {
+            let mut out = name.clone();
+            for arg in args {
+                match arg {
+                    LeanTy::Const(_, inner) if !inner.is_empty() => {
+                        let _ = write!(out, " ({})", written(arg));
+                    }
+                    _ => {
+                        let _ = write!(out, " {}", written(arg));
+                    }
+                }
+            }
+            out
+        }
+        LeanTy::Lit(value) => value.to_string(),
+        _ => "_".to_owned(),
+    }
+}
+
+/// The bridge the crate chose for `ty`: the path of a type that implements `Bridge`.
+fn bridge<'a>(ty: &LeanTy, module: &'a Module) -> Option<&'a str> {
+    if module.bridges.is_empty() || !matches!(ty, LeanTy::Const(..)) {
+        return None;
+    }
+    let name = written(ty);
+    module.bridges.iter().find(|(lean, _)| *lean == name).map(|(_, path)| path.as_str())
+}
+
+/// The Rust type of a `BitVec` of this width: an unsigned integer of the same size, or
+/// 64-bit limbs. Other widths would leave bits that no bit vector has.
+fn word(width: &LeanTy) -> Option<String> {
+    match width {
+        LeanTy::Lit(bits @ (8 | 16 | 32 | 64 | 128)) => Some(format!("u{bits}")),
+        LeanTy::Lit(bits) if *bits != 0 && bits % 64 == 0 => Some(format!("[u64; {}]", bits / 64)),
+        _ => None,
+    }
+}
+
 /// The Rust type and codec of a Lean type, or `None` for a type that cannot cross yet.
 /// `on_heap` says that the value is already behind a pointer and needs no `Box`.
 fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
+    let Some(path) = bridge(ty, cx.module) else { return map_default(ty, cx, on_heap) };
+    let rt = cx.rt;
+    let default = map_default(ty, cx, true)?;
+    Some(Mapping {
+        rust: format!("<{path} as {rt}::Bridge>::Rust"),
+        codec: format!("{rt}::codec::Via<{}, {path}>", default.codec),
+    })
+}
+
+/// [`map`] for a type the crate has no bridge for.
+fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
     let rt = cx.rt;
     let plain = |rust: String| Some(Mapping { codec: format!("{rt}::codec::Plain<{rust}>"), rust });
     let (name, args) = match ty {
@@ -125,6 +177,10 @@ fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
             })
         }
         ("Unit" | "PUnit", 0) => plain("()".to_owned()),
+        ("BitVec", 1) => {
+            let word = word(args.first()?)?;
+            Some(Mapping { codec: format!("{rt}::codec::BitVec<{word}>"), rust: word })
+        }
         ("Except", 2) => {
             // `Except ε α` is `Result<α, ε>`: the two languages order the types differently.
             let (error, value) = (nested(0, on_heap)?, nested(1, on_heap)?);
@@ -167,7 +223,26 @@ fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
 /// `rt` is the path of the runtime.
 pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> Option<Surface> {
     let cx = Context { rt, module, unique, container: None };
+    let default = surface_default(ty, cx)?;
+    if bridge(ty, module).is_none() {
+        return Some(default);
+    }
+    // The crate's own type, by value or by reference as the caller has it.
     let Mapping { rust, codec } = map(ty, cx, false)?;
+    Some(Surface {
+        param: format!("impl ::core::borrow::Borrow<{rust}>"),
+        owned: rust,
+        ir: default.ir,
+        crossing: Crossing::Converted,
+        pass: format!("<{codec} as {rt}::Codec>::to_lean(::core::borrow::Borrow::borrow(&{{}}))"),
+        codec,
+    })
+}
+
+/// [`surface`] for a type the crate has no bridge for.
+fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
+    let Context { rt, module, .. } = cx;
+    let Mapping { rust, codec } = map_default(ty, cx, false)?;
     let LeanTy::Const(name, args) = ty else { return None };
     let converted = |param: String, ir: Ty, pass: String| {
         Some(Surface { param, owned: rust.clone(), ir, crossing: Crossing::Converted, codec: codec.clone(), pass })
@@ -217,6 +292,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
         }
         ("Std.HashMap", _) | ("Std.HashSet", _) => converted(format!("&{rust}"), Ty::Obj, by_codec("{}")),
         ("Inlean.Map", 2) => converted(format!("&{rust}"), Ty::TObj, by_codec("{}")),
+        ("BitVec", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
         ("Option", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
         ("Prod", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
         ("Except", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
@@ -229,7 +305,7 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these";
+                               BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -377,13 +453,15 @@ fn mentions(ty: &LeanTy, index: u32) -> bool {
 fn hashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> bool {
     let (name, args) = match ty {
         LeanTy::Param(_) => return true,
+        // Nothing is known about a type the crate brought.
+        LeanTy::Const(..) if bridge(ty, module).is_some() => return false,
         LeanTy::Const(name, args) => (name.as_str(), args),
         _ => return false,
     };
     if matches!(name, "Float" | "Float32" | "FloatArray" | "Std.HashMap" | "Std.HashSet" | "Inlean.Map") {
         return false;
     }
-    if !args.iter().filter(|a| !matches!(a, LeanTy::Other)).all(|arg| hashable(module, arg, seen)) {
+    if !args.iter().filter(|a| !matches!(a, LeanTy::Other | LeanTy::Lit(_))).all(|arg| hashable(module, arg, seen)) {
         return false;
     }
     let Some(def) = module.types.iter().find(|t| t.name == name) else { return true };
@@ -403,6 +481,8 @@ struct Field<'a> {
     ty: String,
     /// The codec of its type.
     codec: String,
+    /// The conversions of its type if it is an unboxed scalar that crosses as itself.
+    scalar: Option<(&'static str, &'static str)>,
 }
 
 fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field<'a>>, String> {
@@ -431,7 +511,11 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
         })?;
         let name = snake_case(&field.name);
         let name = if is_plain_identifier(&name) { name } else { format!("field{i}") };
-        out.push(Field { def: field, name, ty: mapping.rust, codec: mapping.codec });
+        let scalar = match bridge(&field.ty, cx.module) {
+            Some(_) => None,
+            None => scalar_of(&field.ty).map(|(_, _, to_ir, from_ir)| (to_ir, from_ir)),
+        };
+        out.push(Field { def: field, name, ty: mapping.rust, codec: mapping.codec, scalar });
     }
     Ok(out)
 }
@@ -460,8 +544,8 @@ fn build(ctor: &CtorDef, fields: &[Field], rt: &str) -> String {
         let object = format!("<{codec} as {rt}::Codec>::to_lean({name})");
         // A scalar field holds the unboxed value; for a type without a direct conversion it
         // is taken out of the boxed form.
-        let scalar = |ir: Ty| match scalar_of(&field.def.ty) {
-            Some((_, _, to_ir, _)) => to_ir.replace("{rt}", rt).replace("{}", &format!("(*{name})")),
+        let scalar = |ir: Ty| match field.scalar {
+            Some((to_ir, _)) => to_ir.replace("{rt}", rt).replace("{}", &format!("(*{name})")),
             None => format!("{{ let boxed = {object}; let value = {}; {rt}::dec(boxed); value }}", unbox(ir, "boxed", rt)),
         };
         let _ = match field.def.layout {
@@ -484,8 +568,8 @@ fn build(ctor: &CtorDef, fields: &[Field], rt: &str) -> String {
 /// An expression that reads field `field` of constructor `ctor` out of `object`.
 fn read(ctor: &CtorDef, field: &Field, rt: &str) -> String {
     let codec = &field.codec;
-    let scalar = |ir: Ty, raw: String| match scalar_of(&field.def.ty) {
-        Some((_, _, _, from_ir)) => from_ir.replace("{rt}", rt).replace("{}", &raw),
+    let scalar = |ir: Ty, raw: String| match field.scalar {
+        Some((_, from_ir)) => from_ir.replace("{rt}", rt).replace("{}", &raw),
         None => format!("<{codec} as {rt}::Codec>::from_lean({})", box_(ir, &raw, rt)),
     };
     match field.def.layout {

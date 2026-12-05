@@ -168,7 +168,12 @@ partial def typeJson (ty : Expr) (params : Array Expr := #[]) : MetaM Json := do
   match ty.getAppFn with
   | .const n _ =>
     let args ← ty.getAppArgs.mapM fun a => do
-      if ← isType a then typeJson a params else pure (Json.mkObj [("kind", "term")])
+      if ← isType a then typeJson a params
+      else
+        -- A numeral, as the width in `BitVec 256`, is part of what the type is.
+        match ← whnf a with
+        | .lit (.natVal n) => pure (Json.mkObj [("kind", "nat"), ("value", Json.str (toString n))])
+        | _ => pure (Json.mkObj [("kind", "term")])
     return Json.mkObj [("kind", "const"), ("name", Json.str n.toString), ("args", Json.arr args)]
   | .sort .. => return Json.mkObj [("kind", "sort")]
   | .forallE .. => return Json.mkObj [("kind", "fun")]

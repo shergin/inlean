@@ -187,6 +187,8 @@ pub enum LeanTy {
     Const(String, Vec<LeanTy>),
     /// In the definition of a type: its type parameter with this index.
     Param(u32),
+    /// A numeral given to a type, as the width in `BitVec 256`.
+    Lit(u64),
     /// A proposition: the parameter is a proof.
     Proof,
     /// A universe: the parameter is a type.
@@ -291,6 +293,9 @@ pub struct Module {
     pub exports: Vec<Export>,
     /// The exported functions and everything they reach, standard library included.
     pub decls: Vec<Decl>,
+    /// The crate's choice of Rust types: a Lean type as it is written, and the path of the
+    /// type that implements `Bridge` for it. Not from Lean; empty until the caller sets it.
+    pub bridges: Vec<(String, String)>,
 }
 
 impl Module {
@@ -319,7 +324,7 @@ impl Module {
                 .collect::<Result<_, String>>()?,
             None => Vec::new(),
         };
-        Ok(Module { types, adapters, exports, decls })
+        Ok(Module { types, adapters, exports, decls, bridges: Vec::new() })
     }
 }
 
@@ -480,6 +485,8 @@ fn parse_lean_ty(json: &Json) -> Result<LeanTy, String> {
             arr(field(json, "args")?)?.iter().map(parse_lean_ty).collect::<Result<_, _>>()?,
         ),
         Some("param") => LeanTy::Param(number(field(json, "index")?)?),
+        // A numeral too large to be a width or a size is as good as any other term.
+        Some("nat") => string(field(json, "value")?)?.parse().map_or(LeanTy::Other, LeanTy::Lit),
         Some("proof") => LeanTy::Proof,
         Some("sort") => LeanTy::Sort,
         Some("fun") => LeanTy::Fun,

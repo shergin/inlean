@@ -50,44 +50,112 @@ pub struct Options {
     /// code and take its answer as an axiom, so they trust Lean's compiler where other
     /// proofs trust only its kernel.
     pub trust_compiler: bool,
+    /// Rust types of the crate's choice: a Lean type as it is written, such as `BitVec 256`,
+    /// and the path of the type that implements `Bridge` for it.
+    pub types: Vec<(String, String)>,
+}
+
+/// The parts of a dotted TOML key, where a quoted part may itself contain dots.
+fn key_path(dotted: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut quote = None;
+    for c in dotted.trim().chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => parts.last_mut().unwrap().push(c),
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '.' => parts.push(String::new()),
+            None if c.is_whitespace() => {}
+            None => parts.last_mut().unwrap().push(c),
+        }
+    }
+    parts
+}
+
+/// The index of the first `needle` in `text` that is outside quotes.
+fn find_unquoted(text: &str, needle: char) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == needle => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
+/// `text` cut at every `separator` that is outside quotes.
+fn split_unquoted(mut text: &str, separator: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    while let Some(i) = find_unquoted(text, separator) {
+        parts.push(&text[..i]);
+        text = &text[i + 1..];
+    }
+    parts.push(text);
+    parts
 }
 
 impl Options {
     /// The options a crate sets in its `Cargo.toml`, under `[package.metadata.inlean]`.
     ///
-    /// This reads the spellings TOML allows for one boolean in one table: the table as a
-    /// header, as dotted keys, or as an inline table, with bare or quoted keys. It is not a
-    /// TOML parser, which the macro would otherwise need a dependency for.
+    /// This reads the spellings TOML allows for booleans and strings in a table: the table
+    /// as a header, as dotted keys, or as an inline table, with bare or quoted keys. It is
+    /// not a TOML parser, which the macro would otherwise need a dependency for.
     pub fn from_manifest(manifest: &str) -> Options {
-        let unquote = |part: &str| part.trim().trim_matches(|c| c == '"' || c == '\'').to_owned();
-        let path = |dotted: &str| dotted.split('.').map(unquote).collect::<Vec<_>>();
+        let unquote = |value: &str| value.trim().trim_matches(|c| c == '"' || c == '\'').to_owned();
+        let pair = |entry| find_unquoted(entry, '=').map(|i| (&entry[..i], entry[i + 1..].trim()));
         let mut options = Options::default();
         let mut section: Vec<String> = Vec::new();
-        for line in manifest.lines().map(|line| line.split('#').next().unwrap_or_default().trim()) {
+        for line in manifest.lines() {
+            let line = line[..find_unquoted(line, '#').unwrap_or(line.len())].trim();
             if let Some(header) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-                section = path(header);
+                section = key_path(header);
                 continue;
             }
-            let Some((key, value)) = line.split_once('=') else { continue };
-            let mut key_path = section.clone();
-            key_path.extend(path(key));
+            let Some((key, value)) = pair(line) else { continue };
+            let mut prefix = section.clone();
+            prefix.extend(key_path(key));
             // `inlean = { trust-compiler = true }`: the keys inside continue the path.
-            let value = value.trim();
             let entries: Vec<(Vec<String>, &str)> = match value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
-                Some(inline) => inline
-                    .split(',')
-                    .filter_map(|entry| entry.split_once('='))
-                    .map(|(k, v)| (key_path.iter().cloned().chain(path(k)).collect(), v.trim()))
+                Some(inline) => split_unquoted(inline, ',')
+                    .into_iter()
+                    .filter_map(pair)
+                    .map(|(k, v)| (prefix.iter().cloned().chain(key_path(k)).collect(), v))
                     .collect(),
-                None => vec![(key_path, value)],
+                None => vec![(prefix, value)],
             };
             for (full, value) in entries {
-                if full == ["package", "metadata", "inlean", "trust-compiler"] {
-                    options.trust_compiler = value == "true";
+                let full: Vec<&str> = full.iter().map(String::as_str).collect();
+                match full.as_slice() {
+                    ["package", "metadata", "inlean", "trust-compiler"] => options.trust_compiler = value == "true",
+                    ["package", "metadata", "inlean", "types", lean] => {
+                        // Lean types are compared as written with single spaces.
+                        let lean = lean.split_whitespace().collect::<Vec<_>>().join(" ");
+                        options.types.push((lean, unquote(value)));
+                    }
+                    _ => {}
                 }
             }
         }
         options
+    }
+
+    /// What is wrong with the options, if anything.
+    fn check(&self) -> Result<(), String> {
+        for (lean, path) in &self.types {
+            let rooted = path.starts_with("crate::") || path.starts_with("::");
+            let plain = path.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
+            if !rooted || !plain {
+                return Err(format!(
+                    "Cargo.toml gives `{path}` as the Rust type for `{lean}`; \
+                     write the path of a type that implements `inlean::Bridge`, starting with `crate::` or `::`"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -118,6 +186,7 @@ fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
 /// expansions that share a Rust module. `runtime` is the path the generated code uses for
 /// the runtime crate.
 pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options) -> Result<Expansion, Failure> {
+    options.check().map_err(|message| Failure::Rejected(vec![whole(message)]))?;
     let report = lean::check(snippet).map_err(Failure::Unavailable)?;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -171,9 +240,10 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options
     }
     // Reading and translating the IR recurse once per nesting level of the Lean code. A thread
     // with a large stack makes deep nesting a non-issue, whatever stack the caller runs on.
-    let (module_name, runtime) = (module_name.to_owned(), runtime.to_owned());
+    let (module_name, runtime, bridges) = (module_name.to_owned(), runtime.to_owned(), options.types.clone());
     let translate = move || {
-        let module = ir::Module::from_json(&report.result).map_err(|e| format!("cannot read Lean's output: {e}"))?;
+        let mut module = ir::Module::from_json(&report.result).map_err(|e| format!("cannot read Lean's output: {e}"))?;
+        module.bridges = bridges;
         Ok(emit::emit(&module, &module_name, &runtime))
     };
     let translated: Result<_, String> = std::thread::Builder::new()
