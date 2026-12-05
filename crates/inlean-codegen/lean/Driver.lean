@@ -285,7 +285,7 @@ partial def collectMaps (ty : Expr) (acc : Array Expr) : MetaM (Array Expr) := d
   let ty ← whnfR ty
   if ← isProp ty then return acc
   let mut acc := acc
-  if (ty.isAppOf ``Std.HashMap || ty.isAppOf ``Std.HashSet || ty.isAppOf `Inlean.Map) && !ty.hasFVar
+  if (ty.isAppOf ``Std.HashMap || ty.isAppOf ``Std.HashSet) && !ty.hasFVar
       && !acc.contains ty then
     acc := acc.push ty
   for a in ty.getAppArgs do
@@ -314,21 +314,17 @@ convert it from and to an array with Lean's own code, and the generated Rust goe
 -/
 def mkAdapter (index : Nat) (ty : Expr) : MetaM (Json × Array Name) := do
   let args := ty.getAppArgs
-  -- inlean's own map, from its Lean library; named by a plain name because this file
-  -- does not import that library.
-  let own := ty.isAppOf `Inlean.Map
-  let isMap := own || ty.isAppOf ``Std.HashMap
+  let isMap := ty.isAppOf ``Std.HashMap
   let key := args[0]!
   let element ← if isMap then mkAppM ``Prod #[key, args[1]!] else pure key
   let array ← mkAppM ``Array #[element]
   let fromArray ← withLocalDeclD `entries array fun entries => do
     let body ←
-      if own then mkAppOptM `Inlean.Map.ofArray #[key, args[1]!, none, none, none, entries]
-      else if isMap then mkAppOptM ``Std.HashMap.ofArray #[key, args[1]!, args[2]!, args[3]!, entries]
+      if isMap then mkAppOptM ``Std.HashMap.ofArray #[key, args[1]!, args[2]!, args[3]!, entries]
       else mkAppOptM ``Std.HashSet.ofArray #[key, args[1]!, args[2]!, entries]
     mkLambdaFVars #[entries] body
   let toArray ← withLocalDeclD `map ty fun map => do
-    let toArrayName := if own then `Inlean.Map.toArray else if isMap then ``Std.HashMap.toArray else ``Std.HashSet.toArray
+    let toArrayName := if isMap then ``Std.HashMap.toArray else ``Std.HashSet.toArray
     mkLambdaFVars #[map] (← mkAppM toArrayName #[map])
   let define (name : Name) (value : Expr) : MetaM Unit := do
     let value ← instantiateMVars value

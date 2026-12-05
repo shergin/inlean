@@ -9,10 +9,11 @@ Lean's data structures to *be* Rust's, and Rust's are not verified in Lean. Deci
 Lean model it is tested against, is trusted in the same way Lean's own `Array` is. What a
 user proves is still about their own definitions, stated in terms of the model. The line
 is at building blocks with well-understood behaviour: maps, sets, arrays, strings,
-numbers. The user's logic is never trusted, only proved. The first such type is
-`Inlean.Map`. Its model keeps insertion order so that the model and the Rust map agree on
-every operation, iteration included; a trusted type whose model the implementation cannot
-match exactly is not acceptable.
+numbers. The user's logic is never trusted, only proved. No such type exists at the moment:
+the first two, `Inlean.Map` and `Inlean.UInt`, were removed on 2026-12-04 until foreign
+types exist. The model of `Inlean.Map` kept insertion order so that the model and the Rust
+map agreed on every operation, iteration included; a trusted type whose model the
+implementation cannot match exactly is not acceptable.
 
 **Zero setup against a small footprint (1 and 5).** No manual step means that the first
 block to need Lean on a machine without it downloads Lean, which is large. Results committed

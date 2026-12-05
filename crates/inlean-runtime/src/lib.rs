@@ -15,7 +15,6 @@ pub mod array;
 mod bignum;
 pub mod codec;
 pub mod int;
-pub mod map;
 pub mod math;
 pub mod misc;
 pub mod nat;
@@ -39,9 +38,6 @@ pub fn resolve(c_symbol: &str) -> Option<String> {
     }
     if math::has(c_symbol) {
         return Some(format!("math::{c_symbol}"));
-    }
-    if let Some(name) = c_symbol.strip_prefix("inlean_map_") {
-        return map::OPS.contains(&name).then(|| format!("map::{name}"));
     }
     let name = c_symbol.strip_prefix("lean_")?;
     [("nat", nat::OPS), ("string", string::OPS), ("array", array::OPS), ("misc", misc::OPS), ("int", int::OPS), ("sarray", sarray::OPS)]

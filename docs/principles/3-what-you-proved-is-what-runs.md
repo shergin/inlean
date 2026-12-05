@@ -29,10 +29,10 @@ proofs, and its compiler, its runtime and its built-in data structures are trust
 behave as their definitions say.
 
 inlean adds to the trusted part its translator, its runtime, and any standard data
-structure it implements with a Rust type. That is acceptable for building blocks whose
-behaviour is well understood and can be tested exhaustively against Lean's definition. It
-is not acceptable for the user's own logic. Every trusted piece is listed under *Spelled
-today*, and each has an oracle test.
+structure it implements with a Rust type, of which there is none at the moment. That is
+acceptable for building blocks whose behaviour is well understood and can be tested
+exhaustively against Lean's definition. It is not acceptable for the user's own logic.
+Every trusted piece is listed under *Spelled today*, and each has an oracle test.
 
 ## Not this
 
@@ -58,11 +58,12 @@ live object behind.
 
 Trusted, beyond Lean itself: the IR-to-Rust translator (`inlean-codegen`), the runtime
 (`inlean-runtime`: objects, `Nat`, `Int`, strings, arrays, closures), and the conversions
-at the boundary; and `Inlean.Map`, which is a list model in Lean and a Rust `HashMap` at run
-time. `Std.HashMap` is Lean's own verified code, translated like any other. `bv_decide` and
-`native_decide` trust Lean's compiler, so they are rejected unless the using crate sets
-`trust-compiler = true` under `[package.metadata.inlean]` in its `Cargo.toml`, where a
-reviewer sees it.
+at the boundary. No standard data structure is implemented with a Rust type at the moment:
+the first two, `Inlean.Map` and `Inlean.UInt`, were removed on 2026-12-04 until foreign
+types exist. `Std.HashMap` is Lean's own verified code, translated like any other.
+`bv_decide` and `native_decide` trust Lean's compiler, so they are rejected unless the
+using crate sets `trust-compiler = true` under `[package.metadata.inlean]` in its
+`Cargo.toml`, where a reviewer sees it.
 
 ---
 

@@ -1,7 +1,7 @@
 //! `Std.HashMap` and `Std.HashSet` translated with the rest of Lean's code, against Lean
 //! itself, with thousands of entries (several resizes) and a leak check per function.
 
-use inlean::Nat;
+use inlean::{Int, Nat};
 use inlean_e2e::maps::*;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -58,6 +58,7 @@ def decStrs (t : String) : Array String :=
   | [n, rest] => if n.toNat! == 0 then #[] else (rest.splitOn "|").toArray
   | _ => #[]
 def decU64s (t : String) : Array UInt64 := (decNats t).map Nat.toUInt64
+def decInts (t : String) : Array Int := if t.isEmpty then #[] else ((t.splitOn ",").map String.toInt!).toArray
 def decPairsSN (t : String) : Array (String × Nat) :=
   (decStrs t).map fun p => match p.splitOn "=" with | [s, n] => (s, n.toNat!) | _ => ("", 0)
 def decPairsUS (t : String) : Array (UInt32 × String) :=
@@ -189,6 +190,48 @@ fn cases() -> Vec<Case> {
             rust: Box::new(move || {
                 let (size, found) = hm_struct_key(&skeys, &sprobe);
                 format!("{size};{}", show_list(&found, |n| n.to_string()))
+            }),
+        });
+    }
+
+    // `Int` keys; keys that all share one hash; keys equal up to ASCII case.
+    let ints: Vec<String> = (0..2000)
+        .map(|_| {
+            let k = (rng.next() % 600) as i128 - 300;
+            if k % 4 == 0 { (k * 1_000_000_007_000_000_007).to_string() } else { k.to_string() }
+        })
+        .collect();
+    let coarse: Vec<String> = (0..2000).map(|_| (rng.next() % 300).to_string()).collect();
+    let names: Vec<String> = (0..2000)
+        .map(|_| {
+            let k = rng.next() % 200;
+            match rng.next() % 4 {
+                0 => format!("key{k}"),
+                1 => format!("KEY{k}"),
+                2 => format!("Key{k}é"),
+                _ => format!("kEy{k}É"),
+            }
+        })
+        .collect();
+    {
+        let lean = format!(
+            "let r := oddKeys (decInts \"{}\") (decNats {}) (decStrs {}); showList (fun p => toString p.1 ++ \"=\" ++ toString p.2) r.1 ++ \";\" ++ showList (fun p => toString p.1 ++ \"=\" ++ toString p.2) r.2.1 ++ \";\" ++ showList (fun p => p.1 ++ \"=\" ++ toString p.2) r.2.2",
+            ints.join(","),
+            enc_nats(&coarse),
+            enc_strs(&names)
+        );
+        let i: Vec<Int> = ints.iter().map(|x| x.parse().unwrap()).collect();
+        let c = nats(&coarse);
+        out.push(Case {
+            lean,
+            rust: Box::new(move || {
+                let (ints, (coarse, names)) = hm_odd_keys(&i, &c, &names);
+                format!(
+                    "{};{};{}",
+                    show_list(&ints, |(k, v)| format!("{k}={v}")),
+                    show_list(&coarse, |(k, v)| format!("{k}={v}")),
+                    show_list(&names, |(k, v)| format!("{k}={v}"))
+                )
             }),
         });
     }

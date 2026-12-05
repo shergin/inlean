@@ -250,16 +250,15 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   operation behind every `BitVec` result. The loops index plain slices of limbs, Knuth's
   algorithm estimates each quotient digit with word-sized divisions, and freeing a number
   skips the walk over child objects, since it has none.
-- **Strings, byte arrays, float arrays, arrays and `Inlean.Map` maps are one kind of
-  object**: a header followed by a Rust value, which is a `String`, a `Vec<u8>`, a
-  `Vec<f64>`, a `Vec` of objects or the map. The operations are written once, generic in the
+- **Strings, byte arrays, float arrays and arrays are one kind of object**: a header
+  followed by a Rust value, which is a `String`, a `Vec<u8>`, a `Vec<f64>` or a `Vec` of
+  objects. The operations are written once, generic in the
   value: make an object of a value, borrow the value, make the value exclusive for an update
   in place (the object itself if nothing else refers to it, a copy otherwise), and take the
   value out (the value itself if nothing else refers to the object, a copy otherwise). A
   conversion to Rust is the last of these, which is why a string or a byte array can leave
   Lean without a copy. The object is allocated like any other: a string or an array object
-  is 32 bytes and comes from the per-thread pool, while a map object is larger than the pool
-  takes and comes from the system allocator.
+  is 32 bytes and comes from the per-thread pool.
 - A debug build counts live objects per thread (`live_objects()`), so tests can assert that a
   call leaves nothing behind.
 
@@ -279,7 +278,7 @@ The types in an export's signature are what "seamless" means in practice.
 | `Option α` | `impl Pass<Option<T>>` | `Option<T>` |
 | `α × β` | `impl Pass<(A, B)>` | `(A, B)` |
 | `Except ε α` | `impl Pass<Result<T, E>>` | `Result<T, E>` |
-| `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `HashMap<K, V>`, `HashSet<K>` |
+| `Std.HashMap κ α`, `Std.HashSet κ` | `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
 | a primitive type the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the primitive's `Rust` type | `T` |
 
@@ -484,38 +483,18 @@ formula that comes to about eight times a native fixed-width library.
 foreign type, not a primitive one, and returns when that mechanism exists. With it a 256-bit
 wrapping add took about 46 ns, against 74 ns for `BitVec`, and the swap formula about 252 ns.
 
-### Two maps
+### Maps
 
 `Std.HashMap` is Lean's own verified implementation, translated like any other code. It cannot
 be swapped for Rust's map from outside: Lean's compiler inlines and specializes it into its
-callers, so the IR has no `insert` or `get` left to redirect.
+callers, so the IR has no `insert` or `get` left to redirect. At the boundary it is a
+`HashMap<K, V>`, and `Std.HashSet` a `HashSet<K>`; both cross through the two functions the
+driver adds for each map or set type in a signature (see the boundary above).
 
-`Inlean.Map` is a map kept in a Rust `HashMap`, from inlean's own Lean library (`import
-Inlean`). It is trusted, not verified, as decided on 2026-12-04; see the principles.
-
-- **In Lean it is a model.** `Map κ α` is a structure over a list of entries in insertion
-  order, with a private constructor, and each operation is defined by a small function on
-  that list (`Map.Model.insert`, `get?`, `erase`). Lemmas such as `toList_insert` hold by
-  definition, so a proof about a map is a proof about a list.
-- **Compiled code never sees the model.** Every operation that touches the representation is
-  `@[extern]`, and the constructor and the field are private, so the only code that builds or
-  reads a map at run time is the runtime's. The object is a Rust struct with the keys and
-  values in insertion order and an index from hash to slots.
-- **Insertion order is what makes it sound.** Listing a map has to give one answer in the
-  model and in Rust. A model with Lean's bucket order could not be matched by Rust's map,
-  and a proof by evaluation would then state something the program does not do.
-- **Hashing and equality are Lean's.** The operations take the key type's `BEq` and
-  `Hashable` instances and the runtime calls them, so "the same key" means what it means in
-  the model. `LawfulHashable` is required, which is what guarantees that a hash index finds
-  the entry a list search would find.
-- **`#eval` cannot run it.** Lean's interpreter has no implementation of the extern
-  functions. Proofs by `decide` and `rfl` work, because they use the model.
-
-The library is compiled once per toolchain into the cache and put on Lean's search path.
-
-At the boundary both maps are `HashMap<K, V>`. For `Inlean.Map`, entries arrive in the order
-Rust's map iterates them, which Rust leaves unspecified, so a Lean function that depends on
-insertion order should take an `Array` of pairs instead.
+`Inlean.Map`, a map kept in a Rust `HashMap` and defined in Lean by a list model, was removed
+on 2026-12-04 for the same reason as `Inlean.UInt`; the last commit that has it is 6ef957a.
+inlean's own Lean library (`import Inlean`) is empty for now. It is still compiled once per
+toolchain into the cache and put on Lean's search path.
 
 Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
 ownership of its arguments.
@@ -590,8 +569,7 @@ A proof in a block is a theorem about a Lean definition. What runs is Rust produ
 definition by Lean's compiler, this translator, and this runtime. None of the three is verified.
 This is the same shape as Lean's own native code (compiler, C emitter, C runtime), with new code
 in two of the three places, so the differential tests against real Lean are part of the trust
-argument, not a nicety. The same holds for the part of inlean's Lean library that runs as
-Rust: `Inlean.Map`.
+argument, not a nicety. The conversions at the boundary are trusted and tested the same way.
 
 The policy applies to every declaration of a block that has a source range:
 

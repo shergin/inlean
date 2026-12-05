@@ -81,7 +81,7 @@ Rust programs already use:
 | `Option α` | `impl Pass<Option<T>>` | `Option<T>` |
 | `α × β` | `impl Pass<(A, B)>` | `(A, B)` |
 | `Except ε α` | `impl Pass<Result<T, E>>` | `Result<T, E>` |
-| `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `HashMap<K, V>`, `HashSet<K>` |
+| `Std.HashMap κ α`, `Std.HashSet κ` | `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
 | a primitive type the crate names in `Cargo.toml` (see [Your own types](#your-own-types)) | `impl Pass<T>` | `T` |
 
@@ -268,32 +268,6 @@ the function above takes about 235 ns per call, against 31 ns for the same formu
 with checked `ruint` operations. The function is written over `Nat` because that is the
 plain way to say it with `BitVec`.
 
-### Two maps
-
-`Std.HashMap` is Lean's own verified implementation, translated like any other code.
-`Inlean.Map`, from `import Inlean`, keeps its entries in a Rust `HashMap`, in insertion order.
-It has `insert`, `insertMany`, `get?`, `getD`, `contains`, `erase`, `filter`, `mapValues`,
-`modify`, `alter`, `size`, `isEmpty`, `toList`, `toArray`, `keys`, `values`, `fold`, `ofList`,
-`ofArray`; `{}` is the empty map. Proofs use lookup lemmas (`get?_insert_self`, `get?_erase_of_ne`,
-...) or its model, a list of entries (`toList_*`). It is trusted, not verified: its Rust code is
-tested against that model. `#eval` cannot run it. Pick `Std.HashMap` when the map's own code
-must be verified, `Inlean.Map` for Rust's map or insertion order. Both cross as `HashMap`.
-
-```rust
-inlean::lean!(r#"
-import Inlean
-open Inlean
-
-@[export first_seen]
-def firstSeen (words : Array String) : Array String :=
-  (words.foldl (fun (m : Map String Unit) w => m.insert w ()) {}).keys.toArray
-
-theorem first_seen_abc : firstSeen #["b", "a", "b"] = #["b", "a"] := by decide
-"#);
-
-// first_seen(&["to", "be", "or", "not", "to", "be"].map(String::from)) is ["to", "be", "or", "not"]
-```
-
 Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
 a message and continues. Lean rejects `@&` (borrowed) parameters on exports. Not yet at the
 boundary: types with parameters that are not types (`Vec3 (n : Nat)`), indexed types, types
@@ -303,7 +277,7 @@ missing runtime primitive fails to compile and names it. An unsupported boundary
 like this:
 
 ```
-error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
+error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option, Except and pairs of these)
  --> src/main.rs:3:9
   |
 3 |     def force (t : Thunk UInt32) : UInt32 := t.get
@@ -352,7 +326,7 @@ error: `saturatingDouble_max` depends on `sorry`
 
 What is verified is your definitions: a theorem in a block is a theorem about them. What is
 trusted is everything that turns them into the Rust that runs: Lean's compiler, inlean's
-translator and runtime, and `Inlean.Map`
+translator and runtime, and the conversions at the boundary
 ([principle 3](https://github.com/shergin/inlean/blob/main/docs/principles/3-what-you-proved-is-what-runs.md)).
 Differential tests cover that step: the suite compares the generated code with real Lean on
 roughly 35,000 results, including big-number arithmetic and string positions, and checks that

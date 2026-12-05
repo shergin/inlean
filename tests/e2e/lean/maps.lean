@@ -68,3 +68,29 @@ structure Key where
 def structKey (keys : Array (UInt32 × String)) (probe : Array (UInt32 × String)) : Nat × Array Nat :=
   let m : HashMap Key Nat := keys.foldl (fun m (a, b) => m.insert ⟨a, b⟩ (a.toNat + b.length)) {}
   (m.size, probe.map (fun (a, b) => m.getD ⟨a, b⟩ 0))
+
+/-- Every key has the same hash: one bucket holds everything. -/
+structure Coarse where
+  n : Nat
+  deriving BEq
+
+instance : Hashable Coarse := ⟨fun _ => 7⟩
+
+/-- Case-insensitive strings: `==` is coarser than structural equality. -/
+structure CI where
+  s : String
+
+instance : BEq CI := ⟨fun x y => x.s.toLower == y.s.toLower⟩
+instance : Hashable CI := ⟨fun x => hash x.s.toLower⟩
+
+/-- `Int` keys, and one-field structure keys whose hash and `==` are written by hand. A
+`Coarse` code that is a multiple of 5 erases the key of a fifth of it. -/
+@[export hm_odd_keys]
+def oddKeys (ints : Array Int) (coarse : Array Nat) (names : Array String) :
+    Array (Int × Nat) × Array (Nat × Nat) × Array (String × Nat) :=
+  let mi : HashMap Int Nat := ints.foldl (fun m k => m.insert k (m.getD k 0 + 1)) {}
+  let mc : HashMap Coarse Nat := coarse.foldl (fun m k =>
+    if k % 5 == 0 then m.erase ⟨k / 5⟩ else m.insert ⟨k⟩ (m.getD ⟨k⟩ 0 + k)) {}
+  let mn : HashMap CI Nat := names.foldl (fun m k => m.insert ⟨k⟩ (m.getD ⟨k⟩ 0 + 1)) {}
+  (sortPairs mi.toArray, sortPairs (mc.toArray.map fun p => (p.1.n, p.2)),
+   sortPairs (mn.toArray.map fun p => (p.1.s.toLower, p.2)))
