@@ -387,3 +387,259 @@ pub fn from_decimal(digits: &str) -> Option<Limbs> {
     }
     Some(trim(out))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SplitMix64, fixed seed.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        /// `len` limbs with a nonzero top limb.
+        fn number(&mut self, len: usize) -> Vec<u64> {
+            let mut out: Vec<u64> = (0..len).map(|_| self.next()).collect();
+            if let Some(top) = out.last_mut() {
+                *top |= 1 << (self.next() % 64);
+            }
+            out
+        }
+    }
+
+    /// Reference arithmetic on plain vectors, without `Limbs` or any shortcut.
+    fn ref_trim(mut v: Vec<u64>) -> Vec<u64> {
+        while v.last() == Some(&0) {
+            v.pop();
+        }
+        v
+    }
+
+    fn ref_add(a: &[u64], b: &[u64]) -> Vec<u64> {
+        let mut out = vec![0u64; a.len().max(b.len()) + 1];
+        let mut carry = 0u128;
+        for (i, slot) in out.iter_mut().enumerate() {
+            let sum = a.get(i).copied().unwrap_or(0) as u128 + b.get(i).copied().unwrap_or(0) as u128 + carry;
+            *slot = sum as u64;
+            carry = sum >> 64;
+        }
+        ref_trim(out)
+    }
+
+    fn ref_mul(a: &[u64], b: &[u64]) -> Vec<u64> {
+        let mut out = vec![0u64; a.len() + b.len() + 1];
+        for (i, &x) in a.iter().enumerate() {
+            let mut carry = 0u128;
+            for j in 0..=b.len() {
+                let y = b.get(j).copied().unwrap_or(0);
+                let t = x as u128 * y as u128 + out[i + j] as u128 + carry;
+                out[i + j] = t as u64;
+                carry = t >> 64;
+            }
+            out[i + b.len() + 1] = carry as u64;
+        }
+        ref_trim(out)
+    }
+
+    /// `a` shifted left one bit at a time.
+    fn ref_shl(a: &[u64], bits: usize) -> Vec<u64> {
+        let mut out = a.to_vec();
+        for _ in 0..bits {
+            out = ref_add(&out, &out);
+        }
+        out
+    }
+
+    /// The number 2^k, built without `shl` or `pow`.
+    fn ref_pow2(k: usize) -> Vec<u64> {
+        let mut out = vec![0u64; k / 64 + 1];
+        out[k / 64] = 1 << (k % 64);
+        out
+    }
+
+    fn v(limbs: &Limbs) -> Vec<u64> {
+        limbs.to_vec()
+    }
+
+    #[test]
+    fn limbs_grow_and_shrink_across_the_inline_capacity() {
+        let mut limbs = Limbs::new();
+        let mut model: Vec<u64> = Vec::new();
+        for i in 0..20u64 {
+            limbs.push(i * 3 + 1);
+            model.push(i * 3 + 1);
+            assert_eq!(&*limbs, &model[..]);
+        }
+        while let Some(top) = model.pop() {
+            assert_eq!(limbs.pop(), Some(top));
+            assert_eq!(&*limbs, &model[..]);
+        }
+        assert_eq!(limbs.pop(), None);
+
+        // Exactly the capacity stays inline; one more moves to the heap, keeping the contents.
+        for len in [0, 1, INLINE - 1, INLINE, INLINE + 1, 2 * INLINE, 3 * INLINE + 5] {
+            let source: Vec<u64> = (1..=len as u64).collect();
+            let from = Limbs::from(&source[..]);
+            assert_eq!(&*from, &source[..]);
+            let collected: Limbs = source.iter().copied().collect();
+            assert_eq!(&*collected, &source[..]);
+            let zeros = Limbs::zeros(len);
+            assert_eq!(&*zeros, &vec![0u64; len][..]);
+        }
+    }
+
+    #[test]
+    fn limbs_resize_truncate_and_extend() {
+        for start in [0, 3, INLINE, INLINE + 2] {
+            for target in [0, 1, INLINE - 1, INLINE, INLINE + 1, 17] {
+                let mut limbs: Limbs = (1..=start as u64).collect();
+                let mut model: Vec<u64> = (1..=start as u64).collect();
+                limbs.resize(target, 7);
+                model.resize(target, 7);
+                assert_eq!(&*limbs, &model[..], "resize {start} -> {target}");
+                limbs.extend_from_slice(&[9, 8, 7, 6, 5]);
+                model.extend_from_slice(&[9, 8, 7, 6, 5]);
+                assert_eq!(&*limbs, &model[..], "extend after resize {start} -> {target}");
+                limbs.truncate(target / 2);
+                model.truncate(target / 2);
+                assert_eq!(&*limbs, &model[..], "truncate after resize {start} -> {target}");
+                for slot in limbs.iter_mut() {
+                    *slot ^= 1;
+                }
+                for slot in model.iter_mut() {
+                    *slot ^= 1;
+                }
+                assert_eq!(&*limbs, &model[..]);
+                limbs.push(42);
+                model.push(42);
+                assert_eq!(&*limbs, &model[..]);
+            }
+        }
+        // Truncating past the length changes nothing.
+        let mut limbs = Limbs::from(&[1u64, 2, 3][..]);
+        limbs.truncate(10);
+        assert_eq!(&*limbs, &[1, 2, 3]);
+    }
+
+    /// Results of 7, 8, 9 and 16 or more limbs, on both sides of the inline capacity.
+    #[test]
+    fn arithmetic_results_across_the_inline_capacity() {
+        let mut rng = Rng(0x5eed);
+        let lens = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 17, 24, 33];
+        for &la in &lens {
+            for &lb in &lens {
+                let (a, b) = (rng.number(la), rng.number(lb));
+                let sum = add(&a, &b);
+                assert_eq!(v(&sum), ref_add(&a, &b), "add {la}+{lb}");
+                let product = mul(&a, &b);
+                assert_eq!(v(&product), ref_mul(&a, &b), "mul {la}*{lb}");
+                if !b.is_empty() {
+                    let (q, r) = divrem(&product, &b);
+                    assert_eq!(v(&q), a, "div {la}*{lb}");
+                    assert!(r.is_empty(), "rem {la}*{lb}");
+                    // A remainder that is not zero, and a quotient that crosses the capacity.
+                    let shifted = add(&product, &a.get(..1).map_or(vec![], |x| x.to_vec()));
+                    let (q, r) = divrem(&shifted, &b);
+                    let back = add(&mul(&q, &b), &r);
+                    assert_eq!(v(&back), v(&shifted), "q*b+r {la} {lb}");
+                    assert_eq!(compare(&r, &b), Ordering::Less, "r < b {la} {lb}");
+                }
+                if la >= lb && compare(&a, &b) != Ordering::Less {
+                    let diff = sub(&a, &b);
+                    assert_eq!(v(&add(&diff, &b)), a, "sub {la}-{lb}");
+                }
+            }
+        }
+        // All-ones operands: carries run through every limb and the result grows by one.
+        for len in [6usize, 7, 8, 9, 15, 16, 17] {
+            let ones = vec![u64::MAX; len];
+            let sum = add(&ones, &[1]);
+            assert_eq!(sum.len(), len + 1);
+            assert_eq!(v(&sum), ref_pow2(64 * len));
+            assert_eq!(v(&mul(&ones, &ones)), ref_mul(&ones, &ones));
+            assert_eq!(v(&sub(&sum, &[1])), ones);
+        }
+    }
+
+    #[test]
+    fn shifts_across_the_inline_capacity() {
+        let mut rng = Rng(7);
+        for len in [1usize, 2, 7, 8, 9, 16] {
+            let a = rng.number(len);
+            for bits in [0usize, 1, 63, 64, 65, 127, 128, 200, 448, 511, 512, 513, 1000] {
+                let left = shl(&a, bits);
+                assert_eq!(v(&left), ref_shl(&a, bits), "shl {len} limbs by {bits}");
+                assert_eq!(v(&shr(&left, bits)), a, "shr back {len} limbs by {bits}");
+                let (q, _) = divrem(&a, &ref_pow2(bits));
+                assert_eq!(v(&shr(&a, bits)), v(&q), "shr {len} limbs by {bits} against division");
+            }
+        }
+        assert!(shl(&[], 1000).is_empty());
+        assert!(shr(&[1, 2, 3], 192).is_empty());
+    }
+
+    #[test]
+    fn power_of_two_recognises_exactly_the_powers() {
+        for k in [0usize, 1, 62, 63, 64, 65, 127, 128, 255, 256, 511, 512, 1000] {
+            assert_eq!(power_of_two(&ref_pow2(k)), Some(k));
+            assert_eq!(power_of_two(&ref_add(&ref_pow2(k), &[1])), if k == 0 { Some(1) } else { None });
+            if k > 0 {
+                let below = sub(&ref_pow2(k), &[1]);
+                assert_eq!(power_of_two(&below), if k == 1 { Some(0) } else { None }, "2^{k} - 1");
+            }
+        }
+        assert_eq!(power_of_two(&[]), None);
+        assert_eq!(power_of_two(&[3]), None);
+        assert_eq!(power_of_two(&[1, 1]), None);
+        assert_eq!(power_of_two(&[0, 6]), None);
+    }
+
+    /// `low_bits` and `shr` agree with Knuth division by the same power of two.
+    #[test]
+    fn low_bits_and_shr_agree_with_division() {
+        let mut rng = Rng(99);
+        for len in [1usize, 2, 4, 7, 8, 9, 16, 17] {
+            let a = rng.number(len);
+            for k in [1usize, 5, 63, 64, 65, 100, 128, 191, 192, 255, 256, 448, 511, 512, 1023] {
+                if bit_length(&a) <= k {
+                    continue;
+                }
+                let divisor = ref_pow2(k);
+                let (q, r) = divrem(&a, &divisor);
+                assert_eq!(v(&low_bits(&a, k)), v(&r), "{len} limbs mod 2^{k}");
+                assert_eq!(v(&shr(&a, k)), v(&q), "{len} limbs div 2^{k}");
+            }
+        }
+        // Low bits that are all zero trim to nothing.
+        assert!(low_bits(&[0, 0, 5], 128).is_empty());
+        assert_eq!(v(&low_bits(&[u64::MAX, u64::MAX], 65)), vec![u64::MAX, 1]);
+    }
+
+    #[test]
+    fn pow_of_two_agrees_with_repeated_multiplication() {
+        for exponent in [0usize, 1, 2, 63, 64, 65, 127, 128, 256, 511, 512, 513, 1100] {
+            let mut expected = vec![1u64];
+            for _ in 0..exponent {
+                expected = ref_mul(&expected, &[2]);
+            }
+            assert_eq!(v(&pow(&[2], exponent)), expected, "2^{exponent}");
+        }
+        // Other bases take the general path; 4^n is 2^(2n).
+        for exponent in [0usize, 1, 31, 32, 100, 300] {
+            assert_eq!(v(&pow(&[4], exponent)), ref_pow2(2 * exponent), "4^{exponent}");
+        }
+        let three = pow(&[3], 200);
+        let mut expected = vec![1u64];
+        for _ in 0..200 {
+            expected = ref_mul(&expected, &[3]);
+        }
+        assert_eq!(v(&three), expected);
+    }
+}
