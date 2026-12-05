@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// The Lean program that elaborates a snippet and prints its IR.
@@ -98,10 +99,18 @@ fn parse_report(stdout: &str) -> Result<Report, String> {
     Ok(Report { messages, result })
 }
 
+/// A part of a file name that no other write uses, in this process or another: the process,
+/// and a count of the calls in it. A proc macro expands on one thread, but a tool or a test
+/// may check snippets on several, and two writers must not share a scratch file.
+fn unique() -> String {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    format!("{}-{}", std::process::id(), CALLS.fetch_add(1, Ordering::Relaxed))
+}
+
 fn write_atomically(path: &Path, contents: &str) -> Result<(), String> {
     let dir = path.parent().ok_or("path without a parent")?;
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".tmp-{}-{}", std::process::id(), path.file_name().unwrap_or_default().to_string_lossy()));
+    let tmp = dir.join(format!(".tmp-{}-{}", unique(), path.file_name().unwrap_or_default().to_string_lossy()));
     fs::write(&tmp, contents).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
@@ -120,7 +129,7 @@ fn library(cache: &Path, lean: &Path) -> Result<PathBuf, String> {
     }
     // Built in a directory of its own and moved into place, so that a concurrent build
     // never sees half of it.
-    let scratch = cache.join(format!("library-{}.{}", &digest[..16], std::process::id()));
+    let scratch = cache.join(format!("library-{}.{}", &digest[..16], unique()));
     write_atomically(&scratch.join("Inlean.lean"), LIBRARY)?;
     let output = Command::new(lean)
         .args(["-o", "Inlean.olean", "Inlean.lean"])
@@ -146,7 +155,7 @@ fn run_lean(cache: &Path, key: &str, snippet: &str) -> Result<String, String> {
         write_atomically(&driver, DRIVER)?;
     }
     let work = cache.join("work");
-    let input = work.join(format!("{}-{}.lean", &key[..16], std::process::id()));
+    let input = work.join(format!("{}-{}.lean", &key[..16], unique()));
     write_atomically(&input, snippet)?;
 
     let mut child = Command::new(&lean)
