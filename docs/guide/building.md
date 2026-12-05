@@ -24,8 +24,11 @@ install it.
 
 After that, each block that Lean has not seen costs about 1.2 s of build time. Results are
 cached by the block's text, so an unchanged block costs nothing on rebuild. Under
-rust-analyzer the macro never runs Lean. It answers from the cache, so a new block resolves in
-the editor after the first `cargo check`.
+rust-analyzer the macro never runs Lean. It answers from the cache, so a block resolves in the
+editor once `cargo check` has compiled it and the file that holds it is next edited, or when
+rust-analyzer restarts. Until then its functions are unresolved, and the macro reports no
+error. A change to the file of a `lean_file!` reaches the editor only with the next edit of the
+Rust file that names it.
 
 ## Committed results
 

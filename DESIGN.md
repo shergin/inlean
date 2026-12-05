@@ -131,8 +131,10 @@ missing primitive fails to compile and names it).
 9. **Under rust-analyzer the macro never runs Lean.** Its macro server returns no source text
    and reports every token at line 1, column 1 (a protocol that fixes this exists but is off by
    default), and it re-expands on every keystroke. There the macro answers from the cache, by
-   exact text for the string and file forms and by token sequence for the token form, and
-   otherwise expands to nothing. `cargo check` on save reports the real result.
+   exact text for the file form and by token sequence for the token and string forms, and
+   otherwise expands to nothing. A string's text cannot be found by text there: rebuilt from a
+   literal at line 1, column 1, its first line is indented differently from the compiler's.
+   `cargo check` on save reports the real result.
 
 10. **Prior art exists.** Two projects already run Lean on a Rust runtime; see below for why
     inlean still has its own.
@@ -1535,8 +1537,15 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 - A bound declaration cannot be an effect: one that returns `IO` is not supported, as no
   `IO` is.
 - Greek identifiers in the token form trigger rustc's `mixed_script_confusables` lint.
-- The rust-analyzer path (cache only) is written from rust-analyzer's source and documentation;
-  it has not been run inside an editor.
+- The rust-analyzer path (cache only) has been run over LSP, not in an editor's UI, with
+  rust-analyzer 1.97.1 and the 0.3.3113 and 0.3.3130 standalone builds, all of which expand
+  through the toolchain's `rust-analyzer-proc-macro-srv` (1.97.1);
+  `tests/e2e/scripts/rust_analyzer_probe.py` repeats the check. Lean never started, and with
+  a filled cache all three forms expanded and their functions had types. rust-analyzer does
+  not expand a block again when the cache fills, or when the file of a `lean_file!` changes,
+  until the Rust file that holds the block is edited: until then the editor shows the old
+  expansion. Other toolchains, and the span protocol that gives macros their source text, have
+  not been tried.
 
 ## Open decisions
 
@@ -1572,6 +1581,9 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   `<decl>._native.<tactic>.ax_<n>`.
 - rust-analyzer's default macro server: `source_text()` is `None`, `line()`/`column()` are 1. It
   sets `RUST_ANALYZER_INTERNALS_DO_NOT_USE` on the server process; there is no official marker.
+  Its `TokenStream::to_string` spaces the same tokens differently from rustc's
+  (`@ [export f]def f (x : T): T` against `@[export f] def f(x : T) : T`), and rustc's breaks
+  long streams into lines. Each token printed on its own, and `Punct::spacing()`, agree.
 - Lean's compiler gives only its own runtime types (`String`, `Array`, `Nat` and the like) a
   representation other than their definition, by knowing them by name. On a structure of the
   user's, `@[extern]` operations change nothing elsewhere: a field access compiles to a direct

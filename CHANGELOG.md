@@ -74,6 +74,9 @@
 
 ### Fixed
 
+- A `lean! { ... }` block's functions now resolve in rust-analyzer once `cargo check` has
+  compiled the block. In 0.1.0 they never did: the compiler and rust-analyzer print the block's
+  tokens differently, and the cached expansion was looked up by that text.
 - Scratch files are named uniquely per call, not per process. Blocks checked on several threads
   of one process raced on the driver file the first time it was written.
 
