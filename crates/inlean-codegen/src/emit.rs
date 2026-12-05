@@ -112,6 +112,11 @@ fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> 
         let binding = match (&decl.kind, module.operation(&decl.name)) {
             // An operation of a collection runs inlean's own function, whatever the crate lists.
             (DeclKind::Extern(_), Some(model)) => Some(match library_function(model) {
+                Some(_) if accumulates(model) && !module.generic(&decl.name) => Err(format!(
+                    "is `{model}` of inlean's library with the type it accumulates fixed; the Rust function is \
+                     generic in that type, so the declaration takes it as a parameter (`{{β : Type}}`), as the one \
+                     that `instantiate` writes does"
+                )),
                 Some(function) => Ok((format!("{runtime}::collections::{function}"), Trust::Library)),
                 None => Err(format!("is `{model}` of inlean's library, which this version of inlean has no Rust function for")),
             }),
@@ -204,6 +209,14 @@ enum Trust {
     Crate,
     /// inlean's: the declaration is an operation of a collection of its library.
     Library,
+}
+
+/// Whether the Rust function for the operation with this model is generic in a type: a fold
+/// is, in what it accumulates. The function gives its step such a value by value, which the
+/// function between Lean's code and it does only for a type the declaration is generic in, so
+/// a declaration bound to a fold has to be generic in that type too.
+fn accumulates(model: &str) -> bool {
+    model.ends_with(".foldl") || model.ends_with(".fold")
 }
 
 /// The function of the runtime's `collections` module that runs for an operation of inlean's
@@ -306,6 +319,8 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     let mut lent = Vec::new();
     let mut args = Vec::new();
     let mut objects = false;
+    // The Rust types of the values that the Rust function gives to a Lean function it takes.
+    let mut given = Vec::new();
     for (i, (param, ir)) in bound.params.iter().zip(&decl.params).enumerate() {
         if matches!(ir.ty, Ty::Erased | Ty::Void) {
             // A proof, or a type the declaration is generic in: Lean passes nothing for it,
@@ -320,6 +335,12 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
                 ));
             };
             let closure = callback(module, param, takes, gives, i, module_name, runtime)?;
+            // What the Lean function is given goes into Lean, and what it makes of it can be
+            // part of a closed term, whose value Lean keeps for every thread, as much as what
+            // the Rust function returns can. So the Rust values it holds must be `Sync` too.
+            for ty in takes {
+                boundary::held_types(ty, runtime, module, module_name, &mut Vec::new(), &mut given);
+            }
             objects = true;
             params.push(format!("x_{i}: {}", repr(ir.ty)));
             // A function Lean lends stays Lean's. One it gives up is released after the call.
@@ -399,6 +420,9 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     for path in &held {
         let _ = writeln!(out, "    {runtime}::codec::returned_by_a_trusted_function::<{path}>();");
     }
+    for path in &given {
+        let _ = writeln!(out, "    {runtime}::codec::given_to_a_lean_function::<{path}>();");
+    }
     // Lean's code takes a declaration without parameters for a constant: it reads the value
     // wherever the declaration is named, and never counts a reference to it. So an object is
     // made once and kept, as for a constant of the snippet's own.
@@ -450,7 +474,7 @@ fn callback(
     let mut arguments = Vec::new();
     for (j, ty) in takes.iter().enumerate() {
         if let Some(reason) = boundary::held_problem(ty, module) {
-            return Err(problem("whose argument is one that", reason));
+            return Err(problem("whose argument cannot cross:", reason));
         }
         let surface = surface(ty, runtime, module, module_name).ok_or_else(|| problem("over", cannot_cross()))?;
         let codec = &surface.codec;
@@ -466,7 +490,7 @@ fn callback(
         }
     }
     if let Some(reason) = boundary::held_problem(gives, module) {
-        return Err(problem("whose result is one that", reason));
+        return Err(problem("whose result cannot cross:", reason));
     }
     let result = surface(gives, runtime, module, module_name).ok_or_else(|| problem("that returns", cannot_cross()))?;
     let codec = &result.codec;

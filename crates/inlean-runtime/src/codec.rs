@@ -285,6 +285,15 @@ impl<T: Sync> KeptByLeanForAllThreads for T {}
 #[inline(always)]
 pub fn returned_by_a_trusted_function<T: KeptByLeanForAllThreads>() {}
 
+/// States that `T` is the type of a value that a trusted function gives to a Lean function it
+/// was passed.
+///
+/// The Lean function can make the value part of what it returns, and that goes back into Lean
+/// as it is. So the value can end up in a closed term as one that the trusted function returns
+/// can, and the type must be `Sync` for the same reason.
+#[inline(always)]
+pub fn given_to_a_lean_function<T: KeptByLeanForAllThreads>() {}
+
 macro_rules! scalars {
     ($($name:ident: $rust:ty as $repr:ty, |$value:ident| $to:expr, |$raw:ident| $from:expr;)*) => {$(
         #[doc = concat!("Lean's `", stringify!($name), "`.")]

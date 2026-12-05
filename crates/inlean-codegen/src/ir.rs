@@ -354,6 +354,11 @@ impl Module {
         self.bound.iter().find(|b| b.decl == name)?.model.as_deref()
     }
 
+    /// Whether the declaration `name`, bound to foreign code, is generic in a type.
+    pub fn generic(&self, name: &str) -> bool {
+        self.bound.iter().any(|b| b.decl == name && b.params.iter().any(|p| matches!(p.ty, LeanTy::Sort)))
+    }
+
     pub fn from_json(json: &Json) -> Result<Module, String> {
         let held_in = match json.get("held") {
             Some(held) => arr(held)?
