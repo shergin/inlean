@@ -125,7 +125,9 @@ fn main() {
     assert_eq!(lean::same_user_id(UserId(7)), UserId(7));
     assert_eq!(lean::same_string(text64.as_str()), text64);
     assert_eq!(lean::same_strings(&strings), strings);
+    assert_eq!(lean::same_strings(strings.clone()), strings);
     assert_eq!(lean::same_record(&record), record);
+    assert_eq!(lean::same_record(record.clone()), record);
     assert_eq!(lean::same_option(Some(text64.clone())), Some(text64.clone()));
     assert_eq!(lean::same_bytes(bytes.as_slice()), bytes);
     assert_eq!(lean::same_bitvec(limbs), limbs);
@@ -134,7 +136,9 @@ fn main() {
     assert_eq!(lean::same_nat(&small), small);
     assert_eq!(lean::same_nat(&large), large);
     assert_eq!(lean::same_list(&nats), nats);
+    assert_eq!(lean::same_list(nats.clone()), nats);
     assert_eq!(lean::same_map(&map), map);
+    assert_eq!(lean::same_map(map.clone()), map);
 
     let mut rows = Vec::new();
     let r = &mut rows;
@@ -143,7 +147,9 @@ fn main() {
     bench(r, "String 64 B, by value", || text64.clone(), lean::same_string);
     bench(r, "String 64 B, as &str", || (), |()| lean::same_string(text64.as_str()));
     bench(r, "Array String 16 x 32 B, as &[String]", || (), |()| lean::same_strings(&strings));
+    bench(r, "Array String 16 x 32 B, by value (Vec<String>)", || strings.clone(), lean::same_strings);
     bench(r, "Record (2 x String 32 B, UInt32), by ref", || (), |()| lean::same_record(&record));
+    bench(r, "Record (2 x String 32 B, UInt32), by value", || record.clone(), lean::same_record);
     bench(r, "Option String 64 B, some", || Some(text64.clone()), lean::same_option);
     bench(r, "ByteArray 1024 B, by value (Vec<u8>)", || bytes.clone(), lean::same_bytes);
     bench(r, "ByteArray 1024 B, as &[u8]", || (), |()| lean::same_bytes(bytes.as_slice()));
@@ -153,7 +159,9 @@ fn main() {
     bench(r, "Nat 42, by ref", || (), |()| lean::same_nat(&small));
     bench(r, "Nat 2^100, by ref", || (), |()| lean::same_nat(&large));
     bench(r, "List Nat 64 small, as &[Nat]", || (), |()| lean::same_list(&nats));
+    bench(r, "List Nat 64 small, by value (Vec<Nat>)", || nats.clone(), lean::same_list);
     bench(r, "Std.HashMap String Nat 16 entries, by ref", || (), |()| lean::same_map(&map));
+    bench(r, "Std.HashMap String Nat 16 entries, by value", || map.clone(), lean::same_map);
 
     let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(0);
     println!("{:<width$}  {:>10}  {:>10}", "case", "median ns", "min ns");
