@@ -154,28 +154,6 @@ pub(crate) fn collection(name: &str) -> Option<(&'static str, usize)> {
     }
 }
 
-/// `Nat` or `Int`, when the Rust type of `ty` is or holds one: a Lean object, which a Rust
-/// value that Lean may keep for every thread cannot hold.
-fn counted(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> Option<&'static str> {
-    let LeanTy::Const(name, args) = ty else { return None };
-    match name.as_str() {
-        "Nat" => return Some("Nat"),
-        "Int" => return Some("Int"),
-        // A type of the crate's own is checked by rustc, which knows what it holds.
-        _ if primitive(ty, module).is_some() || held(name, module).is_some() => return None,
-        _ => {}
-    }
-    if let Some(found) = args.iter().find_map(|arg| counted(module, arg, seen)) {
-        return Some(found);
-    }
-    if seen.contains(name) {
-        return None;
-    }
-    seen.push(name.clone());
-    let fields = module.types.iter().filter(|t| t.name == *name).flat_map(|t| &t.ctors).flat_map(stored);
-    fields.into_iter().find_map(|field| counted(module, &field.ty, seen))
-}
-
 /// The definition of `name` when it is a foreign type: a type the snippet defines that the
 /// crate has a Rust value stand for. The Lean definition is then a model, which proofs are
 /// about and which only the declarations bound to Rust functions may use: at run time the
@@ -202,20 +180,13 @@ fn held<'a>(name: &str, module: &'a Module) -> Option<&'a str> {
 /// object that holds a Rust value must never reach code that takes it for something else.
 pub(crate) fn held_problem(ty: &LeanTy, module: &Module) -> Option<String> {
     let LeanTy::Const(name, args) = ty else { return None };
-    if let Some((_, elements)) = collection(name) {
+    if collection(name).is_some() {
         let short = name.trim_start_matches("Inlean.");
         let key = args.first().filter(|_| matches!(short, "HashMap" | "HashSet"));
         // The Rust collection compares and hashes the Rust value of a key, so that has to
         // agree with equality in Lean, which only a type derived from its structure is known to.
         if let Some(reason) = key.and_then(|key| unhashable(module, key, &mut Vec::new())) {
             return Some(format!("a key of a `{short}` cannot have a type that {reason}"));
-        }
-        if let Some(found) = args.iter().take(elements).find_map(|arg| counted(module, arg, &mut Vec::new())) {
-            let article = if found == "Int" { "an" } else { "a" };
-            return Some(format!(
-                "a `{short}` cannot hold {article} `{found}` yet: the Rust collection can end up where every thread reads \
-                 it, and {article} `{found}` is a Lean object that only one thread may count; use a fixed-width integer"
-            ));
         }
         return args.iter().find_map(|arg| held_problem(arg, module));
     }

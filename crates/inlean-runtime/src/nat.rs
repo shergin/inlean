@@ -37,6 +37,48 @@ pub(crate) unsafe fn big_parts<'a>(o: Obj) -> (bool, &'a [u64]) {
     ((*big).negative, std::slice::from_raw_parts(big.add(1).cast::<u64>(), (*big).len))
 }
 
+/// A number equal to `o` that shares no count with it, for a Rust `Nat` or `Int` to hold:
+/// `o` itself when it is in the pointer bits or is never counted, and a copy otherwise.
+#[inline(always)]
+pub(crate) unsafe fn unshared(o: Obj) -> Obj {
+    // Most numbers are in the pointer bits, and for those this is all there is to do.
+    if is_scalar(o) {
+        return o;
+    }
+    unshared_object(o)
+}
+
+#[inline(never)]
+unsafe fn unshared_object(o: Obj) -> Obj {
+    if crate::object::is_persistent(o) {
+        return o;
+    }
+    let (negative, limbs) = big_parts(o);
+    alloc_big(limbs, negative)
+}
+
+/// The number `o` as a Rust `Nat` or `Int` holds it, giving up the reference to `o`: `o`
+/// itself when nothing else counts on it, and a copy otherwise.
+///
+/// A Rust `Nat` or `Int` may be read from any thread and dropped on any thread, and Lean
+/// counts references without synchronization. So the object one holds is never one that
+/// something else counts: it is the only reference, or the object is never counted at all.
+#[inline(always)]
+pub(crate) unsafe fn owned(o: Obj) -> Obj {
+    if is_scalar(o) || crate::object::is_exclusive(o) {
+        return o;
+    }
+    owned_shared(o)
+}
+
+#[inline(never)]
+unsafe fn owned_shared(o: Obj) -> Obj {
+    let copy = unshared_object(o);
+    // A number that is never counted came back as itself, and has no count to give up.
+    dec(o);
+    copy
+}
+
 pub(crate) unsafe fn free_big(o: Obj) {
     let big = o.header().cast::<Big>();
     crate::object::deallocate(big.cast(), size_of::<Big>() + (*big).len * size_of::<u64>());

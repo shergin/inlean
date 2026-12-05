@@ -345,3 +345,11 @@ pub(crate) unsafe fn to_i128(a: Obj) -> Option<i128> {
 pub(crate) unsafe fn ordering(a: Obj, b: Obj) -> Ordering {
     compare(a, b)
 }
+
+/// Feeds the sign and the limbs of an `Int` to a hasher: equal for equal numbers.
+pub(crate) unsafe fn hash<H: std::hash::Hasher>(a: Obj, state: &mut H) {
+    use std::hash::Hash;
+    let value = read(a);
+    value.negative.hash(state);
+    (*value.magnitude).hash(state);
+}

@@ -164,6 +164,13 @@ pub unsafe fn is_exclusive(o: Obj) -> bool {
     !is_scalar(o) && rc(o).get() == 1
 }
 
+/// Whether the object is one that is never counted and never freed: a constant, or part of
+/// one. Nothing writes to such an object, so any thread may read it.
+#[inline(always)]
+pub(crate) unsafe fn is_persistent(o: Obj) -> bool {
+    !is_scalar(o) && rc(o).get() == 0
+}
+
 thread_local! {
     static LIVE: Cell<isize> = const { Cell::new(0) };
 }
@@ -188,10 +195,14 @@ const GRAIN: usize = 8;
 
 /// The freed small objects of this thread, by size, each list threaded through the first
 /// word of its blocks. Lean code allocates and frees small objects at a high rate, and a
-/// list makes both a few instructions. Objects stay on the thread that made them, so no
-/// lock is needed.
+/// list makes both a few instructions. A list is only touched by its own thread, so no lock
+/// is needed. An object can be freed on another thread than the one that made it, when a
+/// `Nat` or an `Int` is sent there: its block then joins that thread's lists, which is sound
+/// because every block is an allocation of its own.
 struct Pool {
     free: [Cell<*mut u8>; POOLED / GRAIN],
+    /// Set once the thread has arranged for the lists to be emptied when it ends.
+    guarded: Cell<bool>,
     /// Set when the thread is ending and the lists have gone back to the system.
     closed: Cell<bool>,
 }
@@ -221,7 +232,11 @@ impl Drop for PoolGuard {
 
 thread_local! {
     static POOL: Pool = const {
-        Pool { free: [const { Cell::new(std::ptr::null_mut()) }; POOLED / GRAIN], closed: Cell::new(false) }
+        Pool {
+            free: [const { Cell::new(std::ptr::null_mut()) }; POOLED / GRAIN],
+            guarded: Cell::new(false),
+            closed: Cell::new(false),
+        }
     };
     static POOL_GUARD: PoolGuard = const { PoolGuard };
 }
@@ -235,11 +250,22 @@ fn block(size: usize) -> (Layout, Option<usize>) {
     (layout, (size <= POOLED).then(|| size / GRAIN - 1))
 }
 
+/// Arranges for this thread's pool to be emptied when the thread ends, and says whether it
+/// could: a thread that is ending already has no one left to empty it.
+#[cold]
+fn guard_pool(pool: &Pool) -> bool {
+    let guarded = POOL_GUARD.try_with(|_| ()).is_ok();
+    pool.guarded.set(guarded);
+    guarded
+}
+
 /// A block from the system. The first one a thread takes arranges for its pool to be
 /// emptied when the thread ends.
 #[cold]
 unsafe fn allocate_fresh(layout: Layout) -> *mut u8 {
-    let _ = POOL_GUARD.try_with(|_| ());
+    POOL.with(|pool| {
+        guard_pool(pool);
+    });
     let memory = alloc(layout);
     if memory.is_null() {
         handle_alloc_error(layout);
@@ -274,6 +300,11 @@ pub(crate) unsafe fn deallocate(header: *mut Header, size: usize) {
     let pooled = class.is_some_and(|class| {
         POOL.with(|pool| {
             if pool.closed.get() {
+                return false;
+            }
+            // A thread that only frees what others made has a pool to empty as well. If it
+            // is too late to arrange that, the block goes back to the system now.
+            if !pool.guarded.get() && !guard_pool(pool) {
                 return false;
             }
             memory.cast::<*mut u8>().write(pool.free[class].get());

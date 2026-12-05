@@ -350,25 +350,30 @@ impl Codec for Unit {
     fn from_lean(_value: Value<Unit>) {}
 }
 
-/// Lean's `Nat` as [`crate::Nat`], which is the Lean object itself.
+/// Lean's `Nat` as [`crate::Nat`], which is the Lean object itself where nothing else holds
+/// the object, and a copy of it otherwise.
 pub struct Nat;
 
 impl Codec for Nat {
     type Rust = crate::Nat;
     type Repr = Obj;
 
+    #[inline]
     fn into_lean(value: crate::Nat) -> Value<Nat> {
         unsafe { Value::from_raw(value.into_raw()) }
     }
 
+    #[inline]
     fn to_lean(value: &crate::Nat) -> Value<Nat> {
         Self::into_lean(value.clone())
     }
 
+    #[inline]
     fn from_lean(value: Value<Nat>) -> crate::Nat {
-        unsafe { crate::Nat::from_raw(value.into_raw()) }
+        unsafe { crate::Nat::owning(value.into_raw()) }
     }
 
+    #[inline]
     fn lend<R>(value: &Value<Nat>, f: impl FnOnce(&crate::Nat) -> R) -> R {
         // A `Nat` is the object itself. This one does not own its reference.
         let nat = std::mem::ManuallyDrop::new(unsafe { crate::Nat::from_raw(value.as_raw()) });
@@ -376,25 +381,30 @@ impl Codec for Nat {
     }
 }
 
-/// Lean's `Int` as [`crate::Int`], which is the Lean object itself.
+/// Lean's `Int` as [`crate::Int`], which is the Lean object itself where nothing else holds
+/// the object, and a copy of it otherwise.
 pub struct Int;
 
 impl Codec for Int {
     type Rust = crate::Int;
     type Repr = Obj;
 
+    #[inline]
     fn into_lean(value: crate::Int) -> Value<Int> {
         unsafe { Value::from_raw(value.into_raw()) }
     }
 
+    #[inline]
     fn to_lean(value: &crate::Int) -> Value<Int> {
         Self::into_lean(value.clone())
     }
 
+    #[inline]
     fn from_lean(value: Value<Int>) -> crate::Int {
-        unsafe { crate::Int::from_raw(value.into_raw()) }
+        unsafe { crate::Int::owning(value.into_raw()) }
     }
 
+    #[inline]
     fn lend<R>(value: &Value<Int>, f: impl FnOnce(&crate::Int) -> R) -> R {
         let int = std::mem::ManuallyDrop::new(unsafe { crate::Int::from_raw(value.as_raw()) });
         f(&int)

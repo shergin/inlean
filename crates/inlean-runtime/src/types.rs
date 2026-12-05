@@ -2,7 +2,7 @@
 //! functions.
 
 use crate::nat;
-use crate::object::{box_, dec, inc, Obj};
+use crate::object::{box_, dec, Obj};
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
@@ -19,17 +19,39 @@ use std::str::FromStr;
 /// assert_eq!(Nat::from(7u8).to_string(), "7");
 /// ```
 ///
-/// A `Nat` cannot be sent to another thread: Lean counts references without synchronization.
+/// A `Nat` is `Send` and `Sync`, like an integer: it holds a number of its own. A clone of
+/// a number too large for a machine word copies its digits.
 pub struct Nat(Obj);
 
+// Lean counts references without synchronization, so what a `Nat` holds is never an object
+// that something else counts: it is a number in the pointer bits, the only reference to an
+// object, or an object that is never counted. Nothing is written through a `&Nat`, and a
+// `Nat` that is dropped frees an object no one else refers to.
+unsafe impl Send for Nat {}
+unsafe impl Sync for Nat {}
+
 impl Nat {
-    /// Wraps a Lean object that is a `Nat`, taking over one reference to it.
+    /// Wraps a Lean object that is a `Nat`, taking over the reference to it.
+    ///
+    /// # Safety
+    /// `raw` must be a `Nat` produced by this runtime that nothing else counts on: a number
+    /// in the pointer bits, an object the caller owns the only reference to, or one that is
+    /// never counted. A value that only stands in for a number Lean holds, and is not
+    /// dropped, may wrap any `Nat` for as long as nothing else changes its count.
+    #[doc(hidden)]
+    pub unsafe fn from_raw(raw: Obj) -> Nat {
+        Nat(raw)
+    }
+
+    /// The number a Lean object is, giving up the caller's reference to the object. An
+    /// object that something else still holds is copied.
     ///
     /// # Safety
     /// `raw` must be a `Nat` produced by this runtime, and the caller must own a reference.
     #[doc(hidden)]
-    pub unsafe fn from_raw(raw: Obj) -> Nat {
-        Nat(raw)
+    #[inline]
+    pub unsafe fn owning(raw: Obj) -> Nat {
+        Nat(nat::owned(raw))
     }
 
     /// The Lean object, still owned by `self`.
@@ -48,13 +70,14 @@ impl Nat {
 }
 
 impl Clone for Nat {
+    #[inline]
     fn clone(&self) -> Nat {
-        unsafe { inc(self.0) };
-        Nat(self.0)
+        Nat(unsafe { nat::unshared(self.0) })
     }
 }
 
 impl Drop for Nat {
+    #[inline]
     fn drop(&mut self) {
         unsafe { dec(self.0) };
     }
@@ -233,7 +256,8 @@ impl Ord for Nat {
 
 impl std::hash::Hash for Nat {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        unsafe { nat::to_decimal(self.0) }.hash(state);
+        // The limbs without leading zeros: one sequence for each number.
+        unsafe { nat::with_limbs(self.0, |limbs| limbs.hash(state)) }
     }
 }
 
@@ -249,17 +273,32 @@ impl std::hash::Hash for Nat {
 /// assert_eq!(Int::from(-7i8).to_string(), "-7");
 /// ```
 ///
-/// Like [`Nat`], an `Int` cannot be sent to another thread.
+/// Like [`Nat`], an `Int` is `Send` and `Sync`, and a clone of a large one copies its digits.
 pub struct Int(Obj);
 
+// As for `Nat`: what an `Int` holds is never an object that something else counts.
+unsafe impl Send for Int {}
+unsafe impl Sync for Int {}
+
 impl Int {
-    /// Wraps a Lean object that is an `Int`, taking over one reference to it.
+    /// Wraps a Lean object that is an `Int`, taking over the reference to it.
+    ///
+    /// # Safety
+    /// As for [`Nat::from_raw`], for an `Int`.
+    #[doc(hidden)]
+    pub unsafe fn from_raw(raw: Obj) -> Int {
+        Int(raw)
+    }
+
+    /// The number a Lean object is, giving up the caller's reference to the object. An
+    /// object that something else still holds is copied.
     ///
     /// # Safety
     /// `raw` must be an `Int` produced by this runtime, and the caller must own a reference.
     #[doc(hidden)]
-    pub unsafe fn from_raw(raw: Obj) -> Int {
-        Int(raw)
+    #[inline]
+    pub unsafe fn owning(raw: Obj) -> Int {
+        Int(nat::owned(raw))
     }
 
     /// The Lean object, still owned by `self`.
@@ -278,13 +317,14 @@ impl Int {
 }
 
 impl Clone for Int {
+    #[inline]
     fn clone(&self) -> Int {
-        unsafe { inc(self.0) };
-        Int(self.0)
+        Int(unsafe { nat::unshared(self.0) })
     }
 }
 
 impl Drop for Int {
+    #[inline]
     fn drop(&mut self) {
         unsafe { dec(self.0) };
     }
@@ -420,6 +460,6 @@ impl Ord for Int {
 
 impl std::hash::Hash for Int {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        unsafe { crate::int::to_decimal(self.0) }.hash(state);
+        unsafe { crate::int::hash(self.0, state) }
     }
 }
