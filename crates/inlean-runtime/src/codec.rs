@@ -243,6 +243,19 @@ pub trait Codec: Sized {
     /// here, since [`Value::from_scalar`] makes a value of it from any.
     fn from_lean(value: Value<Self>) -> Self::Rust;
 
+    /// The Lean value of a Rust value that the caller of an exported function passed by
+    /// reference. The default converts it, as `to_lean` does. A codec whose Lean object holds
+    /// the Rust value makes an object that stands for the caller's value instead, so that
+    /// nothing is copied until Lean needs a value of its own.
+    ///
+    /// # Safety
+    /// The value returned, and every reference Lean takes to it, is given up before the borrow
+    /// of `value` ends.
+    #[doc(hidden)]
+    unsafe fn lent(value: &Self::Rust) -> Value<Self> {
+        Self::to_lean(value)
+    }
+
     /// Calls `f` with the Rust form of a Lean value that is only lent: the lender keeps its
     /// reference. This is how a Rust function bound to a Lean declaration receives an argument
     /// that Lean passes with `@&`.
@@ -812,9 +825,14 @@ impl<T: Clone + 'static> Codec for Opaque<T> {
         Self::into_lean(value.clone())
     }
 
+    unsafe fn lent(value: &T) -> Value<Self> {
+        Value::from_raw(o::lend_external(value))
+    }
+
     fn from_lean(value: Value<Self>) -> T {
         unsafe {
-            if o::is_exclusive(value.as_raw()) {
+            // A value that is only lent to the object is not the object's to give.
+            if o::is_exclusive(value.as_raw()) && !o::is_lent(value.as_raw()) {
                 o::take_external(value.into_raw())
             } else {
                 // The reference is given up when `value` goes out of scope, also if the
@@ -986,7 +1004,10 @@ impl<C: Codec, P: Primitive<Lean = C::Rust>> Codec for Via<C, P> {
 }
 
 /// An argument of type `T` for a function written in Lean: the value itself, which moves
-/// into Lean, or a reference to it, which is copied.
+/// into Lean, or a reference to it. A reference to a value that Lean converts, such as a
+/// `String`, is copied. A reference to a value that Lean holds as it is, of an opaque or a
+/// foreign type or a collection of `import Inlean`, is lent for the call: Lean reads the
+/// caller's value, and clones it only where it needs one of its own.
 ///
 /// A value may also come in what holds it: a `Box`, a reference to a `Box`, an `Rc` or an
 /// `Arc`, or a `Cow`. A `String` also takes a `&str`, and a `Vec<T>` a slice or an array of
@@ -995,7 +1016,7 @@ impl<C: Codec, P: Primitive<Lean = C::Rust>> Codec for Via<C, P> {
 /// ```
 /// # fn shout(text: impl inlean_runtime::Pass<String>) {}
 /// let name = String::from("ada");
-/// shout(&name);  // copied
+/// shout(&name);  // copied: a `String` is converted
 /// shout("ada");  // copied
 /// shout(name);   // moved: Lean's string is this buffer
 /// ```
@@ -1003,6 +1024,19 @@ pub trait Pass<T>: Sized {
     /// The Lean value of the argument under the codec the function names.
     #[doc(hidden)]
     fn pass<C: Codec<Rust = T>>(self) -> Value<C>;
+
+    /// The same for an exported function, which holds the argument for as long as Lean runs.
+    /// A reference is then lent where the codec can lend: the Lean value stands for what the
+    /// reference points at, and nothing is copied until Lean needs a value of its own.
+    ///
+    /// # Safety
+    /// The value returned, and every reference Lean takes to it, is given up before the
+    /// argument's borrow ends.
+    #[doc(hidden)]
+    #[inline]
+    unsafe fn lend<C: Codec<Rust = T>>(self) -> Value<C> {
+        self.pass()
+    }
 }
 
 impl<T> Pass<T> for T {
@@ -1016,6 +1050,11 @@ impl<T> Pass<T> for &T {
     #[inline]
     fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
         C::to_lean(self)
+    }
+
+    #[inline]
+    unsafe fn lend<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::lent(self)
     }
 }
 
@@ -1059,6 +1098,11 @@ impl<T> Pass<T> for &Box<T> {
     fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
         C::to_lean(self)
     }
+
+    #[inline]
+    unsafe fn lend<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::lent(self)
+    }
 }
 
 impl<T> Pass<T> for &std::rc::Rc<T> {
@@ -1066,12 +1110,22 @@ impl<T> Pass<T> for &std::rc::Rc<T> {
     fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
         C::to_lean(self)
     }
+
+    #[inline]
+    unsafe fn lend<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::lent(self)
+    }
 }
 
 impl<T> Pass<T> for &std::sync::Arc<T> {
     #[inline]
     fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
         C::to_lean(self)
+    }
+
+    #[inline]
+    unsafe fn lend<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::lent(self)
     }
 }
 

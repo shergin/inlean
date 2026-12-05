@@ -44,6 +44,12 @@ impl Surface {
         match self.passing {
             Passing::Value => format!("<{codec} as {rt}::Codec>::into_lean({name})"),
             Passing::Into => format!("<{codec} as {rt}::Codec>::into_lean({name}.into())"),
+            // A value that Lean holds as it is can be lent for the call: the function holds
+            // the argument until what Lean returns is converted. Nothing else is lent, so
+            // nothing else makes the claim, and a function over numbers stays safe Rust.
+            Passing::Either if codec.starts_with(&format!("{rt}::codec::Opaque<")) => {
+                format!("unsafe {{ {rt}::Pass::lend::<{codec}>({name}) }}")
+            }
             Passing::Either => format!("{rt}::Pass::pass::<{codec}>({name})"),
         }
     }

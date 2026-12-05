@@ -19,6 +19,9 @@ pub const TAG_ARRAY: u8 = 246;
 pub const TAG_SARRAY: u8 = 248;
 pub const TAG_STRING: u8 = 249;
 pub const TAG_MPZ: u8 = 250;
+/// An object that stands for an external value without holding it: see `Lent`. Lean uses this
+/// tag for a reference cell, which this runtime has no primitive to make.
+pub const TAG_LENT: u8 = 253;
 /// A value of a type the runtime does not know. Lean uses this tag for the same purpose.
 pub const TAG_EXTERNAL: u8 = 254;
 
@@ -422,18 +425,59 @@ pub(crate) fn hold_external<T: Clone + 'static>(value: T) -> Obj {
     hold(External { class: External::<T>::CLASS, value })
 }
 
-/// The external value an object holds.
+/// An external value that an object stands for without holding it: the address of a value
+/// that belongs to the caller of an exported function, who lends it for the call.
+///
+/// Lean treats the object as it treats any external value: it shares it and gives it up. What
+/// it must never do is take the value out, since the value is not the object's to give. So the
+/// two places that read an external value look at the kind of the object first, and freeing
+/// the object frees only the object.
+struct Lent(*const ());
+
+impl Hold for Lent {
+    const TAG: u8 = TAG_LENT;
+
+    unsafe fn copy(&self) -> Lent {
+        Lent(self.0)
+    }
+}
+
+/// A new object that stands for `value` while the caller's borrow of it lasts.
 ///
 /// # Safety
-/// `o` was made by [`hold_external`] for a value of type `T`.
+/// Every reference to the object is given up before the borrow of `value` ends. An exported
+/// function meets this by converting what Lean returns before it returns itself: a value
+/// that comes back out is a clone, and Lean keeps nothing from one call to the next but
+/// constants, which cannot depend on an argument.
+pub(crate) unsafe fn lend_external<T: Clone + 'static>(value: &T) -> Obj {
+    hold(Lent(std::ptr::from_ref(value).cast()))
+}
+
+/// Whether the object stands for a value that is lent to it, which must not be taken out.
+///
+/// # Safety
+/// `o` is an object, not a scalar.
+#[inline(always)]
+pub(crate) unsafe fn is_lent(o: Obj) -> bool {
+    ptr_tag(o) == TAG_LENT
+}
+
+/// The external value an object holds or stands for.
+///
+/// # Safety
+/// `o` was made by [`hold_external`] or [`lend_external`] for a value of type `T`.
 pub(crate) unsafe fn external<'a, T: Clone + 'static>(o: Obj) -> &'a T {
+    if is_lent(o) {
+        return &*held::<Lent>(o).0.cast::<T>();
+    }
     &held::<External<T>>(o).value
 }
 
 /// The external value out of an object nothing else refers to. Gives up the object.
 ///
 /// # Safety
-/// As for [`external`], and the caller owns the only reference to `o`.
+/// `o` was made by [`hold_external`] for a value of type `T`, and the caller owns the only
+/// reference to it.
 pub(crate) unsafe fn take_external<T: Clone + 'static>(o: Obj) -> T {
     take_held::<External<T>>(o).value
 }
@@ -473,6 +517,7 @@ pub unsafe fn free_object(o: Obj) {
         TAG_STRING => crate::string::free(o),
         TAG_MPZ => crate::nat::free_big(o),
         TAG_EXTERNAL => free_any_external(o),
+        TAG_LENT => deallocate(o.0, size_of::<Held<Lent>>()),
         tag => unreachable!("inlean: object of unknown kind {tag}"),
     }
 }
