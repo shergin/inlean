@@ -184,72 +184,97 @@ const GRAIN: usize = 8;
 /// The freed small objects of this thread, by size, each list threaded through the first
 /// word of its blocks. Lean code allocates and frees small objects at a high rate, and a
 /// list makes both a few instructions. Objects stay on the thread that made them, so no
-/// lock is needed; at the end of the thread the blocks return to the system.
+/// lock is needed.
 struct Pool {
     free: [Cell<*mut u8>; POOLED / GRAIN],
+    /// Set when the thread is ending and the lists have gone back to the system.
+    closed: Cell<bool>,
 }
 
-impl Drop for Pool {
+/// Returns the blocks of the pool to the system at the end of the thread. It is apart from
+/// the pool so that the pool itself needs no destructor, which would cost a check on every
+/// allocation.
+struct PoolGuard;
+
+impl Drop for PoolGuard {
     fn drop(&mut self) {
-        for (class, list) in self.free.iter().enumerate() {
-            let mut block = list.get();
-            while !block.is_null() {
-                unsafe {
-                    let next = block.cast::<*mut u8>().read();
-                    dealloc(block, Layout::from_size_align_unchecked((class + 1) * GRAIN, WORD.max(8)));
-                    block = next;
+        POOL.with(|pool| {
+            pool.closed.set(true);
+            for (class, list) in pool.free.iter().enumerate() {
+                let mut block = list.replace(std::ptr::null_mut());
+                while !block.is_null() {
+                    unsafe {
+                        let next = block.cast::<*mut u8>().read();
+                        dealloc(block, Layout::from_size_align_unchecked((class + 1) * GRAIN, WORD.max(8)));
+                        block = next;
+                    }
                 }
             }
-        }
+        });
     }
 }
 
 thread_local! {
-    static POOL: Pool = const { Pool { free: [const { Cell::new(std::ptr::null_mut()) }; POOLED / GRAIN] } };
+    static POOL: Pool = const {
+        Pool { free: [const { Cell::new(std::ptr::null_mut()) }; POOLED / GRAIN], closed: Cell::new(false) }
+    };
+    static POOL_GUARD: PoolGuard = const { PoolGuard };
 }
 
 /// The layout of a block for an object of `size` bytes, and its list in the pool if it is
 /// small enough for one.
+#[inline(always)]
 fn block(size: usize) -> (Layout, Option<usize>) {
     let size = size.next_multiple_of(GRAIN).max(GRAIN);
     let layout = unsafe { Layout::from_size_align_unchecked(size, WORD.max(8)) };
     (layout, (size <= POOLED).then(|| size / GRAIN - 1))
 }
 
+/// A block from the system. The first one a thread takes arranges for its pool to be
+/// emptied when the thread ends.
+#[cold]
+unsafe fn allocate_fresh(layout: Layout) -> *mut u8 {
+    let _ = POOL_GUARD.try_with(|_| ());
+    let memory = alloc(layout);
+    if memory.is_null() {
+        handle_alloc_error(layout);
+    }
+    memory
+}
+
+#[inline]
 pub(crate) unsafe fn allocate(size: usize) -> *mut Header {
     count_object(1);
     let (layout, class) = block(size);
-    // A thread that is ending has no pool any more.
-    let recycled = class.and_then(|class| {
-        POOL.try_with(|pool| {
+    if let Some(class) = class {
+        let recycled = POOL.with(|pool| {
             let block = pool.free[class].get();
             if !block.is_null() {
                 pool.free[class].set(block.cast::<*mut u8>().read());
             }
             block
-        })
-        .ok()
-    });
-    let memory = match recycled {
-        Some(block) if !block.is_null() => block,
-        _ => alloc(layout),
-    };
-    if memory.is_null() {
-        handle_alloc_error(layout);
+        });
+        if !recycled.is_null() {
+            return recycled.cast();
+        }
     }
-    memory.cast()
+    allocate_fresh(layout).cast()
 }
 
+#[inline]
 pub(crate) unsafe fn deallocate(header: *mut Header, size: usize) {
     count_object(-1);
     let (layout, class) = block(size);
     let memory = header.cast::<u8>();
     let pooled = class.is_some_and(|class| {
-        POOL.try_with(|pool| {
+        POOL.with(|pool| {
+            if pool.closed.get() {
+                return false;
+            }
             memory.cast::<*mut u8>().write(pool.free[class].get());
             pool.free[class].set(memory);
+            true
         })
-        .is_ok()
     });
     if !pooled {
         dealloc(memory, layout);
@@ -294,6 +319,10 @@ pub unsafe fn free_object(o: Obj) {
 /// Frees an object whose last reference is gone, and everything only it kept alive. The
 /// work list is on the heap, so a long list does not overflow the stack.
 unsafe fn free(o: Obj) {
+    if ptr_tag(o) == TAG_MPZ {
+        // A number refers to nothing, and numbers are what arithmetic frees all the time.
+        return crate::nat::free_big(o);
+    }
     let mut pending: Vec<Obj> = Vec::new();
     let mut current = o;
     loop {
@@ -304,6 +333,8 @@ unsafe fn free(o: Obj) {
             let count = rc(child);
             if count.get() > 1 {
                 count.set(count.get() - 1);
+            } else if count.get() == 1 && ptr_tag(child) == TAG_MPZ {
+                crate::nat::free_big(child);
             } else if count.get() == 1 {
                 pending.push(child);
             }

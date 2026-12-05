@@ -26,7 +26,11 @@ impl Limbs {
 
     pub fn zeros(len: usize) -> Limbs {
         let mut limbs = Limbs::new();
-        limbs.resize(len, 0);
+        match len <= INLINE {
+            // The inline limbs start as zeros.
+            true => limbs.len = len,
+            false => limbs.resize(len, 0),
+        }
         limbs
     }
 
@@ -47,6 +51,7 @@ impl Limbs {
         Some(self.inline[self.len])
     }
 
+    #[cfg(test)]
     pub fn truncate(&mut self, len: usize) {
         match self.spilled {
             true => self.heap.truncate(len),
@@ -136,29 +141,34 @@ pub fn compare(a: &[u64], b: &[u64]) -> Ordering {
 
 pub fn add(a: &[u64], b: &[u64]) -> Limbs {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
-    let mut out = Limbs::new();
+    let mut out = Limbs::zeros(long.len() + 1);
+    let limbs: &mut [u64] = &mut out;
+    limbs[..long.len()].copy_from_slice(long);
     let mut carry = false;
-    for (i, &x) in long.iter().enumerate() {
-        let (sum, c1) = x.overflowing_add(short.get(i).copied().unwrap_or(0));
+    for (i, limb) in limbs.iter_mut().enumerate() {
+        if i >= short.len() && !carry {
+            break;
+        }
+        let (sum, c1) = limb.overflowing_add(short.get(i).copied().unwrap_or(0));
         let (sum, c2) = sum.overflowing_add(carry as u64);
         carry = c1 || c2;
-        out.push(sum);
+        *limb = sum;
     }
-    if carry {
-        out.push(1);
-    }
-    out
+    trim(out)
 }
 
 /// `a - b`, for `a >= b`.
 pub fn sub(a: &[u64], b: &[u64]) -> Limbs {
-    let mut out = Limbs::new();
+    let mut out = Limbs::from(a);
     let mut borrow = false;
-    for (i, &x) in a.iter().enumerate() {
-        let (diff, b1) = x.overflowing_sub(b.get(i).copied().unwrap_or(0));
+    for (i, limb) in out.iter_mut().enumerate() {
+        if i >= b.len() && !borrow {
+            break;
+        }
+        let (diff, b1) = limb.overflowing_sub(b.get(i).copied().unwrap_or(0));
         let (diff, b2) = diff.overflowing_sub(borrow as u64);
         borrow = b1 || b2;
-        out.push(diff);
+        *limb = diff;
     }
     trim(out)
 }
@@ -167,7 +177,8 @@ pub fn mul(a: &[u64], b: &[u64]) -> Limbs {
     if a.is_empty() || b.is_empty() {
         return Limbs::new();
     }
-    let mut out = Limbs::zeros(a.len() + b.len());
+    let mut product = Limbs::zeros(a.len() + b.len());
+    let out: &mut [u64] = &mut product;
     for (i, &x) in a.iter().enumerate() {
         let mut carry = 0u128;
         for (j, &y) in b.iter().enumerate() {
@@ -177,19 +188,53 @@ pub fn mul(a: &[u64], b: &[u64]) -> Limbs {
         }
         out[i + b.len()] = carry as u64;
     }
-    trim(out)
+    trim(product)
 }
 
 /// Quotient and remainder by one nonzero limb.
 pub fn divrem_small(a: &[u64], b: u64) -> (Limbs, u64) {
-    let mut quotient = Limbs::zeros(a.len());
-    let mut remainder = 0u128;
+    let mut digits = Limbs::zeros(a.len());
+    let quotient: &mut [u64] = &mut digits;
+    let mut remainder = 0u64;
     for i in (0..a.len()).rev() {
-        let current = (remainder << 64) | a[i] as u128;
+        if remainder == 0 {
+            // No carry from above: a division of machine words.
+            quotient[i] = a[i] / b;
+            remainder = a[i] % b;
+            continue;
+        }
+        let current = ((remainder as u128) << 64) | a[i] as u128;
         quotient[i] = (current / b as u128) as u64;
-        remainder = current % b as u128;
+        remainder = (current % b as u128) as u64;
     }
-    (trim(quotient), remainder as u64)
+    (trim(digits), remainder)
+}
+
+/// Quotient and remainder of the two-limb number `high`, `low` by `divisor`, for a divisor
+/// with its top bit set and `high` below it, so that the quotient fits a limb. Two divisions
+/// of machine words, where dividing a `u128` is a call into a general routine.
+fn div_two_by_one(high: u64, low: u64, divisor: u64) -> (u64, u64) {
+    const HALF: u64 = 1 << 32;
+    let (d1, d0) = (divisor >> 32, divisor & (HALF - 1));
+    let (l1, l0) = (low >> 32, low & (HALF - 1));
+    // One half-limb digit of the quotient of `top`, `next` by the divisor.
+    let digit = |top: u64, next: u64| {
+        let mut q = top / d1;
+        let mut r = top % d1;
+        while q >= HALF || q * d0 > (r << 32 | next) {
+            q -= 1;
+            r += d1;
+            if r >= HALF {
+                break;
+            }
+        }
+        q
+    };
+    let q1 = digit(high, l1);
+    let middle = (high << 32 | l1).wrapping_sub(q1.wrapping_mul(divisor));
+    let q0 = digit(middle, l0);
+    let remainder = (middle << 32 | l0).wrapping_sub(q0.wrapping_mul(divisor));
+    (q1 << 32 | q0, remainder)
 }
 
 /// Quotient and remainder, for nonzero `b`. Knuth's algorithm D.
@@ -203,17 +248,37 @@ pub fn divrem(a: &[u64], b: &[u64]) -> (Limbs, Limbs) {
     }
     // Normalize so that the divisor's top bit is set; the quotient is unchanged.
     let shift = b[b.len() - 1].leading_zeros() as usize;
-    let b = shl(b, shift);
-    let mut a = shl(a, shift);
-    a.resize(a.len().max(b.len()) + 1, 0);
+    let normalized = |x: &[u64], extra: usize| {
+        let mut out = Limbs::zeros(x.len() + extra);
+        let mut carry = 0u64;
+        for (limb, &value) in out.iter_mut().zip(x) {
+            *limb = if shift == 0 { value } else { (value << shift) | carry };
+            carry = if shift == 0 { 0 } else { value >> (64 - shift) };
+        }
+        if extra != 0 {
+            out[x.len()] = carry;
+        }
+        out
+    };
+    // `a` is not below `b`, so it has at least as many limbs, and one more for the shift.
+    let divisor = normalized(b, 0);
+    let mut dividend = normalized(a, 1);
+    // Plain slices from here on: the loops below index them heavily.
+    let (b, a): (&[u64], &mut [u64]) = (&divisor, &mut dividend);
     let n = b.len();
     let m = a.len() - n - 1;
-    let mut quotient = Limbs::zeros(m + 1);
+    let mut digits = Limbs::zeros(m + 1);
+    let quotient: &mut [u64] = &mut digits;
     for j in (0..=m).rev() {
         // Estimate the quotient digit from the top two limbs, then correct it.
-        let top = ((a[j + n] as u128) << 64) | a[j + n - 1] as u128;
-        let mut digit = top / b[n - 1] as u128;
-        let mut rest = top % b[n - 1] as u128;
+        let (mut digit, mut rest) = if a[j + n] < b[n - 1] {
+            let (digit, rest) = div_two_by_one(a[j + n], a[j + n - 1], b[n - 1]);
+            (digit as u128, rest as u128)
+        } else {
+            // The estimate does not fit a limb; the correction below brings it down.
+            let top = ((a[j + n] as u128) << 64) | a[j + n - 1] as u128;
+            (top / b[n - 1] as u128, top % b[n - 1] as u128)
+        };
         while digit >> 64 != 0 || digit * b[n - 2] as u128 > ((rest << 64) | a[j + n - 2] as u128) {
             digit -= 1;
             rest += b[n - 1] as u128;
@@ -249,8 +314,8 @@ pub fn divrem(a: &[u64], b: &[u64]) -> (Limbs, Limbs) {
         }
         quotient[j] = digit as u64;
     }
-    a.truncate(n);
-    (trim(quotient), shr(&a, shift))
+    let remainder = shr(&a[..n], shift);
+    (trim(digits), remainder)
 }
 
 pub fn shl(a: &[u64], bits: usize) -> Limbs {
@@ -258,18 +323,19 @@ pub fn shl(a: &[u64], bits: usize) -> Limbs {
         return Limbs::new();
     }
     let (limbs, bits) = (bits / 64, bits % 64);
-    let mut out = Limbs::zeros(limbs);
+    let mut shifted = Limbs::zeros(limbs + a.len() + 1);
+    let out = &mut shifted[limbs..];
     if bits == 0 {
-        out.extend_from_slice(a);
+        out[..a.len()].copy_from_slice(a);
     } else {
         let mut carry = 0u64;
-        for &x in a {
-            out.push((x << bits) | carry);
+        for (limb, &x) in out.iter_mut().zip(a) {
+            *limb = (x << bits) | carry;
             carry = x >> (64 - bits);
         }
-        out.push(carry);
+        out[a.len()] = carry;
     }
-    trim(out)
+    trim(shifted)
 }
 
 pub fn shr(a: &[u64], bits: usize) -> Limbs {
@@ -281,10 +347,10 @@ pub fn shr(a: &[u64], bits: usize) -> Limbs {
     if bits == 0 {
         return trim(Limbs::from(a));
     }
-    let mut out = Limbs::new();
-    for (i, &x) in a.iter().enumerate() {
+    let mut out = Limbs::zeros(a.len());
+    for (i, limb) in out.iter_mut().enumerate() {
         let high = a.get(i + 1).copied().unwrap_or(0);
-        out.push((x >> bits) | (high << (64 - bits)));
+        *limb = (a[i] >> bits) | (high << (64 - bits));
     }
     trim(out)
 }
