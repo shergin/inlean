@@ -1,4 +1,6 @@
 import Std.Data.HashMap
+import Std.Data.HashSet
+import Inlean
 
 /-
 Identity functions, one per type, so that a call measures a value crossing into Lean and back
@@ -130,3 +132,178 @@ structure Bag where
   n.fold (fun i _ acc => acc.bump i.toUInt64) b
 @[export loop_array] def loopArray (n : Nat) (xs : Array UInt64) : Array UInt64 :=
   n.fold (fun i _ acc => acc.modify (i % acc.size) (· + 1)) xs
+
+/-
+Collections. `Inlean.Vec`, `VecDeque`, `HashMap` and `HashSet` are Rust's own, held by Lean as
+they are: they cross without conversion, and their operations run Rust's code. Each is set
+against what Lean code would use in its place: `Array`, `Std.HashMap`, `Std.HashSet`.
+-/
+
+open Inlean
+
+instantiate HashMap String UInt64
+instantiate HashMap UInt64 UInt64
+instantiate HashSet UInt64
+instantiate Vec String
+instantiate Vec UInt64
+instantiate VecDeque UInt64
+
+@[export same_hash_map] def sameHashMap (m : HashMap String UInt64) : HashMap String UInt64 := m
+@[export same_std_map_u64] def sameStdMapU64 (m : Std.HashMap String UInt64) : Std.HashMap String UInt64 := m
+@[export same_vec_strings] def sameVecStrings (v : Vec String) : Vec String := v
+@[export same_vec_u64] def sameVecU64 (v : Vec UInt64) : Vec UInt64 := v
+@[export same_array_u64] def sameArrayU64 (xs : Array UInt64) : Array UInt64 := xs
+
+-- Push `n` numbers, then add them up by index.
+@[export vec_push_sum] def vecPushSum (n : Nat) (seed : UInt64) : UInt64 := Id.run do
+  let v := n.fold (fun i _ (v : Vec UInt64) => v.push (seed + i.toUInt64)) {}
+  let mut sum : UInt64 := 0
+  for h : i in [0:v.size] do sum := sum + v[i]
+  return sum
+@[export array_push_sum] def arrayPushSum (n : Nat) (seed : UInt64) : UInt64 := Id.run do
+  let xs := n.fold (fun i _ (xs : Array UInt64) => xs.push (seed + i.toUInt64)) #[]
+  let mut sum : UInt64 := 0
+  for h : i in [0:xs.size] do sum := sum + xs[i]
+  return sum
+
+-- Read `n` elements in turn and add up their lengths.
+@[export vec_strings_get_d] def vecStringsGetD (n : Nat) (v : Vec String) : UInt64 :=
+  let size := v.size
+  n.fold (fun i _ acc => acc + (v.getD (i % size) "").utf8ByteSize.toUInt64) (0 : UInt64)
+@[export array_strings_get_d] def arrayStringsGetD (n : Nat) (xs : Array String) : UInt64 :=
+  let size := xs.size
+  n.fold (fun i _ acc => acc + (xs.getD (i % size) "").utf8ByteSize.toUInt64) (0 : UInt64)
+
+-- The loop over the keys alone, for reference.
+@[export keys_alone] def keysAlone (n : Nat) (keys : Array String) : UInt64 :=
+  n.fold (fun i _ acc => acc + keys[i % keys.size]!.utf8ByteSize.toUInt64) (0 : UInt64)
+
+-- Maps from `keys[i]` to `i`, built by inserting in order.
+def buildMap (keys : Array String) : HashMap String UInt64 :=
+  keys.size.fold (fun i h m => m.insert keys[i] i.toUInt64) {}
+def buildStd (keys : Array String) : Std.HashMap String UInt64 :=
+  keys.size.fold (fun i h m => m.insert keys[i] i.toUInt64) {}
+def buildMapU64 (keys : Array UInt64) : HashMap UInt64 UInt64 :=
+  keys.size.fold (fun i h m => m.insert keys[i] i.toUInt64) {}
+def buildStdU64 (keys : Array UInt64) : Std.HashMap UInt64 UInt64 :=
+  keys.size.fold (fun i h m => m.insert keys[i] i.toUInt64) {}
+
+-- `n` lookups of present keys, in turn, in a map built from `keys`.
+@[export map_strings_get] def mapStringsGet (n : Nat) (keys : Array String) : UInt64 :=
+  let m := buildMap keys
+  n.fold (fun i _ acc => acc + m.getD keys[i % keys.size]! 0) (0 : UInt64)
+@[export std_strings_get] def stdStringsGet (n : Nat) (keys : Array String) : UInt64 :=
+  let m := buildStd keys
+  n.fold (fun i _ acc => acc + m.getD keys[i % keys.size]! 0) (0 : UInt64)
+@[export map_u64_get] def mapU64Get (n : Nat) (keys : Array UInt64) : UInt64 :=
+  let m := buildMapU64 keys
+  n.fold (fun i _ acc => acc + m.getD keys[i % keys.size]! 0) (0 : UInt64)
+@[export std_u64_get] def stdU64Get (n : Nat) (keys : Array UInt64) : UInt64 :=
+  let m := buildStdU64 keys
+  n.fold (fun i _ acc => acc + m.getD keys[i % keys.size]! 0) (0 : UInt64)
+
+-- One insertion of each key into a map that starts empty.
+@[export map_strings_insert] def mapStringsInsert (keys : Array String) : UInt64 :=
+  (buildMap keys).size.toUInt64
+@[export std_strings_insert] def stdStringsInsert (keys : Array String) : UInt64 :=
+  (buildStd keys).size.toUInt64
+@[export map_u64_insert] def mapU64Insert (keys : Array UInt64) : UInt64 :=
+  (buildMapU64 keys).size.toUInt64
+@[export std_u64_insert] def stdU64Insert (keys : Array UInt64) : UInt64 :=
+  (buildStdU64 keys).size.toUInt64
+
+-- `n` counts of the keys in turn: a lookup and an insertion each.
+@[export map_strings_count] def mapStringsCount (n : Nat) (keys : Array String) : UInt64 :=
+  let m := n.fold (fun i _ (m : HashMap String UInt64) =>
+    let k := keys[i % keys.size]!
+    m.insert k (m.getD k 0 + 1)) {}
+  m.size.toUInt64 * (1000000 : UInt64) + m.getD keys[0]! 0
+@[export std_strings_count] def stdStringsCount (n : Nat) (keys : Array String) : UInt64 :=
+  let m := n.fold (fun i _ (m : Std.HashMap String UInt64) =>
+    let k := keys[i % keys.size]!
+    m.insert k (m.getD k 0 + 1)) {}
+  m.size.toUInt64 * (1000000 : UInt64) + m.getD keys[0]! 0
+
+-- Sets: one insertion of each key; and `n` tests of keys in turn, of which the first half are
+-- in the set.
+@[export set_insert] def setInsert (keys : Array UInt64) : UInt64 :=
+  (keys.foldl (fun (s : HashSet UInt64) k => s.insert k) {}).size.toUInt64
+@[export std_set_insert] def stdSetInsert (keys : Array UInt64) : UInt64 :=
+  (keys.foldl (fun (s : Std.HashSet UInt64) k => s.insert k) {}).size.toUInt64
+@[export set_contains] def setContains (n : Nat) (keys : Array UInt64) : UInt64 :=
+  let s := (keys.extract 0 (keys.size / 2)).foldl (fun (s : HashSet UInt64) k => s.insert k) {}
+  n.fold (fun i _ acc => if s.contains keys[i % keys.size]! then acc + 1 else acc) (0 : UInt64)
+@[export std_set_contains] def stdSetContains (n : Nat) (keys : Array UInt64) : UInt64 :=
+  let s := (keys.extract 0 (keys.size / 2)).foldl (fun (s : Std.HashSet UInt64) k => s.insert k) {}
+  n.fold (fun i _ acc => if s.contains keys[i % keys.size]! then acc + 1 else acc) (0 : UInt64)
+
+-- A queue of 64 numbers: each step takes the one at the front and puts a new one at the back.
+@[export deque_queue] def dequeQueue (n : Nat) (seed : UInt64) : UInt64 := Id.run do
+  let mut d : VecDeque UInt64 := {}
+  for i in [0:64] do d := d.pushBack (seed + i.toUInt64)
+  let mut sum : UInt64 := 0
+  for i in [0:n] do
+    let x := d.getD 0 0
+    d := d.popFront.pushBack (x + i.toUInt64)
+    sum := sum + x
+  return sum
+-- The same on an array and the index of its front; the array drops the taken half of itself
+-- when that half is the larger.
+@[export array_queue] def arrayQueue (n : Nat) (seed : UInt64) : UInt64 := Id.run do
+  let mut xs : Array UInt64 := #[]
+  for i in [0:64] do xs := xs.push (seed + i.toUInt64)
+  let mut front := 0
+  let mut sum : UInt64 := 0
+  for i in [0:n] do
+    let x := xs[front]!
+    front := front + 1
+    xs := xs.push (x + i.toUInt64)
+    sum := sum + x
+    if front * 2 ≥ xs.size then
+      xs := xs.extract front xs.size
+      front := 0
+  return sum
+
+-- `rounds` listings of a map built from `keys`, each after one insertion, adding up the values.
+@[export map_strings_list] def mapStringsList (rounds : Nat) (keys : Array String) : UInt64 := Id.run do
+  let mut m := buildMap keys
+  let mut sum : UInt64 := 0
+  for r in [0:rounds] do
+    m := m.insert keys[r % keys.size]! r.toUInt64
+    sum := m.toArray.foldl (fun acc (_, v) => acc + v) sum
+  return sum
+@[export map_strings_values] def mapStringsValues (rounds : Nat) (keys : Array String) : UInt64 := Id.run do
+  let mut m := buildMap keys
+  let mut sum : UInt64 := 0
+  for r in [0:rounds] do
+    m := m.insert keys[r % keys.size]! r.toUInt64
+    sum := m.values.foldl (· + ·) sum
+  return sum
+@[export std_strings_list] def stdStringsList (rounds : Nat) (keys : Array String) : UInt64 := Id.run do
+  let mut m := buildStd keys
+  let mut sum : UInt64 := 0
+  for r in [0:rounds] do
+    m := m.insert keys[r % keys.size]! r.toUInt64
+    sum := m.fold (fun acc _ v => acc + v) sum
+  return sum
+-- One listing of a map that is not used after it.
+@[export map_strings_list_once] def mapStringsListOnce (m : HashMap String UInt64) : UInt64 :=
+  m.toArray.foldl (fun acc (_, v) => acc + v) (0 : UInt64)
+
+-- `n` counts of `keys` in turn in a map taken and returned at each step.
+@[export map_bump] def mapBump (n : Nat) (keys : Array String) (m : HashMap String UInt64) : HashMap String UInt64 :=
+  n.fold (fun i _ m => let k := keys[i % keys.size]!; m.insert k (m.getD k 0 + 1)) m
+@[export std_bump] def stdBump (n : Nat) (keys : Array String) (m : Std.HashMap String UInt64) : Std.HashMap String UInt64 :=
+  n.fold (fun i _ m => let k := keys[i % keys.size]!; m.insert k (m.getD k 0 + 1)) m
+-- The same when every step updates the map it was given, which stays: each step has a map of
+-- its own to update.
+@[export map_bump_shared] def mapBumpShared (n : Nat) (keys : Array String) (m : HashMap String UInt64) : HashMap String UInt64 :=
+  let sum := n.fold (fun i _ acc =>
+    let k := keys[i % keys.size]!
+    acc + (m.insert k (m.getD k 0 + acc)).getD k 0) (0 : UInt64)
+  m.insert "sum" sum
+@[export std_bump_shared] def stdBumpShared (n : Nat) (keys : Array String) (m : Std.HashMap String UInt64) : Std.HashMap String UInt64 :=
+  let sum := n.fold (fun i _ acc =>
+    let k := keys[i % keys.size]!
+    acc + (m.insert k (m.getD k 0 + acc)).getD k 0) (0 : UInt64)
+  m.insert "sum" sum

@@ -4,7 +4,8 @@
 //! Run with `cargo run --release -p inlean-bench`. Prints the median and the minimum time per
 //! call, in nanoseconds, over a number of batches of a few milliseconds each.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::hint::black_box;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -155,6 +156,16 @@ impl Bag {
 /// Iterations of the loop inside each call of a `loop_*` export.
 const LOOP: usize = 10_000;
 
+/// Lookups inside each call that looks up keys in a map it builds of `KEYS` entries: enough
+/// that building the map is about one per cent of the call.
+const LOOKUPS: usize = 102_400;
+
+/// Entries of the maps that lookups, counts and listings use.
+const KEYS: usize = 1024;
+
+/// Listings of a map of `KEYS` entries inside each call that lists one.
+const LISTINGS: usize = 100;
+
 const BATCHES: usize = 21;
 const BATCH_TIME: Duration = Duration::from_millis(5);
 
@@ -202,12 +213,32 @@ fn bench_loop<I, O>(
     row.min /= per_call as f64;
 }
 
+/// As `bench`, for a call whose result is its next argument: each call takes what the one before
+/// returned, so nothing is made or freed between calls and the time is that of the crossing.
+fn bench_passed_back<T>(rows: &mut Vec<Row>, name: &str, first: T, mut call: impl FnMut(T) -> T) {
+    let mut state = Some(first);
+    bench(rows, name, || (), |()| {
+        let value = state.take().expect("each call puts the value back");
+        state = Some(call(value));
+    });
+}
+
 fn print_rows(title: &str, rows: &[Row]) {
     let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(0).max(title.len());
     println!("{:<width$}  {:>10}  {:>10}", title, "median ns", "min ns");
     for row in rows {
         println!("{:<width$}  {:>10.1}  {:>10.1}", row.name, row.median, row.min);
     }
+}
+
+/// A key of 16 bytes, different for each `i`.
+fn key(i: usize) -> String {
+    format!("key-{i:012}")
+}
+
+/// A map from `key(i)` to `i` for each `i` below `len`.
+fn key_map(len: usize) -> HashMap<String, u64> {
+    (0..len).map(|i| (key(i), i as u64)).collect()
 }
 
 /// `len` ASCII letters, different for each `seed`.
@@ -349,7 +380,202 @@ fn main() {
     bench_loop(l, "Array UInt64 16 update, Lean", LOOP, || bag16.0.clone(), |xs| lean::loop_array(n, xs));
     bench_loop(l, "Array UInt64 65536 update, Lean", LOOP, || bag64k.0.clone(), |xs| lean::loop_array(n, xs));
 
+    // Collections: Rust's own, held by Lean as they are, against Lean's own.
+    let map16 = key_map(16);
+    let map4k = key_map(4096);
+    let strings4k: Vec<String> = (0..4096).map(|i| text(32, i)).collect();
+    let numbers4k: Vec<u64> = (0..4096).collect();
+
+    assert_eq!(lean::same_hash_map(map16.clone()), map16);
+    assert_eq!(lean::same_hash_map(&map4k), map4k);
+    assert_eq!(lean::same_std_map_u64(&map4k), map4k);
+    assert_eq!(lean::same_vec_strings(strings.clone()), strings);
+    assert_eq!(lean::same_vec_strings(&strings4k), strings4k);
+    assert_eq!(lean::same_vec_u64(&numbers4k), numbers4k);
+    assert_eq!(lean::same_array_u64(&numbers4k), numbers4k);
+
+    let mut crossings = Vec::new();
+    let c = &mut crossings;
+    for (len, map) in [(16, &map16), (4096, &map4k)] {
+        let name = format!("HashMap String UInt64 {len}");
+        bench(c, &format!("{name}, by value"), || map.clone(), lean::same_hash_map);
+        bench_passed_back(c, &format!("{name}, by value, passed back"), map.clone(), lean::same_hash_map);
+        bench(c, &format!("{name}, by ref"), || (), |()| lean::same_hash_map(map));
+        let name = format!("Std.HashMap String UInt64 {len}");
+        bench(c, &format!("{name}, by value"), || map.clone(), lean::same_std_map_u64);
+        bench_passed_back(c, &format!("{name}, by value, passed back"), map.clone(), lean::same_std_map_u64);
+    }
+    for (len, v) in [(16, &strings), (4096, &strings4k)] {
+        let name = format!("Vec String {len} x 32 B");
+        bench(c, &format!("{name}, by value"), || v.clone(), lean::same_vec_strings);
+        bench_passed_back(c, &format!("{name}, by value, passed back"), v.clone(), lean::same_vec_strings);
+        bench(c, &format!("{name}, by ref"), || (), |()| lean::same_vec_strings(v));
+        let name = format!("Array String {len} x 32 B");
+        bench(c, &format!("{name}, by value"), || v.clone(), lean::same_strings);
+        bench_passed_back(c, &format!("{name}, by value, passed back"), v.clone(), lean::same_strings);
+    }
+    bench(c, "Vec UInt64 4096, by value", || numbers4k.clone(), lean::same_vec_u64);
+    bench_passed_back(c, "Vec UInt64 4096, by value, passed back", numbers4k.clone(), lean::same_vec_u64);
+    bench(c, "Vec UInt64 4096, by ref", || (), |()| lean::same_vec_u64(&numbers4k));
+    bench(c, "Array UInt64 4096, by value", || numbers4k.clone(), lean::same_array_u64);
+    bench_passed_back(c, "Array UInt64 4096, by value, passed back", numbers4k.clone(), lean::same_array_u64);
+
+    // Work inside Lean. Every input is an argument, made before the clock starts and converted
+    // the same way for both sides, or is made inside the call by both sides alike.
+    let strings64: Vec<String> = (0..64).map(|i| text(32, i)).collect();
+    let keys1k: Vec<String> = (0..KEYS).map(key).collect();
+    let keys10k: Vec<String> = (0..LOOP).map(key).collect();
+    let ukeys1k: Vec<u64> = (0..KEYS as u64).map(|i| mix(i + 1)).collect();
+    let ukeys2k: Vec<u64> = (0..2 * KEYS as u64).map(|i| mix(i + 1)).collect();
+    let ukeys10k: Vec<u64> = (0..LOOP as u64).map(|i| mix(i + 1)).collect();
+    let lookups = LOOKUPS as u64;
+    let listings = LISTINGS as u64;
+
+    let expected_push_sum = (0..n).map(|i| 7 + i).sum::<u64>();
+    let expected_lookups = (0..lookups).map(|i| i % KEYS as u64).sum::<u64>();
+    let counted = |n: u64| {
+        let mut counts: HashMap<&String, u64> = HashMap::new();
+        for i in 0..n as usize {
+            *counts.entry(&keys1k[i % KEYS]).or_default() += 1;
+        }
+        counts.len() as u64 * 1_000_000 + counts[&keys1k[0]]
+    };
+    let queued = |n: u64, seed: u64| {
+        let mut queue: VecDeque<u64> = (0..64).map(|i| seed + i).collect();
+        let mut sum = 0u64;
+        for i in 0..n {
+            let x = queue.pop_front().unwrap_or(0);
+            queue.push_back(x.wrapping_add(i));
+            sum = sum.wrapping_add(x);
+        }
+        sum
+    };
+    let listed = |rounds: u64| {
+        let mut map = key_map(KEYS);
+        let mut sum = 0u64;
+        for r in 0..rounds {
+            map.insert(key(r as usize % KEYS), r);
+            sum = map.values().fold(sum, |sum, v| sum.wrapping_add(*v));
+        }
+        sum
+    };
+    let hits = (0..lookups).filter(|i| i % (2 * KEYS as u64) < KEYS as u64).count() as u64;
+
+    assert_eq!(lean::vec_push_sum(n, 7), expected_push_sum);
+    assert_eq!(lean::array_push_sum(n, 7), expected_push_sum);
+    assert_eq!(lean::vec_strings_get_d(n, strings64.clone()), 32 * n);
+    assert_eq!(lean::array_strings_get_d(n, &strings64), 32 * n);
+    assert_eq!(lean::keys_alone(lookups, &keys1k), 16 * lookups);
+    assert_eq!(lean::map_strings_get(lookups, &keys1k), expected_lookups);
+    assert_eq!(lean::std_strings_get(lookups, &keys1k), expected_lookups);
+    assert_eq!(lean::map_u64_get(lookups, &ukeys1k), expected_lookups);
+    assert_eq!(lean::std_u64_get(lookups, &ukeys1k), expected_lookups);
+    assert_eq!(lean::map_strings_insert(&keys10k), n);
+    assert_eq!(lean::std_strings_insert(&keys10k), n);
+    assert_eq!(lean::map_u64_insert(&ukeys10k), n);
+    assert_eq!(lean::std_u64_insert(&ukeys10k), n);
+    assert_eq!(lean::map_strings_count(n, &keys1k), counted(n));
+    assert_eq!(lean::std_strings_count(n, &keys1k), counted(n));
+    assert_eq!(lean::set_insert(&ukeys10k), n);
+    assert_eq!(lean::std_set_insert(&ukeys10k), n);
+    assert_eq!(lean::set_contains(lookups, &ukeys2k), hits);
+    assert_eq!(lean::std_set_contains(lookups, &ukeys2k), hits);
+    assert_eq!(lean::deque_queue(n, 7), queued(n, 7));
+    assert_eq!(lean::array_queue(n, 7), queued(n, 7));
+    assert_eq!(lean::map_strings_list(listings, &keys1k), listed(listings));
+    assert_eq!(lean::map_strings_values(listings, &keys1k), listed(listings));
+    assert_eq!(lean::std_strings_list(listings, &keys1k), listed(listings));
+    assert_eq!(lean::map_strings_list_once(key_map(KEYS)), (0..KEYS as u64).sum::<u64>());
+
+    let mut work = Vec::new();
+    let w = &mut work;
+    bench_loop(w, "Vec UInt64 push, then v[i] sum", LOOP, || (), |()| lean::vec_push_sum(n, 7));
+    bench_loop(w, "Array UInt64 push, then xs[i] sum", LOOP, || (), |()| lean::array_push_sum(n, 7));
+    bench_loop(w, "Vec String 64 x 32 B getD, size", LOOP, || strings64.clone(), |v| lean::vec_strings_get_d(n, v));
+    bench_loop(w, "Array String 64 x 32 B getD, size", LOOP, || (), |()| lean::array_strings_get_d(n, &strings64));
+    bench_loop(w, "String keys 1024 alone (loop, key size)", LOOKUPS, || (), |()| lean::keys_alone(lookups, &keys1k));
+    bench_loop(w, "HashMap String UInt64 1024 getD", LOOKUPS, || (), |()| lean::map_strings_get(lookups, &keys1k));
+    bench_loop(w, "Std.HashMap String UInt64 1024 getD", LOOKUPS, || (), |()| lean::std_strings_get(lookups, &keys1k));
+    bench_loop(w, "HashMap String UInt64 insert from empty", LOOP, || (), |()| lean::map_strings_insert(&keys10k));
+    bench_loop(w, "Std.HashMap String UInt64 insert from empty", LOOP, || (), |()| lean::std_strings_insert(&keys10k));
+    bench_loop(w, "HashMap String UInt64 count (getD, insert)", LOOP, || (), |()| lean::map_strings_count(n, &keys1k));
+    bench_loop(w, "Std.HashMap String UInt64 count (getD, insert)", LOOP, || (), |()| lean::std_strings_count(n, &keys1k));
+    bench_loop(w, "HashMap UInt64 UInt64 1024 getD", LOOKUPS, || (), |()| lean::map_u64_get(lookups, &ukeys1k));
+    bench_loop(w, "Std.HashMap UInt64 UInt64 1024 getD", LOOKUPS, || (), |()| lean::std_u64_get(lookups, &ukeys1k));
+    bench_loop(w, "HashMap UInt64 UInt64 insert from empty", LOOP, || (), |()| lean::map_u64_insert(&ukeys10k));
+    bench_loop(w, "Std.HashMap UInt64 UInt64 insert from empty", LOOP, || (), |()| lean::std_u64_insert(&ukeys10k));
+    bench_loop(w, "HashSet UInt64 insert from empty", LOOP, || (), |()| lean::set_insert(&ukeys10k));
+    bench_loop(w, "Std.HashSet UInt64 insert from empty", LOOP, || (), |()| lean::std_set_insert(&ukeys10k));
+    bench_loop(w, "HashSet UInt64 1024 contains, half hit", LOOKUPS, || (), |()| lean::set_contains(lookups, &ukeys2k));
+    bench_loop(w, "Std.HashSet UInt64 1024 contains, half hit", LOOKUPS, || (), |()| lean::std_set_contains(lookups, &ukeys2k));
+    bench_loop(w, "VecDeque UInt64 64 getD 0, popFront, pushBack", LOOP, || (), |()| lean::deque_queue(n, 7));
+    bench_loop(w, "Array UInt64 64 queue (front index)", LOOP, || (), |()| lean::array_queue(n, 7));
+    let listed_entries = LISTINGS * KEYS;
+    bench_loop(w, "HashMap String UInt64 1024 toArray, sum", listed_entries, || (), |()| lean::map_strings_list(listings, &keys1k));
+    bench_loop(w, "HashMap String UInt64 1024 values, sum", listed_entries, || (), |()| lean::map_strings_values(listings, &keys1k));
+    bench_loop(w, "Std.HashMap String UInt64 1024 fold, sum", listed_entries, || (), |()| lean::std_strings_list(listings, &keys1k));
+    let map1k = key_map(KEYS);
+    bench_loop(w, "HashMap String UInt64 1024 toArray, last use", KEYS, || map1k.clone(), lean::map_strings_list_once);
+
+    // In place or not. The maps that come out are kept until the next batch is made, so that
+    // freeing 65536 strings is not part of the time.
+    let map64k = key_map(65536);
+    let keys16: Vec<String> = (0..16).map(key).collect();
+    let bumped = |map: &HashMap<String, u64>, steps: u64| {
+        let mut map = map.clone();
+        for i in 0..steps as usize {
+            *map.get_mut(&keys16[i % 16]).expect("present") += 1;
+        }
+        map
+    };
+    let bumped_shared = |map: &HashMap<String, u64>, steps: u64| {
+        let sum = (0..steps as usize).fold(0u64, |acc, i| acc.wrapping_add(map[&keys16[i % 16]].wrapping_add(acc)));
+        let mut map = map.clone();
+        map.insert("sum".to_owned(), sum);
+        map
+    };
+    const SHARED_LARGE: usize = 16;
+    let shared_large = SHARED_LARGE as u64;
+    for map in [&map16, &map64k] {
+        assert_eq!(lean::map_bump(n, &keys16, map.clone()), bumped(map, n));
+    }
+    assert_eq!(lean::std_bump(n, &keys16, &map16), bumped(&map16, n));
+    assert_eq!(lean::map_bump_shared(n, &keys16, &map16), bumped_shared(&map16, n));
+    assert_eq!(lean::map_bump_shared(shared_large, &keys16, &map64k), bumped_shared(&map64k, shared_large));
+    assert_eq!(lean::std_bump_shared(n, &keys16, &map16), bumped_shared(&map16, n));
+
+    let mut places = Vec::new();
+    let p = &mut places;
+    let sink = RefCell::new(Vec::new());
+    let keep = |map| sink.borrow_mut().push(map);
+    let made = |map: &HashMap<String, u64>| {
+        sink.borrow_mut().clear();
+        map.clone()
+    };
+    bench_loop(p, "HashMap String UInt64 16, count in place", LOOP, || made(&map16), |m| keep(lean::map_bump(n, &keys16, m)));
+    bench_loop(p, "HashMap String UInt64 65536, count in place", LOOP, || made(&map64k), |m| keep(lean::map_bump(n, &keys16, m)));
+    bench_loop(p, "Std.HashMap String UInt64 16, count in place", LOOP, || made(&map16), |m| keep(lean::std_bump(n, &keys16, m)));
+    bench_loop(p, "HashMap String UInt64 16, old map kept", LOOP, || made(&map16), |m| keep(lean::map_bump_shared(n, &keys16, m)));
+    bench_loop(
+        p,
+        &format!("HashMap String UInt64 65536, old map kept ({SHARED_LARGE} steps)"),
+        SHARED_LARGE,
+        || made(&map64k),
+        |m| keep(lean::map_bump_shared(shared_large, &keys16, m)),
+    );
+    bench_loop(p, "Std.HashMap String UInt64 16, old map kept", LOOP, || made(&map16), |m| keep(lean::std_bump_shared(n, &keys16, m)));
+    drop(sink);
+
     print_rows("case", &rows);
     println!();
     print_rows(&format!("foreign level, per iteration of a {LOOP}-step loop in Lean"), &loops);
+    println!();
+    print_rows("collections, crossing", &crossings);
+    println!();
+    print_rows(
+        &format!("collections, per step in Lean ({LOOP} a call; {LOOKUPS} for 1024; per entry for listings)"),
+        &work,
+    );
+    println!();
+    print_rows(&format!("collections, a count in a map taken and returned, per step of {LOOP}"), &places);
 }
