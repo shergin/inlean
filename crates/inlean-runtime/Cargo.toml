@@ -6,9 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
 # The tests reach Lean through inlean-codegen, a path dev-dependency that cargo drops on
 # publishing, so they cannot build from the package and stay in the repository.
-include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+include = ["src/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 
 [dev-dependencies]
 # For the Lean toolchain the oracle tests run; a dev-dependency cycle is fine for cargo.
