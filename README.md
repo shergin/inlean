@@ -73,6 +73,8 @@ Rust programs already use:
 | --- | --- | --- |
 | `UIntN`, `IntN`, `USize`, `ISize`, `Bool`, `Char`, `Float`, `Float32` | `uN`, `iN`, `usize`, `isize`, `bool`, `char`, `f64`, `f32` | same |
 | `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
+| `BitVec w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
+| `BitVec w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
 | `String` | `impl Into<String>`: a `&str`, or a `String` that is moved in | `String` |
 | `ByteArray`, `FloatArray` | `impl Into<Vec<u8>>`, `impl Into<Vec<f64>>`: a slice, or a `Vec` that is moved in | `Vec<u8>`, `Vec<f64>` |
 | `Array α`, `List α` | `&[T]` | `Vec<T>` |
@@ -81,6 +83,7 @@ Rust programs already use:
 | `Except ε α` | `Result<T, E>` | `Result<T, E>` |
 | `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
+| a type bridged in `Cargo.toml` (see [Your own types](#your-own-types)) | `impl Borrow<T>`: the value or a reference | `T` |
 
 Nested types use the result form, so `Array String` is `&[String]`. Lean names the error type
 of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`. A `String` or `Vec`
@@ -88,7 +91,14 @@ passed by value is moved in without a copy, and a result is moved out when nothi
 still refers to it. Arrays and lists are converted element by element; a map or set is rebuilt
 through Lean's own constructors on each crossing. `inlean::Nat` and `inlean::Int` accept any
 unsigned or signed integer, convert back with `TryFrom`, and print, parse, compare and hash.
-They are not `Send`.
+They are not `Send`. A `Nat` also converts from and to 64-bit limbs, least significant first:
+`Nat::from_limbs(&[u64])`, `nat.to_limbs()`, `Nat::from([u64; N])`, and
+`<[u64; N]>::try_from(&nat)`, which fails with `TooLarge` when the number needs more limbs.
+
+`BitVec` widths other than these are rejected at compile time: a Rust integer or limb array
+of another width would have bit patterns that no such bit vector has. `BitVec 256` is
+`[u64; 4]`, and it crosses by value in both directions, also inside an `Option`, an array, a
+pair, a generated type or a map.
 
 ```rust
 inlean::lean!(r#"
@@ -173,6 +183,57 @@ fn main() {
 }
 ```
 
+### Your own types
+
+A crate can have a type of its own choosing stand for a Lean type everywhere: in signatures
+and in the fields of generated types. The type may come from another crate. Fixed-width
+integer libraries such as `ruint`, `primitive-types` or `ethnum` keep their words as `u64` or
+`u128` limbs, so a 256-bit integer of one of them can be `BitVec 256` with a copy of four
+limbs each way. Implement `inlean::Bridge` on a marker type of the crate, which keeps the
+orphan rule out of the way. `Lean` is the type inlean uses by default, `Rust` the one wanted:
+
+```rust
+pub struct U256Bridge;
+
+impl inlean::Bridge for U256Bridge {
+    type Lean = [u64; 4];
+    type Rust = ruint::aliases::U256;
+    fn to_lean(value: &Self::Rust) -> [u64; 4] { *value.as_limbs() }
+    fn from_lean(limbs: [u64; 4]) -> Self::Rust { ruint::aliases::U256::from_limbs(limbs) }
+}
+
+inlean::lean! {
+    @[export amount_out]
+    def amountOut (amountIn reserveIn reserveOut : BitVec 256) : Option (BitVec 256) :=
+      let a := amountIn.toNat * 997
+      let n := a * reserveOut.toNat
+      let d := reserveIn.toNat * 1000 + a
+      if d == 0 || n >= 2 ^ 256 || d >= 2 ^ 256 then none else some (BitVec.ofNat 256 (n / d))
+}
+
+// amount_out(U256::from(1000u64), &reserve_in, reserve_out) is an Option<U256>
+```
+
+Then name the marker in `Cargo.toml`:
+
+```toml
+[package.metadata.inlean.types]
+"BitVec 256" = "crate::U256Bridge"
+```
+
+The key is the Lean type as written once abbreviations are unfolded, so `abbrev U256 :=
+BitVec 256` is matched by `"BitVec 256"`. The path starts with `crate::` or `::`. A parameter
+of a bridged type takes the value or a reference to it; a result or a field is the type
+itself. A generated type with a bridged field derives only `Clone`, `Debug` and `PartialEq`,
+since nothing more is known about the foreign type. The same works for other Lean types: a
+bridge with `type Lean = inlean::Nat` can make `Nat` a 512-bit integer through
+`Nat::from_limbs` and `<[u64; 8]>::try_from`.
+
+Crossing costs one copy of the limbs, and no allocation for a value below 2^63. Inside Lean a
+`BitVec` is a natural number, so an operation on a value of 2^63 or more makes a heap object:
+the function above takes about 335 ns per call, against about 55 ns for the same formula
+written with checked `ruint` operations (see [DESIGN.md](https://github.com/shergin/inlean/blob/main/DESIGN.md)).
+
 ### Two maps
 
 `Std.HashMap` is Lean's own verified implementation, translated like any other code.
@@ -208,7 +269,7 @@ missing runtime primitive fails to compile and names it. An unsupported boundary
 like this:
 
 ```
-error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
+error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
  --> src/main.rs:3:9
   |
 3 |     def force (t : Thunk UInt32) : UInt32 := t.get
