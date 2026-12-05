@@ -356,3 +356,94 @@ def lookup (k v : Nat) : Option Nat := ((Map.empty : Map Nat Nat).insert k v).ge
 pub mod bitvec {
     inlean::lean_file!("lean/bitvec.lean");
 }
+
+/// `Inlean.UInt` against `BitVec`, checked by `tests/uint.rs`.
+pub mod uint {
+    inlean::lean_file!("lean/uint.lean");
+}
+
+/// Proofs about exported `Inlean.UInt` functions with the library's lemmas: a change to the
+/// statement of a lemma breaks the build here.
+pub mod uint_proofs {
+    inlean::lean!(
+        r#"
+import Inlean
+open Inlean
+
+/-- The output of a constant-product swap with a 0.3% fee, or none when a step overflows. -/
+@[export uip_native_out]
+def nativeOut (amountIn reserveIn reserveOut : UInt256) : Option UInt256 := do
+  let a ← amountIn.checkedMul 997
+  let n ← a.checkedMul reserveOut
+  let d ← (← reserveIn.checkedMul 1000).checkedAdd a
+  n.checkedDiv d
+
+theorem nativeOut_exact {i x y o : UInt256} (h : nativeOut i x y = some o) :
+    o.toNat = i.toNat * 997 * y.toNat / (x.toNat * 1000 + i.toNat * 997) := by
+  simp only [nativeOut, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨a, ha, n, hn, m, hm, d, hd, h⟩ := h
+  have ha := UInt.toNat_of_checkedMul ha
+  have hn := UInt.toNat_of_checkedMul hn
+  have hm := UInt.toNat_of_checkedMul hm
+  have hd := UInt.toNat_of_checkedAdd hd
+  simp only [UInt.checkedDiv] at h
+  split at h
+  · contradiction
+  · cases h
+    rw [UInt.toNat_div, hn, hd, hm, ha]
+    rfl
+
+/-- The difference of two balances, or none when the second is larger. -/
+@[export uip_spend]
+def spend (balance amount : UInt128) : Option UInt128 := balance.checkedSub amount
+
+theorem spend_exact {b a r : UInt128} (h : spend b a = some r) : r.toNat + a.toNat = b.toNat := by
+  obtain ⟨hr, hle⟩ := UInt.toNat_of_checkedSub h
+  omega
+
+/-- A share of a total, computed with the full product. -/
+@[export uip_share]
+def share (amount part total : UInt256) : Option UInt256 := amount.mulDiv part total
+
+theorem share_le {a p t s : UInt256} (h : share a p t = some s) (hp : p ≤ t) : s ≤ a := by
+  obtain ⟨hs, ht⟩ := UInt.toNat_of_mulDiv h
+  rw [UInt.le_iff_toNat_le] at hp ⊢
+  rw [hs]
+  apply Nat.div_le_of_le_mul
+  rw [Nat.mul_comm t.toNat]
+  exact Nat.mul_le_mul_left _ hp
+
+theorem share_lt_bound {a p t s : UInt256} (_ : share a p t = some s) : s.toNat < 2 ^ 256 :=
+  UInt.toNat_lt s
+
+/-- Lemmas that connect the operations to `BitVec`, used by `simp` and directly. -/
+theorem add_comm' (a b : UInt 64) : a + b = b + a := by
+  ext
+  simp [BitVec.add_comm]
+
+theorem xor_self' (a : UInt256) : a ^^^ a = 0 := by
+  ext
+  simp only [UInt.toBitVec_xor, BitVec.xor_self]
+  rfl
+
+theorem shift_zero' (a : UInt128) : a <<< 0 = a ∧ a >>> 0 = a := by
+  constructor <;> ext <;> simp
+
+theorem resize_same (a : UInt 64) : (a.resize 64).toNat = a.toNat := by
+  simp [UInt.toNat]
+
+theorem mod_lt' (a b : UInt 64) (hb : 0 < b.toNat) : (a % b).toNat < b.toNat := by
+  rw [UInt.toNat_mod]
+  exact Nat.mod_lt _ hb
+
+theorem of_toNat (a b : UInt 32) (h : a.toNat = b.toNat) : a = b := UInt.eq_of_toNat_eq h
+
+theorem lt_example : UInt.ofNat 256 3 < UInt.ofNat 256 5 := by
+  rw [UInt.lt_iff_toNat_lt, UInt.toNat_ofNat, UInt.toNat_ofNat]
+  decide
+
+theorem mul_toNat (a b : UInt 64) (h : a.toNat * b.toNat < 2 ^ 64) : (a * b).toNat = a.toNat * b.toNat := by
+  rw [UInt.toNat_mul, Nat.mod_eq_of_lt h]
+"#
+    );
+}
