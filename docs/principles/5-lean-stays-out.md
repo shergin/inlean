@@ -42,7 +42,7 @@ tests run the generated code with nothing of Lean in the process.
 
 ## Spelled today
 
-`inlean-runtime` is about 3,500 lines. Lean objects are not `Send`, because Lean's
+`inlean-runtime` is about 5,400 lines. Lean objects are not `Send`, because Lean's
 reference counts are not atomic; that limits where a `Nat` or an `Int` can go, and is a
 cost of this principle worth revisiting.
 

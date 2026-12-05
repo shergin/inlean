@@ -75,25 +75,43 @@ Rust programs already use:
 | `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
 | `BitVec w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
 | `BitVec w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
-| `String` | `impl Into<String>`: a `&str`, or a `String` that is moved in | `String` |
-| `ByteArray`, `FloatArray` | `impl Into<Vec<u8>>`, `impl Into<Vec<f64>>`: a slice, or a `Vec` that is moved in | `Vec<u8>`, `Vec<f64>` |
-| `Array α`, `List α` | `&[T]` | `Vec<T>` |
-| `Option α` | `Option<T>` | `Option<T>` |
-| `α × β` | `(A, B)` | `(A, B)` |
-| `Except ε α` | `Result<T, E>` | `Result<T, E>` |
-| `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
-| a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
-| a primitive type the crate names in `Cargo.toml` (see [Your own types](#your-own-types)) | `impl Borrow<T>`: the value or a reference | `T` |
+| `String` | `impl Pass<String>` | `String` |
+| `ByteArray`, `FloatArray` | `impl Pass<Vec<u8>>`, `impl Pass<Vec<f64>>` | `Vec<u8>`, `Vec<f64>` |
+| `Array α`, `List α` | `impl Pass<Vec<T>>` | `Vec<T>` |
+| `Option α` | `impl Pass<Option<T>>` | `Option<T>` |
+| `α × β` | `impl Pass<(A, B)>` | `(A, B)` |
+| `Except ε α` | `impl Pass<Result<T, E>>` | `Result<T, E>` |
+| `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `HashMap<K, V>`, `HashSet<K>` |
+| a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
+| a primitive type the crate names in `Cargo.toml` (see [Your own types](#your-own-types)) | `impl Pass<T>` | `T` |
 
-Nested types use the result form, so `Array String` is `&[String]`. Lean names the error type
-of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`. A `String` or `Vec`
-passed by value is moved in without a copy, and a result is moved out when nothing in Lean
-still refers to it. Arrays and lists are converted element by element; a map or set is rebuilt
-through Lean's own constructors on each crossing. `inlean::Nat` and `inlean::Int` accept any
-unsigned or signed integer, convert back with `TryFrom`, and print, parse, compare and hash.
-They are not `Send`. A `Nat` also converts from and to 64-bit limbs, least significant first:
-`Nat::from_limbs(&[u64])`, `nat.to_limbs()`, `Nat::from([u64; N])`, and
-`<[u64; N]>::try_from(&nat)`, which fails with `TooLarge` when the number needs more limbs.
+Nested types use the result form, so `Array (Option String)` is `Vec<Option<String>>`. Lean
+names the error type of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`.
+
+`impl Pass<T>` takes the value or a reference to it. A value of type `T` moves into Lean; a
+`&T` is copied, and the caller keeps its value. It also takes a `Box<T>`, a `&Box<T>`, a
+`&Rc<T>`, a `&Arc<T>` or a `Cow<T>`. For `String` it takes a `&str` or a `Cow<str>`, and for
+`Vec<E>` a `&[E]`, a `&[E; N]`, an `[E; N]` or a `Cow<[E]>`. So `f("text")`, `f(&words)`,
+`f(&[a, b])` and `f(&job)` all work. These forms apply to the argument as a whole, not to what
+it contains: an array of `&str` is not a `Vec<String>`, and is passed as
+`["a", "b"].map(String::from)`.
+
+A `String`, `Vec<u8>` or `Vec<f64>` given by value becomes Lean's string or array without a
+copy, also inside a `Vec`, an `Option`, a tuple, a `Result` or a generated type. A result is
+taken apart the way Lean's own compiled code does it: what nothing else in Lean refers to is
+moved out, and the rest is copied. A string passed by value that Lean returns unchanged comes
+back in the same buffer. An array or list itself is rebuilt element by element in both
+directions, and a map or set is rebuilt through Lean's own constructors on each crossing. A
+`Vec` of 16 strings of 32 bytes goes into Lean and back in about 400 ns by value and 625 ns as
+a slice, on an Apple M1 Pro;
+[DESIGN.md](https://github.com/shergin/inlean/blob/main/DESIGN.md#cost-of-a-crossing) has the
+measurements.
+
+`inlean::Nat` and `inlean::Int` accept any unsigned or signed integer, convert back with
+`TryFrom`, and print, parse, compare and hash. They are not `Send`. A `Nat` also converts from
+and to 64-bit limbs, least significant first: `Nat::from_limbs(&[u64])`, `nat.to_limbs()`,
+`Nat::from([u64; N])`, and `<[u64; N]>::try_from(&nat)`, which fails with `TooLarge` when the
+number needs more limbs.
 
 `BitVec` widths other than these are rejected at compile time: a Rust integer or limb array
 of another width would have bit patterns that no such bit vector has. `BitVec 256` is
@@ -118,7 +136,7 @@ def xorBytes (data : ByteArray) (key : UInt8) : ByteArray := Id.run do
 
 fn main() {
     let words = ["to", "be", "or", "not", "to", "be"].map(String::from);
-    let counts = word_counts(&words);
+    let counts = word_counts(words);                    // the strings are moved in
     println!("{}", counts["to"]);                       // 2
     let secret = xor_bytes(b"hello".to_vec(), 0x2a);    // the Vec is moved in
     println!("{:?}", xor_bytes(secret, 0x2a));          // [104, 101, 108, 108, 111]
@@ -131,7 +149,10 @@ variants. Fields and parameter names are `snake_case`, variants `UpperCamelCase`
 derive `Clone`, `Debug` and `PartialEq`, and also `Eq` and `Hash` when they hold no float and
 no map, so they can be map keys. They keep Lean's doc comments and use `Box` where a type
 contains itself. Type parameters make them generic: `structure Pair (α β : Type)` is
-`Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`.
+`Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`. A type that Lean
+passes as a plain number crosses as that number, with no allocation: an enumeration (an
+inductive type whose constructors have no fields, such as `Priority` below) and a structure
+that Lean represents as its one field, such as a structure of one `UInt64`.
 
 ```rust
 inlean::lean!(r#"
@@ -173,7 +194,7 @@ def parseNat (s : String) : Except ParseError Nat := do
 
 fn main() {
     let job = Job { title: "backup".into(), priority: Priority::High, minutes: 90 };
-    match by_minutes(&[job.clone(), Job { minutes: 30, ..job }]) {
+    match by_minutes([job.clone(), Job { minutes: 30, ..job }]) {
         Tree::Node { left, value, .. } => println!("root {value}, left {left:?}"),
         Tree::Leaf => println!("empty"),
     }
@@ -223,11 +244,23 @@ Then name the marker in `Cargo.toml`:
 
 The key is the Lean type as written once abbreviations are unfolded, so `abbrev U256 :=
 BitVec 256` is matched by `"BitVec 256"`. The path starts with `crate::` or `::`. A parameter
-of a primitive type takes the value or a reference to it; a result or a field is the type
-itself. A generated type with a field of such a type derives only `Clone`, `Debug` and `PartialEq`,
-since nothing more is known about the foreign type. The same works for other Lean types: a
-primitive with `type Lean = inlean::Nat` can make `Nat` a 512-bit integer through
-`Nat::from_limbs` and `<[u64; 8]>::try_from`.
+of a primitive type is `impl Pass<T>` like any other, so it takes the value or a reference to
+it; a result or a field is the type itself. A generated type with a field of such a type
+derives only `Clone`, `Debug` and `PartialEq`, since nothing more is known about the foreign
+type. The same works for other Lean types: a primitive with `type Lean = inlean::Nat` can make
+`Nat` a 512-bit integer through `Nat::from_limbs` and `<[u64; 8]>::try_from`.
+
+`to_lean` converts a value the caller keeps. A value that is given up goes through
+`into_lean(value: Self::Rust) -> Self::Lean`, which by default calls `to_lean`. Implement it
+when the value owns something that can move, such as a buffer: a primitive for `String` whose
+`Rust` type wraps a `String` can hand that `String` over. Either way the `Lean` value then
+moves into Lean without a second copy. The functions must be total, and a value that goes to
+Lean and comes back must be the same value: a proof about the Lean function covers every value
+of its Lean types, and it says something about the Rust type only if every Rust value is one
+of them.
+
+A primitive for a type that Lean passes as a plain number, such as `UInt64` or a structure of
+one `UInt64`, crosses as that number and costs what the number costs.
 
 Crossing costs one copy of the limbs, and no allocation for a value below 2^63. Inside Lean a
 `BitVec` is a natural number, so an operation on a value of 2^63 or more makes a heap object:

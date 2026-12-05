@@ -49,10 +49,11 @@ Works today, end to end:
 - Its own object runtime: reference-counted objects, structures and inductive types,
   closures, lazily initialized constants, arbitrary-precision `Nat` and `Int`, strings and
   arrays. Lean code may use these freely inside, float literals included.
-- At the boundary: `Nat` as `inlean::Nat`, `String` as `&str`/`String`, `Array α` as
-  `&[T]`/`Vec<T>`, `Option α` as `Option<T>`, pairs as tuples, `BitVec w` as an unsigned
-  integer or 64-bit limbs, nested freely; and any Lean type as a Rust type the crate names in
-  its `Cargo.toml`.
+- At the boundary: `Nat` as `inlean::Nat`, `String` as `String`, `Array α` as `Vec<T>`,
+  `Option α` as `Option<T>`, pairs as tuples, `BitVec w` as an unsigned integer or 64-bit
+  limbs, nested freely; and any Lean type as a Rust type the crate names in its `Cargo.toml`.
+  A parameter that may own something is `impl Pass<T>`: the value, which moves into Lean, or a
+  reference, which is copied.
 
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
@@ -249,6 +250,16 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   operation behind every `BitVec` result. The loops index plain slices of limbs, Knuth's
   algorithm estimates each quotient digit with word-sized divisions, and freeing a number
   skips the walk over child objects, since it has none.
+- **Strings, byte arrays, float arrays, arrays and `Inlean.Map` maps are one kind of
+  object**: a header followed by a Rust value, which is a `String`, a `Vec<u8>`, a
+  `Vec<f64>`, a `Vec` of objects or the map. The operations are written once, generic in the
+  value: make an object of a value, borrow the value, make the value exclusive for an update
+  in place (the object itself if nothing else refers to it, a copy otherwise), and take the
+  value out (the value itself if nothing else refers to the object, a copy otherwise). A
+  conversion to Rust is the last of these, which is why a string or a byte array can leave
+  Lean without a copy. The object is allocated like any other: a string or an array object
+  is 32 bytes and comes from the per-thread pool, while a map object is larger than the pool
+  takes and comes from the system allocator.
 - A debug build counts live objects per thread (`live_objects()`), so tests can assert that a
   call leaves nothing behind.
 
@@ -262,40 +273,116 @@ The types in an export's signature are what "seamless" means in practice.
 | `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
 | `BitVec w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
 | `BitVec w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
-| `String` | `impl Into<String>`: a `&str`, or a `String` that is moved in | `String` |
-| `ByteArray`, `FloatArray` | `impl Into<Vec<u8>>`, `impl Into<Vec<f64>>`: a slice, or a `Vec` that is moved in | `Vec<u8>`, `Vec<f64>` |
-| `Array α`, `List α` | `&[T]` | `Vec<T>` |
-| `Option α` | `Option<T>` | `Option<T>` |
-| `α × β` | `(A, B)` | `(A, B)` |
-| `Except ε α` | `Result<T, E>` | `Result<T, E>` |
-| `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
-| a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
-| a primitive type the crate names in `Cargo.toml` | `impl Borrow<T>`: the value or a reference | `T`, the primitive's `Rust` type |
+| `String` | `impl Pass<String>` | `String` |
+| `ByteArray`, `FloatArray` | `impl Pass<Vec<u8>>`, `impl Pass<Vec<f64>>` | `Vec<u8>`, `Vec<f64>` |
+| `Array α`, `List α` | `impl Pass<Vec<T>>` | `Vec<T>` |
+| `Option α` | `impl Pass<Option<T>>` | `Option<T>` |
+| `α × β` | `impl Pass<(A, B)>` | `(A, B)` |
+| `Except ε α` | `impl Pass<Result<T, E>>` | `Result<T, E>` |
+| `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `HashMap<K, V>`, `HashSet<K>` |
+| a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
+| a primitive type the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the primitive's `Rust` type | `T` |
 
-Nested types use the result form (`Array String` is `&[String]`). `Unit` inside another type
-is `()`, so `Except String Unit` is `Result<(), String>`. Lean names the error type of `Except`
-first and Rust names it last; the generated signature follows Rust.
+A parameter follows one rule. A scalar and a `BitVec` word are the Rust type itself, since
+they are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`, since a
+caller has a machine integer more often than the type. Every other type is `impl Pass<T>`,
+where `T` is the type of the result column. Nested types use that form
+(`Array (Option String)` is `Vec<Option<String>>`). `Unit` inside another type is `()`, so
+`Except String Unit` is `Result<(), String>`. Lean names the error type of `Except` first and
+Rust names it last; the generated signature follows Rust.
+
+`inlean::Pass<T>` is public. It is implemented for `T`, which moves into Lean, and for `&T`,
+which is copied. It is also implemented for `Box<T>`, `&Box<T>`, `&Rc<T>`, `&Arc<T>` and
+`Cow<'_, T>`; for `&str` and `Cow<'_, str>` when `T` is `String`; and for `&[E]`, `&[E; N]`,
+`[E; N]` and `Cow<'_, [E]>` when `T` is `Vec<E>`. A call written against a borrowed signature,
+such as `f(&words)`, `f(&[a, b])`, `f("text")` or `f(&job)`, therefore compiles, and passing
+the value is how a caller moves it. The forms apply to the argument as a whole: inside a
+`Vec`, a tuple or an `Option` the elements are the owned type, so an array of `&str` is not a
+`Vec<String>`.
 
 The direction is interoperation with the types Rust programs already use, so several Lean
 types share one Rust type: `Array` and `List` are both `Vec`, and `ByteArray` and
 `Array UInt8` are both `Vec<u8>`. The Rust type therefore does not determine the conversion.
 Generated code names it: a type that implements the runtime's `Codec` trait and mirrors the
-Lean type, such as `codec::Array<codec::List<codec::Plain<Nat>>>`. A generated struct or enum
-comes with such a codec, generic in the codecs of its type arguments.
+Lean type. The codec of a type from Lean's library has the type's name, as in
+`codec::Array<codec::Option<codec::String>>`. A generated struct or enum comes with a codec of
+its own, generic in the codecs of its type arguments.
+
+A `Codec` has the Rust type that owns a value (`Rust`), how Lean passes the type (`Repr`: an
+object, `Obj`, or the unboxed scalar Lean uses for it), and three safe conversions:
+
+- `into_lean(Rust) -> Value<Self>`, for a value that is given up. What can move is moved.
+- `to_lean(&Rust) -> Value<Self>`, for a value that stays with the caller. A copy.
+- `from_lean(Value<Self>) -> Rust`. What nothing else refers to is taken out, the rest copied.
+
+`Value<C>` is a Lean value together with its type and the one reference its holder owns.
+Dropping it releases the reference. That is what makes the conversions safe functions. The
+one unsafe claim at the boundary is `Value::from_raw`, where a wrapper states what the Lean
+function returned. A wrapper whose block uses only scalars makes its result with the safe
+`Value::from_scalar` instead, and has no `unsafe`. A parameter of the form `impl Pass<T>`
+becomes a `Value` through `into_lean` or `to_lean`, chosen by the form of the argument. A
+conversion of a primitive type of the crate may panic; it leaves no Lean object behind, since
+what was made so far is held by `Value`s or a guard and released as the panic unwinds.
 
 What is copied and what is moved:
 
 - A `String`, `Vec<u8>` or `Vec<f64>` given by value becomes the Lean object without a copy,
-  because the runtime keeps exactly that Rust value inside the object. A result is moved out
-  the same way when nothing else in Lean still refers to it.
-- An `Array` or `List` is converted element by element: Lean's compiler assumes that the
-  elements of an `Array` are objects, so a `Vec<u32>` cannot be one as it is.
+  because the runtime keeps exactly that Rust value inside the object (see Objects). This
+  holds at any depth: inside a `Vec`, an `Option`, a pair, a `Result`, a struct or an enum. A
+  value given by reference is copied.
+- A result is taken apart by the rule Lean's own compiled code follows: an object that
+  nothing else in Lean refers to is taken, so its fields and its buffer move out and a string
+  that went in by value comes back in the same buffer; an object that is still shared is
+  copied. A string that Lean holds twice in a result comes back as two `String`s, one of them
+  a copy.
+- An `Array` or `List` itself is rebuilt element by element in both directions: Lean's
+  compiler assumes that the elements of an `Array` are objects, so a `Vec<u32>` cannot be one
+  as it is, and a `List` is one object per element. The elements move as above.
 - A map or set cannot be laid out from outside, since the place of an entry depends on Lean's
   hash of its key. For each map or set type in a signature the driver adds two functions to the
   snippet, from and to an array of entries, built from Lean's own `ofArray` and `toArray`. The
   Rust side converts through them. Keys must be `Eq + Hash` in Rust. Generated types derive
   both unless they hold a float or a map; a key type that cannot be hashed is rejected with a
   message that says so.
+- A type that Lean passes as a scalar crosses as that scalar, with no box: an enumeration (an
+  inductive type whose constructors have no fields), a structure that Lean represents as its
+  one field when that field is a scalar, and a primitive type of the crate whose Lean type is
+  one of these or a scalar. As an element of an array, or a field of a polymorphic type, it
+  is boxed, as Lean boxes it.
+
+### Cost of a crossing
+
+`benches/crossing` (`cargo run --release -p inlean-bench`) times a Lean function that returns
+its argument, so one call is one crossing in and one crossing out, dropping the result
+included. Apple M1 Pro, rustc 1.100 nightly, release build, median nanoseconds per call.
+"Before" is commit c01499e, before parameters took `impl Pass<T>` and values moved at any
+depth.
+
+| Value | Before | Now |
+| --- | --- | --- |
+| `UInt64` | 0.4 | 0.4 |
+| a crate's own type over a structure of one `UInt64` | 14.4 | 0.4 |
+| `String`, 64 bytes, by value | 36.5 | 15.9 |
+| `String`, 64 bytes, as `&str` | 53.1 | 30.8 |
+| `Array String`, 16 strings of 32 bytes, as `&[String]` | 1615 | 625 |
+| the same, as a `Vec<String>` by value | not possible | 401 |
+| a structure of two `String`s and a `UInt32`, by reference | 209 | 79 |
+| the same, by value | not possible | 41 |
+| `Option String`, 64 bytes, by value | 75 | 22 |
+| `ByteArray`, 1024 bytes, by value | 52 | 34 |
+| `ByteArray`, 1024 bytes, as `&[u8]` | 76 | 54 |
+| `BitVec 256` as `[u64; 4]`, above 2^200 | 13 | 14 |
+| a crate's own string type (`Arc<str>`, 64 bytes) | 117 | 68 |
+| `Nat`, 2^100, by reference | 4.2 | 4.2 |
+| `List Nat`, 64 small numbers | 982 | 680 |
+| `Std.HashMap String Nat`, 16 entries | 3900 | 2765 |
+
+Three costs did not change, for reasons outside the conversions:
+
+- A wide integer costs one small object each way, because Lean keeps a `BitVec` as a `Nat`.
+- A list costs one object per element, because that is what a Lean list is.
+- A map or set goes through an array of pairs and Lean's own constructors, because the place
+  of an entry depends on Lean's hash of its key.
 
 ### Wide integers
 
@@ -323,8 +410,8 @@ The codec is `codec::BitVec<W>` over a `Word` type.
 
 A crate can choose the Rust type of a Lean type: any type, from any crate. It implements
 `Primitive` on a marker type of its own, with `type Lean` the type inlean gives the Lean type by
-default, `type Rust` the type wanted, and two safe functions between them, and names the
-marker under `[package.metadata.inlean.types]`:
+default, `type Rust` the type wanted, and safe functions between them, and names the marker
+under `[package.metadata.inlean.types]`:
 
 ```toml
 "BitVec 256" = "crate::U256Primitive"
@@ -334,9 +421,23 @@ The key is the Lean type as written after abbreviations are unfolded; an `abbrev
 BitVec 256` is matched by `"BitVec 256"`. The path must start with `crate::` or `::`, since the expansion is used in modules the manifest knows nothing about.
 Generated code names `<Path as Primitive>::Rust` as the type and `codec::Via<C, Path>` as the
 codec, where `C` is the default codec; `Via` converts through `C` and then the primitive. A
-parameter is `impl Borrow<T>`, so the caller passes the value or a reference. A result and a
-field are `T`. A generated struct or enum with a field of such a type derives `Clone`, `Debug` and `PartialEq` only:
-nothing is known about the foreign type, so `Eq` and `Hash` are not assumed.
+parameter is `impl Pass<T>`, so the caller passes the value or a reference. A result and a
+field are `T`. A generated struct or enum with a field of such a type derives `Clone`,
+`Debug` and `PartialEq` only: nothing is known about the foreign type, so `Eq` and `Hash` are
+not assumed.
+
+The functions are `to_lean(&Rust) -> Lean` for a value that stays with the caller,
+`from_lean(Lean) -> Rust`, and `into_lean(Rust) -> Lean` for a value that is given up. The last
+is optional: by default it calls `to_lean`, and a crate implements it when the value owns
+something that can move, such as a buffer. Either way the `Lean` value is the conversion's own
+and moves into Lean through `C::into_lean`, so it is not copied a second time. The trait's
+documentation states the contract: the functions are total, and a value that goes to Lean and
+comes back is the same value. A function written in Lean is proved for every value of its
+Lean types, and that is only worth something if every Rust value is one of them.
+
+`Via` takes its representation from `C`. A primitive whose Lean type Lean passes as a scalar
+(a fixed-width integer, an enumeration, a structure Lean represents as a scalar field)
+therefore crosses as that scalar, with no object, and costs what the scalar costs.
 
 Why a trait on a marker type, named once in `Cargo.toml`, and not a conversion at each call:
 
@@ -346,7 +447,7 @@ Why a trait on a marker type, named once in `Cargo.toml`, and not a conversion a
   chosen type. A conversion at the call could not reach inside it.
 - **No orphan-rule problem.** A trait implemented by the crate for a third-party type would
   need either the trait or the type to be local. The marker is local, so neither has to be.
-- **No `unsafe` in user code.** The two functions are between Rust values; the object
+- **No `unsafe` in user code.** The functions are between Rust values; the object
   runtime stays behind the default codec.
 
 The same works for any Lean type, not only bit vectors. `Nat` can be a fixed 512-bit integer
@@ -429,15 +530,17 @@ can contain the type again is a `Box`, unless a `Vec` already puts it on the hea
 The driver reports, for every such type, how Lean represents it and where each constructor
 keeps each field (`getCtorLayout`): object slot, word-sized slot, or byte offset in the scalar
 area. The generated conversions follow that layout and cover the special cases: a type whose
-constructors have no fields is a small integer, and a structure with one stored field is
-represented as that field.
+constructors have no fields is a small integer, the number of the constructor, and a
+structure with one stored field is represented as that field. Both cross as Lean passes them:
+an enumeration as that integer, with no object, and such a structure as its field, which is
+an unboxed scalar when the field is one. The codec's `Repr` says which.
 
 A type with type parameters becomes a generic Rust type: `structure Pair (α β : Type)` is
 `Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`. This needs no
 monomorphization, because Lean stores a field of a parameter's type as a boxed object whatever
-the argument is, which is the form `ToLean` produces. Only a structure with a single stored
-field of a parameter's type changes representation with its argument, and the wrapper computes
-that from the instantiated field type.
+the argument is, which is the form `Value::into_object` gives every codec's value. Only a
+structure with a single stored field of a parameter's type changes representation with its
+argument, and the wrapper computes that from the instantiated field type.
 
 Not supported: types with indices or with parameters that are not types (`Vec3 (n : Nat)`),
 types that do not use a parameter in any field, and types with a proof as a field, since a

@@ -34,18 +34,22 @@ of a part of it.
 
 ## Held by
 
-`tests/e2e/tests/boundary.rs`, `types.rs`, `generic.rs`, `maps.rs`, `keys.rs` and
-`except.rs` pass Rust values in and read Lean's results back for every supported type, and
-compare both directions with what Lean itself computes.
+`tests/e2e/tests/boundary.rs`, `types.rs`, `generic.rs`, `maps.rs`, `keys.rs`,
+`except.rs` and `scalars.rs` pass Rust values in and read Lean's results back for every
+supported type, and compare both directions with what Lean itself computes.
+`tests/e2e/tests/moves.rs` checks that a value given up comes back in the same buffers.
 
 ## Spelled today
 
 `Nat` and `Int` are `inlean::Nat` and `inlean::Int`, which convert from and to the machine
-integers. `String`, `ByteArray` and `FloatArray` move. `Array` and `List` are slices in and
-`Vec` out. `Except` is `Result`. `Std.HashMap` and `Std.HashSet` are the `std` collections.
-`BitVec w` is `uN` or `[u64; w/64]`. A crate picks its own type for a Lean type with an
-`inlean::Primitive` named under `[package.metadata.inlean.types]` in its `Cargo.toml`.
-Conversions are the `Codec` types of `inlean-runtime`.
+integers. `Array` and `List` are `Vec`. `Except` is `Result`. `Std.HashMap` and `Std.HashSet`
+are the `std` collections. `BitVec w` is `uN` or `[u64; w/64]`. A parameter that may own
+something is `impl inlean::Pass<T>`, with `T` the Rust type: the value, which moves into
+Lean, or a reference, which is copied. A `String`, `Vec<u8>` or `Vec<f64>` moves without a copy
+at any depth, in both directions. A type Lean passes as a scalar, such as an enumeration,
+crosses as that scalar. A crate picks its own type for a Lean type with an `inlean::Primitive`
+named under `[package.metadata.inlean.types]` in its `Cargo.toml`. Conversions are the `Codec`
+types of `inlean-runtime`.
 
 ---
 
