@@ -65,8 +65,9 @@ Works today, end to end:
   `[package.metadata.inlean.foreign]`, with its Lean definition as a model that only those
   declarations use.
 - Collections: `import Inlean` gives a block Rust's `Vec`, `VecDeque`, `HashMap` and
-  `HashSet`, held as Rust values, with operations that run the standard library's code and
-  models in Lean that proofs use. The trust is inlean's, and the crate names nothing.
+  `HashSet`, held as Rust values, or in an `Arc` with `instantiate ... as Arc`, with
+  operations that run the standard library's code and models in Lean that proofs use. The
+  trust is inlean's, and the crate names nothing.
 
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
@@ -315,6 +316,7 @@ The types in an export's signature are what "seamless" means in practice.
 | a primitive type the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the primitive's `Rust` type | `T` |
 | an opaque type of the block that the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the named Rust type | `T` |
 | `Inlean.Vec α`, `Inlean.VecDeque α`, `Inlean.HashMap κ α`, `Inlean.HashSet κ` | `impl Pass<Vec<T>>`, `impl Pass<VecDeque<T>>`, `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<K>` |
+| the same, instantiated `as Arc` | `impl Pass<Arc<Vec<T>>>` and so on | `Arc<Vec<T>>` and so on |
 
 A parameter follows one rule. A scalar and a `BitVec` word are the Rust type itself, since
 they are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`, since a
@@ -551,6 +553,23 @@ clones it once, 0.5 µs at 16 entries and 119 µs at 4,096, where the same chang
 by value and passed back costs 56 ns. A function that returns a lent value costs what it did
 before lending, since the clone moved from the way in to the way out, and about 5 ns more
 for a value as small as a counter.
+
+Held `as Arc`, a collection costs the same where nothing is shared, and saves the copy where
+something is; median nanoseconds, the plain collection first:
+
+| | Held as itself | Held `as Arc` |
+| --- | --- | --- |
+| a lookup, an insertion, a count in place, per step | 28, 120, 72 | 28, 119, 72 |
+| a function that returns its argument, a map of 4,096 entries by reference | 114,000 | 10 |
+| a read of a row of 1,024 numbers out of a `Vec (Vec UInt64)` | 183 | 43 |
+| `(m, m.insert k v)` over a map of 4,096 entries by reference | 226,000 | 114,000 |
+| the old map kept while it is changed, 65,536 entries | 1,810,000 | 1,820,000 |
+
+A lent map that comes back out is cloned when it is held as itself and is a pointer when it
+is held in an `Arc`. The pair copies the map twice as itself, once for the insertion and
+once to return it, and once in an `Arc`. The last row is what an `Arc` cannot help: a change
+to a map that something else still holds copies the map either way, and only sharing inside
+the map would avoid that.
 
 ### Wide integers
 
@@ -1060,12 +1079,57 @@ command that writes many declarations gets the same error from Lean for each: a 
 without `LawfulBEq` fails every declaration of its `instantiate`. `expand` drops an error with
 the same position and text as one it has kept, so it is reported once per place.
 
+**Holding a collection in an `Arc`.** `instantiate HashMap String UInt64 as Arc` has the Rust
+value that stands for `HashMap String UInt64` in the block be an `Arc<HashMap<String, u64>>`,
+wherever the type occurs: in a signature, in a field of a structure of the block, and as an
+element of another collection. Nothing in Lean changes: the type, its model, its operations
+and every theorem are the ones without `as Arc`. What the `Arc` buys is sharing by pointer: an
+element read out of a collection, a value Lean returns unchanged, and a value both the caller
+and Lean keep are one allocation.
+
+- **The mark.** `Inlean.lean` has `Inlean.Holder`, with one constructor, `arc`, and
+  `Inlean.HeldIn C`, a structure with a `holder`. With `as Arc` the command writes, beside the
+  operations, `def Inlean.Instances.«HashMap String UInt64».held :
+  Inlean.HeldIn (Inlean.HashMap String UInt64) := ⟨.arc⟩`. A holder other than `Arc` is the
+  macro's error "a collection is held `as Arc` or as itself, not as `Rc`". The mark is in the
+  block, not in `Cargo.toml`, because the instantiation is where a block already says which
+  Rust type stands for the Lean type at those element types; the holder is a second word about
+  the same thing. It is per collection type per block, and changes no proof, so it needs no
+  trust.
+- **The driver.** `heldIn` finds the block's declarations whose type is `Inlean.HeldIn C` and
+  whose value is `HeldIn.mk` of a constant, and reports them as `held`, each with the type `C`
+  and the holder's name. The generator reads the list into `Module.held_in`. `map_default`,
+  where the Rust type of a collection is decided, wraps a type found there:
+  `::std::sync::Arc<...>`, with the codec `codec::Opaque<::std::sync::Arc<...>>`. Since every
+  place that names the type goes through `map_default`, a parameter, a result, a field and an
+  element all agree. A type instantiated twice, once with `as Arc`, is held in an `Arc`.
+- **The runtime.** Every function of `collections.rs` is generic over `Slot<T>`, what holds a
+  collection of type `T` in a Lean object, implemented for `T` itself and for `Arc<T>`: `of`
+  makes one, `inner` reads, `inner_mut` gives the collection for a change (for `Arc`,
+  `Arc::make_mut`: in place when the `Arc` is unique, a copy otherwise), and `into_inner` gives
+  it up (`Arc::unwrap_or_clone`). The same generic function runs for both holders, and rustc
+  picks the `Slot` from the type the codec gives. The methods are not named like a
+  collection's: the impl for `T` is a blanket impl, so its methods apply to every value and
+  every reference, and a method named `get` was picked in place of `Vec::get`.
+- **What copies.** A change that cannot change anything does not call `inner_mut`, so it never
+  copies a shared collection: a `set` or a `truncate` past the end, an `append` of an empty
+  `Vec`, a pop from an empty `Vec` or `VecDeque`. A map or a set always does on `insert` and `erase`:
+  its model gives a new shape after every change, and the runtime does not decide which
+  changes leave the table's order as it was. A copy that `make_mut` makes is a clone of the
+  map, which lists its entries in the order of the original, so the soundness argument of the
+  hash map model above covers it.
+- **`Sync`.** `held_types` names the whole Rust type, so the shim of an operation that returns
+  the collection asserts `returned_by_a_trusted_function::<Arc<Vec<u64>>>()`. That is why only
+  `Arc` is offered: an `Rc` is not `Sync`, and a collection an operation returns can be in a
+  constant that every thread reads.
+
 **Stored results.** The driver's output now has a `model` for each bound declaration, and the
 names of parameters that a macro wrote lose the macro's mark. A result stored before this
 version has no `model`, so the format is version 4 (`FORMAT` in `src/lean.rs`), which renames
 every committed result. The name of a committed result does not include the library's text.
 A change to a model, or to the name of a model function, changes what a committed result was
-checked against, so it needs a new format version as well.
+checked against, so it needs a new format version as well. The `held` list that `as Arc` adds
+made the format version 5.
 
 ### Maps
 
@@ -1295,6 +1359,10 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 - A `&str` or a slice passed for a converted type is copied in: a `&str` becomes a new Lean
   string and a `&[T]` a new array. A Lean string or array owns its buffer, so a borrowed one
   cannot stand in for it the way a lent object stands for a held value.
+- Collections are held as themselves or in an `Arc`. Other holders, such as an `Rc` for a
+  block whose values never reach a constant, or a mutex, are not offered.
+- Only a collection can be held in an `Arc`. An element of another type, such as a `String`,
+  is copied on each read; a holder for such elements would need a Lean type to mark.
 - Reading an element of a collection converts it: free for a number, a copy of the bytes for a
   `String`, since the collection holds Rust values and cannot hand out a share of a Lean
   object. `toArray`, `keys`, `values` and `for` convert every element, and `toArray` and `for`
@@ -1394,6 +1462,11 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 - Lean 4.36.0's `lean.h` gives tag 253 to reference cells (`LeanRef`, behind `IO.Ref` and
   `ST.Ref`) and 254 to external objects. The runtime implements no primitive that makes a
   reference cell, so 253 is free for its lent objects.
+- With `as Arc`, the same generic function of `collections.rs` is picked for both holders by
+  the type the codec gives: the shim's call is `collections::vec::push(a0, ...)` either way,
+  with no type named, and rustc takes `Arc<Vec<u64>>` or `Vec<u64>` for the `Slot` from the
+  codec that converted `a0`. A `Vec (Vec UInt64)` with the inner type held in an `Arc`
+  returns, from `getD`, an `Arc` that is `Arc::ptr_eq` to the element the caller passed in.
 - Unstable in proc macros as of rustc 1.100: `Span::join`, `Literal::subspan`, `Diagnostic`,
   tracked paths. Hence token-range spans via a spanned `compile_error!`, and `include_bytes!` to
   track `lean_file!` inputs.

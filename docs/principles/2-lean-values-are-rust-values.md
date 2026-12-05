@@ -58,8 +58,9 @@ in the same way, the Lean definition is its model, and Rust functions of the cra
 Lean declarations are its operations. Such a function receives the Rust types an export
 returns, and `&T` for an argument Lean lends. With `import Inlean`, a block's `Inlean.Vec`,
 `Inlean.VecDeque`, `Inlean.HashMap` and `Inlean.HashSet` are Rust's `Vec`, `VecDeque`,
-`HashMap` and `HashSet` inside Lean as well: the Rust value crosses unconverted, and its
-operations run the standard library's code. Conversions are the `Codec` types of
+`HashMap` and `HashSet` inside Lean as well, or an `Arc` of one where the block instantiates
+it `as Arc`: the Rust value crosses unconverted, and its operations run the standard
+library's code. Conversions are the `Codec` types of
 `inlean-runtime`.
 
 ---

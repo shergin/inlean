@@ -90,6 +90,7 @@ Rust programs already use:
 | an opaque type of the block that the crate names in `Cargo.toml` (see [Opaque types](#opaque-types)) | `impl Pass<T>`, `T` the named Rust type | `T` |
 | a structure or inductive type of the block that the crate names in `Cargo.toml` (see [Foreign types](#foreign-types)) | `impl Pass<T>`, `T` the named Rust type | `T` |
 | `Inlean.Vec α`, `Inlean.VecDeque α`, `Inlean.HashMap κ α`, `Inlean.HashSet κ` (see [Collections](#collections)) | `impl Pass<Vec<T>>`, `impl Pass<VecDeque<T>>`, `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<K>` |
+| the same, instantiated `as Arc` | `impl Pass<Arc<Vec<T>>>` and so on | `Arc<Vec<T>>` and so on |
 
 Nested types use the result form, so `Array (Option String)` is `Vec<Option<String>>`. Lean
 names the error type of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`.
@@ -709,6 +710,69 @@ lent `Vec` is cloned there. An operation that takes a lent collection, such as `
 other forms `impl Pass<Vec<T>>` takes apply too, so `f(&[1, 2, 3])` works for a `Vec UInt32`
 parameter; a slice is copied into a new `Vec`, since there is no `Vec` to lend.
 
+**Held in an `Arc`.** `instantiate HashMap String UInt64 as Arc` has that collection type held
+in an `Arc` in the block: its Rust type is `Arc<HashMap<String, u64>>` wherever it occurs, in a
+parameter (`impl Pass<Arc<HashMap<String, u64>>>`), a result, a field of a structure of the
+block, and as an element of another collection, so with `instantiate Vec UInt64 as Arc` a
+`Vec (Vec UInt64)` is a `Vec<Arc<Vec<u64>>>`. Nothing in Lean changes: the type, its model, its
+operations and every theorem are the same.
+
+```rust
+use std::collections::HashMap;
+use std::sync::Arc;
+
+inlean::lean!(r#"
+import Inlean
+open Inlean
+
+instantiate Vec UInt64 as Arc
+instantiate Vec (Vec UInt64)
+instantiate HashMap String UInt64 as Arc
+
+@[export row]
+def row (rows : Vec (Vec UInt64)) (i : Nat) : Vec UInt64 := rows.getD i {}
+
+@[export with_default]
+def withDefault (prices : HashMap String UInt64) (item : String) : HashMap String UInt64 :=
+  if prices.contains item then prices else prices.insert item 0
+"#);
+
+fn main() {
+    let rows = vec![Arc::new(vec![1, 2, 3]), Arc::new(vec![4])];
+    let first = row(&rows, 0u8);                 // the same `Vec`, by pointer
+    assert!(Arc::ptr_eq(&first, &rows[0]));
+
+    let prices = Arc::new(HashMap::from([("tea".to_owned(), 400)]));
+    let same = with_default(&prices, "tea");    // nothing changed: the same map
+    assert!(Arc::ptr_eq(&same, &prices));
+    let more = with_default(&prices, "milk");   // changed: a copy, `prices` is as it was
+    assert_eq!((prices.len(), more.len()), (1, 2));
+    let at = Arc::as_ptr(&more);
+    let more = with_default(more, "salt");      // given up and unique: changed in place
+    assert_eq!((Arc::as_ptr(&more), more.len()), (at, 3));
+}
+```
+
+A read goes through the pointer, and an element held in an `Arc` is read out of a collection
+as the pointer, not copied. A change goes through `Arc::make_mut`: it is made in place when
+nothing else holds the `Arc`, and on a copy of the collection otherwise, so a caller that keeps
+a clone of the `Arc` keeps the collection as it was. A change that cannot change anything (a
+`set` or `truncate` past the end, an `append` of nothing, a pop from an empty `Vec` or `VecDeque`)
+copies nothing; on a map or a set every `insert` and `erase` counts as a change. A caller
+holds the collection in an `Arc` too: the parameter takes an `Arc`, a `&Arc`, or the other forms
+of `impl Pass<Arc<...>>`, not a bare `HashMap`.
+
+The choice is per collection type per block. `as Arc` on the line of `HashMap String UInt64`
+holds every `HashMap String UInt64` of that block in an `Arc`, and nothing in another block. A
+type instantiated twice, once with `as Arc` and once without, is held in an `Arc`. There is no
+`as Rc`: a collection that an operation returns can end up in a constant that every thread
+reads, so its Rust type must be `Sync`, which an `Rc` is not.
+
+A function that only reads a collection needs neither a copy nor an `Arc`: given by reference,
+the collection is lent. `as Arc` is for a collection that is stored, returned or shared: one
+read out of another collection, one that Lean returns unchanged, and one that the caller and
+Lean both keep, which then share one copy until one of them changes it.
+
 **What can be proved.** `Vec α` and `VecDeque α` are modelled by the array of their elements,
 front to back, in a field `items`. Simp lemmas rewrite each operation to it (`items_push`,
 `items_pop`, `size_eq`, `get?_eq`, `getElem_eq`, `items_set`, `items_append` and the rest), and
@@ -818,14 +882,17 @@ Each of these is a build error:
   declaration written by hand that is exactly the model function is accepted.
 - Compiled code that calls a model function, such as `Vec.Model.size`, directly: Lean's
   "failed to compile definition, consider marking it as 'noncomputable'".
+- A holder other than `Arc`: "a collection is held `as Arc` or as itself, not as `Rc`".
 
 Limits:
 
 - No `Nat` or `Int` inside a collection yet; use a fixed-width integer.
 - Reading an element converts it from the Rust value: nothing to do for a number, a copy of
-  the bytes for a `String`. `toArray`, `keys`, `values` and a `for` loop convert every element,
-  each time. `toArray` and a `for` loop take the collection, so one over a collection that the
-  code uses afterwards copies the collection first.
+  the bytes for a `String`, and a copy of a collection unless its type is held `as Arc`. Only
+  a collection can be held in an `Arc`; a `String` element is copied on each read. `toArray`,
+  `keys`, `values` and a `for` loop convert every element, each time. `toArray` and a `for`
+  loop take the collection, so one over a collection that the code uses afterwards copies the
+  collection first.
 - No operation takes a function: there is no `map`, `filter` or `fold` on a collection. Use
   `toArray` and the operations of `Array`.
 - A collection has no `==`: two collections cannot be compared in Lean, and a collection
@@ -865,10 +932,11 @@ A collection of elements has two forms with the same Rust type: a collection of
 
 - A collection of `import Inlean` crosses as one small object each way, whatever its size. A
   function that takes one by value and returns it changes it in place, and one that is lent a
-  collection and only reads it copies nothing. Inside Lean each
-  operation is a call of Rust's code, reading an element converts it, and only the operations
-  listed above exist. The Rust functions are inlean's trusted code, tested against their
-  models.
+  collection and only reads it copies nothing. Held `as Arc`, a collection that is returned
+  unchanged, kept by the caller, or read out of another collection is shared by its pointer.
+  Inside Lean each operation is a call of Rust's code, reading an element converts it, and
+  only the operations listed above exist. The Rust functions are inlean's trusted code, tested
+  against their models.
 - Lean's own collections are rebuilt at each crossing, element by element or entry by entry: a
   `Vec` of 16 strings takes about 400 ns into Lean and back by value, a `Std.HashMap` of 16
   entries about 2.8 µs. Inside Lean they are Lean's own verified code, with all of Lean's
