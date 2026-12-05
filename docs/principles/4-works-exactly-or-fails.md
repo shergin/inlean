@@ -27,13 +27,13 @@ at the place it applies.
 
 ## On record
 
-Three errors are rustc's, and point at the block as a whole: a Rust type named for an opaque
-or a foreign type that is not `Clone`, a trusted function whose Rust type is not what its
-Lean declaration needs, and a Rust type that a trusted function returns and that is not
-`Sync`. The generator sees the path a crate wrote in `Cargo.toml`, not the type or function
-behind it, so it cannot make these checks itself; it can only write code that fails to
-compile. Each error names the user's type or function, a note of rustc's points at its
-definition, and for `Sync` the names of the trait and the function in the notes say why it
+Three errors are rustc's, and point at the block as a whole: a Rust type named for an opaque or
+a foreign type that is not `Clone`, a trusted function whose Rust type is not what its Lean
+declaration needs, and a Rust type that a trusted function returns, or gives to a Lean function
+it takes, and that is not `Sync`. The generator sees the path a crate wrote in `Cargo.toml`, not
+the type or function behind it, so it cannot make these checks itself; it can only write code
+that fails to compile. Each error names the user's type or function, a note of rustc's points at
+its definition, and for `Sync` the names of the trait and the function in the notes say why it
 is required. An error at the Lean declaration would be better, and needs generated code that
 carries the declaration's position.
 
@@ -56,15 +56,17 @@ function that a bound declaration takes whose type depends on its argument or wh
 result cannot cross, a collection of a type that a bound declaration is generic in, a
 polymorphic export, a key of a map or set of `import Inlean` whose Rust value may not compare as
 the Lean value does, compiled code that looks inside such a collection, a declaration bound to a
-function of inlean's library that is not exactly that function, and any primitive not yet in the
-runtime. A collection used at element types the block does not `instantiate` is Lean's error
-that the instance is missing, with a line added that says what to write; an error Lean gives
-once for each declaration that `instantiate` writes is reported once. A Rust type that is not
-`Clone`, a trusted function of the wrong Rust type, one that takes two type parameters of its
-declaration as one type or asks for a type parameter to be `'static`, and a returned Rust type
-that is not `Sync` are rustc errors at the macro (see *On record*). Whether a trusted function
-computes what its declaration says cannot be checked: it is the crate's stated claim, and each
-export's documentation names the trusted functions it relies on.
+function of inlean's library that is not exactly that function, a declaration bound to a fold of
+that library at a fixed type to accumulate, and any primitive not yet in the runtime. A
+collection used at element types the block does not `instantiate` is Lean's error that the
+instance is missing, with a line added that says what to write; an error Lean gives once for
+each declaration that `instantiate` writes is reported once. A Rust type that is not `Clone`, a
+trusted function of the wrong Rust type, one that takes two type parameters of its declaration
+as one type or asks for a type parameter to be `'static`, and a Rust type that a trusted
+function returns or gives to a Lean function and that is not `Sync` are rustc errors at the
+macro (see *On record*). Whether a trusted function computes what its declaration says cannot be
+checked: it is the crate's stated claim, and each export's documentation names the trusted
+functions it relies on.
 
 ---
 

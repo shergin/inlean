@@ -919,8 +919,11 @@ not `Sync` and then says that the type has to implement the trait, by a bound of
 which is how the reason reaches the user. A value that only arrives through an export's argument
 is never part of a constant, so a type that is not returned by a bound declaration needs no
 `Sync`. A value that a bound declaration's Rust function gives to a Lean function it takes can
-be part of one too, and its type is not checked yet (see Known gaps). `inlean::Nat` and
-`inlean::Int` are `Sync` (see the boundary), so a returned foreign type may hold them.
+be part of one too: the Lean function can return it. So the shim also calls
+`codec::given_to_a_lean_function::<T>()`, with the same bound, for every opaque or foreign Rust
+type that the argument types of such a function can hold, and rustc names that function in its
+notes. `inlean::Nat` and `inlean::Int` are `Sync` (see the boundary), so a returned foreign type
+may hold them.
 
 **Panics.** A trusted function that panics unwinds through the shim and the generated code as
 any Rust panic does. The generated code holds Lean objects as raw pointers with no destructor,
@@ -1492,7 +1495,7 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   model, since no compiled code may use the model; it is tested in Rust alone.
 - Three errors are rustc's and point at the block, not at the Lean declaration: a Rust type
   that is not `Clone`, a trusted function whose Rust type does not match its declaration, and a
-  returned Rust type that is not `Sync`. Pointing at the declaration needs generated code that
+  Rust type that a trusted function returns or gives to a Lean function and that is not `Sync`. Pointing at the declaration needs generated code that
   carries its position, which the token form of a block has and, on stable Rust, the string
   and file forms do not.
 - A foreign type cannot take parameters, so a container of the crate's own, such as a map
@@ -1511,15 +1514,10 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   `String`, since the collection holds Rust values and cannot hand out a share of a Lean
   object. `toArray`, `keys`, `values` and `for` convert every element, and `toArray` and `for`
   take the collection, so over a collection that is used afterwards they copy it first.
-- A Rust value that a trusted function gives to a Lean function it takes is not checked to be
-  `Sync`, though Lean can keep it in a constant that every thread reads, as it can a returned
-  value. `crates/inlean-codegen/tests/functions.rs` holds the failing case
-  (`what_a_callback_receives_must_be_sync`).
-- A declaration of a collection's fold written by hand at a concrete accumulator, which the
-  driver accepts as the operation, does not compile: the shim gives the step the accumulator by
-  reference, and the Rust fold passes it by value
-  (`a_fold_written_by_hand_at_a_fixed_accumulator`). `instantiate` writes the fold generic in
-  the accumulator, which works.
+- A declaration of a collection's fold written by hand has to be generic in what it
+  accumulates, as the one `instantiate` writes is; one at a fixed type is rejected. The shim
+  gives a function's argument by value only for a type the declaration is generic in, and the
+  Rust fold passes its accumulator by value.
 - A Lean function given to Rust gets each element as a Lean value of its own, so a fold by
   callback converts what a listing converts, and costs about as much per element. A map's
   `map` and `find?`, and a `map` that changes the element type, are not built.

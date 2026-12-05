@@ -170,8 +170,10 @@ argument (`(n : Nat) → Fin (n + 1)`), and one that takes or returns a function
 function still takes no function, and is not generic.
 
 A Rust value that the Rust function gives to the closure goes into Lean, and Lean can keep it
-in a constant that every thread reads, as it can a value the function returns. Its type should
-therefore be `Sync`, and unlike a returned type it is not checked yet.
+in a constant that every thread reads, as it can a value the function returns. So its type
+must be `Sync`, as a returned type must be, and rustc reports one that is not at the macro,
+with the notes "required for `Tok` to implement `KeptByLeanForAllThreads`" and "required by a
+bound in `given_to_a_lean_function`".
 
 A call through the closure converts each argument and the result. Lean's closures take every
 argument as an object, so a fixed-width number is boxed, and a string or a structure is copied.

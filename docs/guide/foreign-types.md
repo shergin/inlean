@@ -91,13 +91,16 @@ Each of these rules is a build error when broken:
 - Each type is in the table for its kind: a type declared `opaque` under `opaque`, a type
   with a definition under `foreign`. The message for a name in the wrong table says which
   table it belongs in.
-- A Rust type that a bound declaration returns, alone or inside its result, must be `Sync`.
+- A Rust type that a bound declaration returns, alone or inside its result, must be `Sync`,
+  and so must one that its Rust function gives to a Lean function the declaration takes.
   Lean computes a closed term, such as `Counter.zero.incr`, once and keeps the value for every
-  thread. rustc reports a type that is not, at the macro: "`Rc<()>` cannot be shared between
-  threads safely", with the notes "required for `Handle` to implement
-  `KeptByLeanForAllThreads`" and "required by a bound in `returned_by_a_trusted_function`".
-  An `inlean::Nat` or `inlean::Int` inside it is fine: both are `Sync`. A type that only comes
-  in through an export's arguments has no such rule.
+  thread, and what a Lean function is given can become part of what it returns. rustc reports
+  a type that is not `Sync`, at the macro: "`Rc<()>` cannot be shared between threads
+  safely", with the notes "required for `Handle` to implement `KeptByLeanForAllThreads`" and
+  "required by a bound in `returned_by_a_trusted_function`", or in
+  `given_to_a_lean_function` for a value given to a Lean function. An `inlean::Nat` or
+  `inlean::Int` inside it is fine: both are `Sync`. A type that only comes in through an
+  export's arguments has no such rule.
 - The Rust type is `Clone` and `'static`, as for an opaque type.
 
 Naming a type under `foreign` adds nothing to what is trusted. Without a trusted function, no

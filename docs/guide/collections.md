@@ -346,6 +346,10 @@ Each of these is a build error:
   would not compute what `fakeSize` says; `instantiate` writes the operations of a collection".
   Otherwise a block could have inlean's Rust function run under a model of its own choosing. A
   declaration written by hand that is exactly the model function is accepted.
+- Such a declaration of a fold at a fixed type to accumulate, such as `Nat`: "`k` reaches
+  `sumLen`, which is `Inlean.Vec.Model.foldl` of inlean's library with the type it accumulates
+  fixed; the Rust function is generic in that type, so the declaration takes it as a parameter
+  (`{β : Type}`), as the one that `instantiate` writes does".
 - Compiled code that calls a model function, such as `Vec.Model.size`, directly: Lean's
   "failed to compile definition, consider marking it as 'noncomputable'".
 - A holder other than `Arc`: "a collection is held `as Arc` or as itself, not as `Rc`".

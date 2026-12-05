@@ -20,15 +20,16 @@ generic in; compiled code that builds or takes apart a foreign type; a type name
 table, `opaque` or `foreign`; and a foreign type that the block does not define, that takes
 parameters, or that Lean passes as a number (see [Foreign types](foreign-types.md)). A trusted
 function whose signature does not match its declaration, a trusted function that is not generic
-in each type its declaration is generic in, and a returned type that is not `Sync`, are reported
-by rustc at the macro. Whether a trusted function computes what its declaration says is not
-checked, and cannot be.
+in each type its declaration is generic in, and a type that a trusted function returns, or gives
+to a Lean function it takes, that is not `Sync`, are reported by rustc at the macro. Whether a
+trusted function computes what its declaration says is not checked, and cannot be.
 
 A block that uses the collections of `import Inlean` also fails the build on: a collection used
 at element types it does not `instantiate`, an `instantiate` of the wrong form, a key type
 without `LawfulBEq` or whose Rust value may not compare as the Lean value does, compiled code
-that looks inside a collection or calls a model function, and a declaration bound to a function
-of inlean's library that is not exactly that function (see [Collections](collections.md)).
+that looks inside a collection or calls a model function, a declaration bound to a function of
+inlean's library that is not exactly that function, and one bound to a fold of it at a fixed
+type to accumulate (see [Collections](collections.md)).
 
 `native_decide` and `bv_decide` prove a claim by running compiled code, so a proof that uses
 them trusts Lean's compiler, not only its kernel. That is why accepting them is an opt-in, made
