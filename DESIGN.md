@@ -1150,8 +1150,12 @@ structure HashMap (K V : Type) [BEq K] [Hashable K] where
 it:
 
 - `Shape.initial`, the shape of every map that an `empty` makes;
-- `Shape.next shape step`, the shape after a change that `step` says all about: `(0, k, v)` for
-  `insert k v`, `(1, k)` for `erase k` and `(2, p)` for `filter p`;
+- `Shape.next shape step`, the shape after a change that `step` says all about: a value of
+  `HashMap.Step K V` (`insert k v`, `erase k`, `filter p`) for a map, and of `HashSet.Step K`
+  for a set. Each kind of table has its own type of steps, so that no history gives a set and a
+  map one shape. When the steps were tuples, inserting `(k, v)` into a set of pairs was the
+  same step as inserting `k` and `v` into a map, and Lean could prove that the two list alike,
+  where Rust hashes the pair in one and the key in the other;
 - `Shape.order shape entries : { listed // listed.Perm entries }`, the order in which a map of
   this shape lists `entries`. Its type is all that is known of it: some permutation.
 

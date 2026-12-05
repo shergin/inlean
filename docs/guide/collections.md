@@ -263,6 +263,7 @@ theorem listing_mem (m : HashMap String UInt64) (k : String) (v : UInt64) :
 The `shape` stands for everything else the order depends on, and nothing is known about it.
 Two maps are equal in Lean only if their contents and their shapes are, so no theorem can say
 in what order a map lists its entries, or that two maps with the same entries list them alike.
+The same holds between a set of pairs and a map: their shapes are never equal.
 
 The operations that take a function have simp lemmas too. On a `Vec` and a `VecDeque` they
 rewrite to Lean's own operations on `items`: `foldl_eq`, `any_eq`, `all_eq`, `items_filter`,
