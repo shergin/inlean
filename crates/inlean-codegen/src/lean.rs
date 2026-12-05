@@ -17,7 +17,7 @@ const LIBRARY: &str = include_str!("../lean/Inlean.lean");
 
 /// The version of what is stored about a snippet. A result stored under another version
 /// is not read.
-const FORMAT: &str = "2";
+const FORMAT: &str = "3";
 
 /// The name the snippet's file has in stored results, whatever it was called when Lean ran.
 const SNIPPET_NAME: &str = "snippet.lean";

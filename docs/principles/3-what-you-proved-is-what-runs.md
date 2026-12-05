@@ -3,6 +3,10 @@
 A theorem in a block is checked on every build. The Rust that runs computes what Lean
 computes for the same definition. A Rust caller cannot break an assumption a proof relies on.
 
+A crate can have a Rust function of its own run in place of a Lean declaration. Then the
+second sentence holds for that declaration only if the function is right, and the crate says
+so by name in its `Cargo.toml`. No other code runs in place of a block's Lean code.
+
 ## Why
 
 A proof about one program and an executable built from another is worse than no proof,
@@ -13,7 +17,14 @@ the one that must not lose a conflict.
 
 - Real Lean checks every block. There is no parser or checker of our own.
 - A declaration that depends on `sorry`, or on an axiom outside Lean's standard three,
-  fails the build. So does one whose executed code is not the code the proofs are about.
+  fails the build. So does one whose executed code is not the code the proofs are about,
+  unless the crate's `Cargo.toml` names the Rust function that runs for it.
+- What a crate trusts is written down where a reviewer reads it, one declaration at a time,
+  and the documentation of every exported function names the trusted functions its code
+  can reach. Trust is never implied by what a block says, and never inherited silently.
+- Around a trusted function, everything that can be checked is: the function must take
+  what the Lean declaration passes and return what it returns, and a type that a Rust value
+  stands for is one that no compiled Lean code builds or takes apart.
 - Real Lean is the oracle for everything generated code computes. A primitive, a
   conversion or a translation rule without a test against Lean is not finished.
 - The generated code follows what Lean's compiler produced, step by step, and the runtime
@@ -34,11 +45,40 @@ acceptable for building blocks whose behaviour is well understood and can be tes
 exhaustively against Lean's definition. It is not acceptable for the user's own logic.
 Every trusted piece is listed under *Spelled today*, and each has an oracle test.
 
+A crate can add to the trusted part for itself, and only for itself. A declaration marked
+`@[extern]` has no code for Lean to compile. When the crate's `Cargo.toml` names a Rust
+function for it, that function runs in its place. A proof that mentions the declaration is
+about its Lean definition, which is then a model: the function is trusted to return what
+the model returns for every argument, and to be a function at all, with the same result
+for the same arguments and no effect a caller could observe. It may stop with a panic where
+the model has a value; it may not return a different one. A declaration without a
+definition, written `opaque`, asks for the second only. The same goes for a type of the
+block that a Rust value stands for: its Lean definition is a model, which trusted
+functions alone may use, and the Rust type is trusted to behave as the model says under
+those functions. inlean cannot check any of this, and does not claim to. What a theorem in
+such a crate says is: this holds if every listed function matches its declaration.
+
+This is the user's own logic, trusted, which inlean never does on its own. It is acceptable
+because the decision is the crate's, it is explicit, and it is narrow: one line of
+`Cargo.toml` per declaration, nothing by default, and no way for a block or a dependency
+to add a line. The right use is the one the building blocks above have: a function whose
+behaviour is well understood and that is tested against its model.
+
+A crate's own conversions, written with `Primitive`, are its code as well, and nothing
+checks them either. They are a different thing: no conversion runs in place of Lean code.
+One decides which Lean value a Rust value is when it crosses, and whatever it decides is a
+value of the Lean type, so a function is called with an argument its proofs cover. A wrong
+conversion passes a value the caller did not mean to a function that is still what was
+proved.
+
 ## Not this
 
 - Accepting a block because an earlier, different block was checked.
 - A primitive that is believed correct because it is simple.
 - An escape hatch that lets a caller assert a precondition instead of Lean proving it.
+- A Rust function that runs in place of Lean code without the crate's `Cargo.toml` naming it.
+- A trusted function whose precondition nobody proves. The Lean code that calls a trusted
+  declaration proves what the declaration asks for, as it does for any other.
 
 ## On record
 
@@ -53,21 +93,33 @@ Lean's `#eval` on the same inputs. `crates/inlean-runtime/tests/*_oracle.rs` do 
 for the runtime's primitives. `tests/e2e/tests/ui.rs` holds one failing build for each
 thing the trust policy rejects. Every end-to-end test also asserts that a call leaves no
 live object behind. The runtime's own tests that need no Lean also run under Miri in CI,
-which checks its `unsafe` code for undefined behaviour and leaked memory.
+which checks its `unsafe` code for undefined behaviour and leaked memory. The tests in
+`tests/foreign/tests/` compare each trusted function of their blocks with its model, and
+`crates/inlean-codegen/tests/foreign.rs` holds every rejection around trusted functions and
+foreign types.
 
 ## Spelled today
 
 Trusted, beyond Lean itself: the IR-to-Rust translator (`inlean-codegen`), the runtime
-(`inlean-runtime`: objects, `Nat`, `Int`, strings, arrays, closures), and the conversions
-at the boundary. No standard data structure is implemented with a Rust type at the moment:
-the first two, `Inlean.Map` and `Inlean.UInt`, were removed on 2026-12-04 until foreign
-types exist. `Std.HashMap` is Lean's own verified code, translated like any other. Opaque
-types add nothing to the trusted part: Lean code cannot look inside or make a value of a type
-declared `opaque Name : Type`, so a theorem about it holds for every Rust value that stands
-for it, and the generator refuses a Rust type for any Lean type that is not opaque.
-`bv_decide` and `native_decide` trust Lean's compiler, so they are rejected unless the
-using crate sets `trust-compiler = true` under `[package.metadata.inlean]` in its
-`Cargo.toml`, where a reviewer sees it.
+(`inlean-runtime`: objects, `Nat`, `Int`, strings, arrays, closures), and the conversions at
+the boundary. No standard data structure is implemented with a Rust type at the moment: the
+first two, `Inlean.Map` and `Inlean.UInt`, were removed on 2026-12-04, and none has been
+rebuilt on the foreign types that exist since 2026-12-05. `Std.HashMap` is Lean's own
+verified code, translated like any other. Opaque types add nothing to the trusted part: Lean
+code cannot look inside or make a value of a type declared `opaque Name : Type`, so a
+theorem about it holds for every Rust value that stands for it. What a crate trusts for
+itself is in its `Cargo.toml`: each entry under `[package.metadata.inlean.trusted]` names an
+`@[extern]` declaration and the Rust function that runs for it. An entry under
+`[package.metadata.inlean.foreign]` names a structure or inductive type of a block and the
+Rust type whose values stand for it; like an opaque type it adds no trust until a trusted
+function is bound to it. The generator refuses an `@[extern]` declaration that is not
+listed, a listed declaration that an export reaches and that is not `@[extern]`, and a Rust
+type for a type that compiled code builds or takes apart, which Lean's driver reports from
+the compiler's code before types are erased. Each export's documentation ends with a line
+`Trusted, not checked:` for every listed function it can reach. `bv_decide` and
+`native_decide` trust Lean's compiler, so they are rejected unless the using crate sets
+`trust-compiler = true` under `[package.metadata.inlean]` in its `Cargo.toml`, where a
+reviewer sees it.
 
 ---
 

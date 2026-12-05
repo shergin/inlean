@@ -25,6 +25,18 @@ at the place it applies.
 - An error that points at the macro as a whole, or one produced by rustc about generated
   code the user never saw.
 
+## On record
+
+Three errors are rustc's, and point at the block as a whole: a Rust type named for an opaque
+or a foreign type that is not `Clone`, a trusted function whose Rust type is not what its
+Lean declaration needs, and a Rust type that a trusted function returns and that is not
+`Sync`. The generator sees the path a crate wrote in `Cargo.toml`, not the type or function
+behind it, so it cannot make these checks itself; it can only write code that fails to
+compile. Each error names the user's type or function, a note of rustc's points at its
+definition, and for `Sync` the names of the trait and the function in the notes say why it
+is required. An error at the Lean declaration would be better, and needs generated code that
+carries the declaration's position.
+
 ## Held by
 
 `tests/e2e/tests/ui.rs` and its expected outputs: each rejection, its wording and its
@@ -36,8 +48,16 @@ translator.
 Rejected today, by name: types with parameters that are not types, indexed types, proof
 fields, thunks, IO, map keys that hold a float or a map, map keys that are or hold a type
 the crate names in `Cargo.toml`, opaque types with parameters, an opaque type at the
-boundary that `Cargo.toml` gives no Rust type, a Rust type named for a Lean type that is not
-opaque, and any primitive not yet in the runtime.
+boundary that `Cargo.toml` gives no Rust type, a type named in the wrong table of
+`Cargo.toml`, a foreign type that the block does not define, that takes parameters or that
+Lean passes as a number, compiled code that builds or takes apart a foreign type, an
+`@[extern]` declaration that `Cargo.toml` does not list, a listed declaration that an export
+reaches and that is not `@[extern]`, a polymorphic bound declaration, and any primitive not
+yet in the runtime. A Rust type that is not `Clone`, a trusted function of the wrong Rust
+type, and a returned Rust type that is not `Sync` are rustc errors at the macro (see *On
+record*). Whether a trusted function computes what its declaration says cannot be checked:
+it is the crate's stated claim, and each export's documentation names the trusted functions
+it relies on.
 
 ---
 

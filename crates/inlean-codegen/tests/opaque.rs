@@ -158,18 +158,32 @@ fn an_opaque_type_with_no_rust_type_is_rejected() {
     assert!(messages.iter().any(|m| m.contains("`Url` is an opaque type with no Rust type")), "{messages:#?}");
 }
 
-/// A Rust type may only stand for a type Lean cannot look inside.
+/// A Rust type may only stand for a type Lean cannot look inside. A structure of the block
+/// belongs under `foreign`, and a name the block does not declare `opaque` under neither.
 #[test]
 fn a_rust_type_for_a_type_that_is_not_opaque_is_rejected() {
+    let not_declared = |name: &str| {
+        format!(
+            "a Rust value cannot stand for `{name}`, which Cargo.toml lists under `[package.metadata.inlean.opaque]`: \
+             this block does not declare `{name}` as `opaque {name} : Type`"
+        )
+    };
     let structure = "structure Url where\n  text : String\n@[export k] def k (u : Url) : Url := u";
     let builtin = "@[export k] def k (n : Nat) : Nat := n";
     let definition = "def Url : Type := String\n@[export k] def k (u : Url) : Nat := 1";
-    for (snippet, name) in [(structure, "Url"), (builtin, "Nat"), (definition, "Url")] {
+    let cases = [
+        (
+            structure,
+            "Url",
+            "`Url` is listed under `[package.metadata.inlean.opaque]` in Cargo.toml and is not an opaque type: this block defines it. \
+             To have a Rust value stand for a type with a definition, list it under `[package.metadata.inlean.foreign]`"
+                .to_owned(),
+        ),
+        (builtin, "Nat", not_declared("Nat")),
+        (definition, "Url", not_declared("Url")),
+    ];
+    for (snippet, name, expected) in cases {
         let messages = rejection(snippet, &opaque(&[(name, "crate::Thing")]));
-        let expected = format!(
-            "Cargo.toml names a Rust type for `{name}` under `[package.metadata.inlean.opaque]`, \
-             but this block does not declare `{name}` as `opaque {name} : Type`"
-        );
         assert!(messages.iter().any(|m| m.contains(&expected)), "{snippet}: {messages:#?}");
     }
 }
@@ -184,7 +198,10 @@ fn an_opaque_type_with_a_parameter_is_rejected() {
     // Naming a Rust type for it does not help: only `opaque Name : Type` counts as opaque.
     let messages = rejection(snippet, &opaque(&[("Handle", "crate::Handle")]));
     assert!(
-        messages.iter().any(|m| m.contains("but this block does not declare `Handle` as `opaque Handle : Type`")),
+        messages.iter().any(|m| m.contains(
+            "a Rust value cannot stand for `Handle`, which Cargo.toml lists under `[package.metadata.inlean.opaque]`: \
+             this block does not declare `Handle` as `opaque Handle : Type`"
+        )),
         "{messages:#?}"
     );
 }
@@ -197,8 +214,8 @@ fn an_opaque_type_in_a_higher_universe_is_not_opaque() {
     let messages = rejection(snippet, &Options::default());
     assert!(messages.iter().any(|m| m.contains("takes `u : U`, a type that cannot cross into Rust yet")), "{messages:#?}");
     let messages = rejection(snippet, &opaque(&[("U", "crate::U")]));
-    let expected = "Cargo.toml names a Rust type for `U` under `[package.metadata.inlean.opaque]`, \
-                    but this block does not declare `U` as `opaque U : Type`";
+    let expected = "a Rust value cannot stand for `U`, which Cargo.toml lists under `[package.metadata.inlean.opaque]`: \
+                    this block does not declare `U` as `opaque U : Type`";
     assert!(messages.iter().any(|m| m.contains(expected)), "{messages:#?}");
 }
 

@@ -121,31 +121,142 @@ fn primitive<'a>(ty: &LeanTy, module: &'a Module) -> Option<&'a str> {
     module.primitives.iter().find(|(lean, _)| *lean == name).map(|(_, path)| path.as_str())
 }
 
-/// Whether Lean reports `name` as an opaque type of the snippet: a type it cannot look inside.
-fn is_opaque(name: &str, module: &Module) -> bool {
+const OPAQUE_TABLE: &str = "`[package.metadata.inlean.opaque]`";
+const FOREIGN_TABLE: &str = "`[package.metadata.inlean.foreign]`";
+
+/// The Rust type that `table` of the crate's manifest names for the type `name`.
+fn named<'a>(table: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    table.iter().find(|(lean, _)| lean == name).map(|(_, path)| path.as_str())
+}
+
+/// Whether Lean reports `name` as an opaque type of the snippet: one it cannot look inside.
+fn declared_opaque(name: &str, module: &Module) -> bool {
     module.opaques.iter().any(|opaque| opaque == name)
 }
 
-/// The Rust type the crate names for the opaque type `name`.
-fn opaque_type<'a>(name: &str, module: &'a Module) -> Option<&'a str> {
-    module.opaque_types.iter().find(|(lean, _)| lean == name).map(|(_, path)| path.as_str())
+/// The definition of `name` when it is a foreign type: a type the snippet defines that the
+/// crate has a Rust value stand for. The Lean definition is then a model, which proofs are
+/// about and which only the declarations bound to Rust functions may use: at run time the
+/// object holds the Rust value, not what the definition says.
+fn model<'a>(name: &str, module: &'a Module) -> Option<&'a TypeDef> {
+    named(&module.foreign_types, name)?;
+    module.types.iter().find(|t| t.name == name)
 }
 
-/// What is wrong with the opaque types that `ty` mentions, if anything: one the crate names
-/// no Rust type for, or a Rust type named for a type that is not opaque. The second matters
-/// for more than the message: a Rust value may only stand for a type Lean cannot look inside.
-pub(crate) fn opaque_problem(ty: &LeanTy, module: &Module) -> Option<String> {
+/// The Rust type whose values stand for the type `name`, when Lean carries it and does not
+/// convert it: an opaque type, which Lean cannot look inside, or a foreign type, which the
+/// snippet's compiled code must then not look inside.
+fn held<'a>(name: &str, module: &'a Module) -> Option<&'a str> {
+    if declared_opaque(name, module) {
+        return named(&module.opaque_types, name);
+    }
+    model(name, module)?;
+    named(&module.foreign_types, name)
+}
+
+/// What is wrong with the types that `ty` mentions and that a Rust value is to stand for, if
+/// anything: an opaque type the crate names no Rust type for, or a Rust type named for a
+/// type that a Rust value cannot stand for. The second matters for more than the message: an
+/// object that holds a Rust value must never reach code that takes it for something else.
+pub(crate) fn held_problem(ty: &LeanTy, module: &Module) -> Option<String> {
     let LeanTy::Const(name, args) = ty else { return None };
-    match (is_opaque(name, module), opaque_type(name, module)) {
-        (true, None) => Some(format!(
-            "`{name}` is an opaque type with no Rust type; name one in Cargo.toml, \
-             as `\"{name}\" = \"crate::...\"` under `[package.metadata.inlean.opaque]`"
-        )),
-        (false, Some(_)) => Some(format!(
-            "Cargo.toml names a Rust type for `{name}` under `[package.metadata.inlean.opaque]`, \
-             but this block does not declare `{name}` as `opaque {name} : Type`"
-        )),
-        _ => args.iter().find_map(|arg| opaque_problem(arg, module)),
+    let defined = module.types.iter().find(|t| t.name == *name);
+    let (opaque, foreign) = (named(&module.opaque_types, name), named(&module.foreign_types, name));
+    let cannot = |table: &str| format!("a Rust value cannot stand for `{name}`, which Cargo.toml lists under {table}");
+    if declared_opaque(name, module) {
+        return match (opaque, foreign) {
+            // The tables say what kind of type each name is, and here one says the wrong kind.
+            (_, Some(_)) => Some(format!(
+                "`{name}` is listed under {FOREIGN_TABLE} in Cargo.toml, which is for types with a definition; \
+                 `{name}` is declared `opaque` and belongs under {OPAQUE_TABLE}"
+            )),
+            (None, None) => Some(format!(
+                "`{name}` is an opaque type with no Rust type; name one in Cargo.toml, \
+                 as `\"{name}\" = \"crate::...\"` under {OPAQUE_TABLE}"
+            )),
+            (Some(_), None) => None,
+        };
+    }
+    if opaque.is_some() {
+        return Some(match defined {
+            // Lean code can look inside it, and nothing here says the crate knows that.
+            Some(_) => format!(
+                "`{name}` is listed under {OPAQUE_TABLE} in Cargo.toml and is not an opaque type: this block defines it. \
+                 To have a Rust value stand for a type with a definition, list it under {FOREIGN_TABLE}"
+            ),
+            // A type declared `opaque` in another form, with parameters or outside `Type`, is
+            // not reported as opaque either.
+            None => format!("{}: this block does not declare `{name}` as `opaque {name} : Type`", cannot(OPAQUE_TABLE)),
+        });
+    }
+    if foreign.is_some() {
+        let cannot = cannot(FOREIGN_TABLE);
+        return match defined {
+            None => Some(format!("{cannot}: this block does not define `{name}` as a structure or an inductive type")),
+            Some(def) if !def.params.is_empty() => Some(format!("{cannot}: `{name}` takes parameters")),
+            Some(def) => match def.passed {
+                Some(Ty::Obj | Ty::TObj) => None,
+                // A number is copied without a count and read without a call: an object in
+                // its place would be used after it is freed, or read as the number.
+                passed => Some(format!(
+                    "{cannot}: Lean passes a `{name}` as `{}`, not as an object",
+                    passed.map_or("nothing", Ty::lean_name)
+                )),
+            },
+        };
+    }
+    args.iter().find_map(|arg| held_problem(arg, module))
+}
+
+/// What the code of the export `decl` does that it must not: look inside a type a Rust value
+/// stands for.
+pub(crate) fn inspection_problem(decl: &str, module: &Module) -> Option<String> {
+    let found = module.inspected.iter().find(|i| i.by == decl && model(&i.ty, module).is_some())?;
+    Some(inspection_message(found, decl))
+}
+
+/// The same for code that no export names: the functions the driver adds for the maps and
+/// sets that cross the boundary. The driver adds them for a map that only a model mentions
+/// too, where they are never called.
+pub(crate) fn inspection_elsewhere(module: &Module) -> Option<String> {
+    let (_, maps) = crossing(module);
+    let called = |name: &str| {
+        let Some(decl) = module.decls.iter().find(|d| d.name == name) else { return false };
+        maps.iter().map(|&index| &module.adapters[index]).any(|a| a.of == decl.sym || a.to == decl.sym)
+    };
+    let found = module.inspected.iter().find(|i| called(&i.by) && model(&i.ty, module).is_some())?;
+    Some(inspection_message(found, ""))
+}
+
+fn inspection_message(found: &crate::ir::Inspected, decl: &str) -> String {
+    let ty = &found.ty;
+    let place = if found.decl == decl { String::new() } else { format!(", in `{}`", found.decl) };
+    format!(
+        "looks inside `{ty}`{place}; a Rust value stands for a `{ty}`, so only a declaration bound to a Rust function \
+         (`@[extern]`, listed under `[package.metadata.inlean.trusted]` in Cargo.toml) may build one or take one apart"
+    )
+}
+
+/// The Rust types of the values that a value of type `ty` can hold and that are not
+/// converted: the types the crate names for opaque and foreign types. `seen` stops at a type
+/// of the snippet that is being looked at already.
+pub(crate) fn held_types(ty: &LeanTy, module: &Module, seen: &mut Vec<String>, out: &mut Vec<String>) {
+    let LeanTy::Const(name, args) = ty else { return };
+    if let Some(path) = held(name, module) {
+        if !out.iter().any(|p| p == path) {
+            out.push(path.to_owned());
+        }
+        return;
+    }
+    for arg in args {
+        held_types(arg, module, seen, out);
+    }
+    if seen.contains(name) {
+        return;
+    }
+    seen.push(name.clone());
+    for field in module.types.iter().filter(|t| t.name == *name).flat_map(|t| &t.ctors).flat_map(stored) {
+        held_types(&field.ty, module, seen, out);
     }
 }
 
@@ -230,9 +341,9 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
                 codec: format!("{rt}::codec::Prod<{}, {}>", first.codec, second.codec),
             })
         }
-        (name, 0) if is_opaque(name, cx.module) => {
+        (name, 0) if held(name, cx.module).is_some() => {
             // Nothing is converted: the object holds a value of the Rust type itself.
-            let path = opaque_type(name, cx.module)?;
+            let path = held(name, cx.module)?;
             Some(Mapping { rust: path.to_owned(), codec: format!("{rt}::codec::Opaque<{path}>") })
         }
         (name, count) => {
@@ -284,7 +395,11 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
         ("String" | "ByteArray" | "FloatArray", 0) | ("Array", 1) => (Ty::Obj, Passing::Either),
         ("Std.HashMap", _) | ("Std.HashSet", _) | ("Prod", 2) | ("Except", 2) => (Ty::Obj, Passing::Either),
         ("List", 1) | ("Option", 1) => (Ty::TObj, Passing::Either),
-        (name, 0) if is_opaque(name, module) => (Ty::TObj, Passing::Either),
+        (name, 0) if held(name, module).is_some() => {
+            // An opaque type is passed as an object. A foreign type is passed as Lean says.
+            let passed = module.types.iter().find(|t| t.name == name).and_then(|t| t.passed);
+            (passed.unwrap_or(Ty::TObj), Passing::Either)
+        }
         _ => {
             let def = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len())?;
             (representation(def, args, cx)?, Passing::Either)
@@ -299,7 +414,7 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque types that Cargo.toml gives a Rust type, and Array, List, Option, Except and pairs of these";
+                               BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, and Array, List, Option, Except and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -428,7 +543,7 @@ fn unhashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> Option<&'
     let (name, args) = match ty {
         LeanTy::Param(_) => return None,
         LeanTy::Const(..) if primitive(ty, module).is_some() => return Some(NAMED),
-        LeanTy::Const(name, _) if is_opaque(name, module) => return Some(NAMED),
+        LeanTy::Const(name, _) if held(name, module).is_some() => return Some(NAMED),
         LeanTy::Const(name, args) => (name.as_str(), args),
         _ => return Some("has no Rust type"),
     };
@@ -481,7 +596,7 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
             }
             _ => {}
         }
-        if let Some(problem) = opaque_problem(&field.ty, cx.module) {
+        if let Some(problem) = held_problem(&field.ty, cx.module) {
             return Err(format!("the type `{}` has a field `{} : {}`, but {problem}", def.name, field.name, field.pp));
         }
         let mapping = map(&field.ty, cx, false).ok_or_else(|| {
@@ -580,9 +695,9 @@ fn take(ctor: &CtorDef, fields: &[Field], rt: &str, make: &dyn Fn(Vec<String>) -
 }
 
 /// The Rust definition of one type of the snippet, with its codec.
-fn definition(def: &TypeDef, rt: &str, module: &Module, unique: &str) -> Result<String, String> {
+fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, unique: &str) -> Result<String, String> {
     let name = rust_type_name(def)?;
-    if module.types.iter().filter(|t| rust_type_name(t).as_deref() == Ok(&name)).count() > 1 {
+    if generated.iter().filter(|t| rust_type_name(t).as_deref() == Ok(&name)).count() > 1 {
         return Err(format!("two types of the block would both be the Rust type `{name}`"));
     }
     let cx = Context { rt, module, unique, container: Some(&def.name) };
@@ -784,14 +899,54 @@ fn adapter_codec(index: usize, rt: &str, module: &Module, module_name: &str) -> 
     Ok(out)
 }
 
+/// What of the snippet crosses the boundary: the types that get a Rust definition, and the
+/// map and set types that get a codec, by their place in `module.adapters`. These are the
+/// ones that the signatures of the exports and of the declarations bound to Rust reach. A
+/// type a Rust value stands for gets no definition, and what only its model mentions never
+/// crosses.
+fn crossing(module: &Module) -> (Vec<&TypeDef>, Vec<usize>) {
+    fn visit<'a>(ty: &LeanTy, module: &'a Module, types: &mut Vec<&'a TypeDef>, maps: &mut Vec<usize>) {
+        let LeanTy::Const(name, args) = ty else { return };
+        if let Some(index) = module.adapters.iter().position(|a| a.ty == *ty) {
+            if !maps.contains(&index) {
+                maps.push(index);
+            }
+        }
+        for arg in args {
+            visit(arg, module, types, maps);
+        }
+        if held(name, module).is_some() || types.iter().any(|def| def.name == *name) {
+            return;
+        }
+        let Some(def) = module.types.iter().find(|t| t.name == *name) else { return };
+        types.push(def);
+        for field in def.ctors.iter().flat_map(|ctor| &ctor.fields) {
+            visit(&field.ty, module, types, maps);
+        }
+    }
+    let (mut types, mut maps) = (Vec::new(), Vec::new());
+    let bound = module.bound.iter().filter(|b| module.decl(&b.sym).is_some());
+    for signed in module.exports.iter().chain(bound) {
+        for param in &signed.params {
+            visit(&param.ty, module, &mut types, &mut maps);
+        }
+        visit(&signed.ret, module, &mut types, &mut maps);
+    }
+    // In the order Lean reports them, which is the order of the definitions.
+    let types = module.types.iter().filter(|t| types.iter().any(|def| def.name == t.name)).collect();
+    maps.sort_unstable();
+    (types, maps)
+}
+
 /// The Rust definitions of the snippet's types that exported signatures use, and the codecs
 /// of the map and set types. `module_name` is the hidden module of the snippet's functions.
 pub(crate) fn definitions(module: &Module, rt: &str, module_name: &str) -> Result<String, String> {
     let mut out = String::new();
-    for def in &module.types {
-        out.push_str(&definition(def, rt, module, module_name)?);
+    let (generated, maps) = crossing(module);
+    for def in &generated {
+        out.push_str(&definition(def, &generated, rt, module, module_name)?);
     }
-    for index in 0..module.adapters.len() {
+    for index in maps {
         out.push_str(&adapter_codec(index, rt, module, module_name)?);
     }
     Ok(out)

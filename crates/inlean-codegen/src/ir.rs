@@ -258,6 +258,9 @@ pub struct TypeDef {
     pub name: String,
     /// How Lean represents a value of the type, unless `trivial` says otherwise.
     pub ir: Ty,
+    /// How Lean passes a value of the type, which for a structure it represents as its one
+    /// field is how it passes that field. `None` for a type with parameters.
+    pub passed: Option<Ty>,
     /// The names of its type parameters.
     pub params: Vec<String>,
     /// Declared with `structure`.
@@ -283,6 +286,16 @@ pub struct Adapter {
     pub to: String,
 }
 
+/// Code that can run when `by` does looks inside the type `ty`: it builds a value of it or
+/// takes one apart. `by` is an export or a function the driver added, and `decl` is one
+/// declaration with such code.
+#[derive(Debug, Clone)]
+pub struct Inspected {
+    pub ty: String,
+    pub by: String,
+    pub decl: String,
+}
+
 /// Everything the driver reports about one snippet that elaborated without errors.
 #[derive(Debug, Clone, Default)]
 pub struct Module {
@@ -293,6 +306,11 @@ pub struct Module {
     pub exports: Vec<Export>,
     /// The exported functions and everything they reach, standard library included.
     pub decls: Vec<Decl>,
+    /// The signatures of the snippet's `@[extern]` declarations, which Lean calls and does
+    /// not compile. `export` is the declaration's own name.
+    pub bound: Vec<Export>,
+    /// Which types of the snippet the code of each export looks inside.
+    pub inspected: Vec<Inspected>,
     /// The opaque types of the snippet that exported signatures use, by name: types Lean
     /// cannot look inside, so that a Rust value of any type can stand for one of theirs.
     pub opaques: Vec<String>,
@@ -302,11 +320,24 @@ pub struct Module {
     /// The Rust types the crate names for opaque types: the name of the Lean type and the
     /// path of the Rust type. Not from Lean; empty until the caller sets it.
     pub opaque_types: Vec<(String, String)>,
+    /// The Rust types the crate names for foreign types, which are types the snippet defines:
+    /// the name of the Lean type and the path of the Rust type. Not from Lean; empty until
+    /// the caller sets it.
+    pub foreign_types: Vec<(String, String)>,
+    /// The Rust functions the crate trusts to stand behind `@[extern]` declarations: the
+    /// name of the Lean declaration and the path of the function. Not from Lean; empty until
+    /// the caller sets it.
+    pub trusted: Vec<(String, String)>,
 }
 
 impl Module {
     pub fn decl(&self, sym: &str) -> Option<&Decl> {
         self.decls.iter().find(|d| d.sym == sym)
+    }
+
+    /// The Rust function the crate trusts to stand behind the Lean declaration `name`.
+    pub fn trusted_path(&self, name: &str) -> Option<&str> {
+        self.trusted.iter().find(|(lean, _)| lean == name).map(|(_, path)| path.as_str())
     }
 
     pub fn from_json(json: &Json) -> Result<Module, String> {
@@ -334,7 +365,36 @@ impl Module {
             Some(opaques) => arr(opaques)?.iter().map(string).collect::<Result<_, _>>()?,
             None => Vec::new(),
         };
-        Ok(Module { types, adapters, exports, decls, opaques, primitives: Vec::new(), opaque_types: Vec::new() })
+        let bound = match json.get("bound") {
+            Some(bound) => arr(bound)?.iter().map(parse_export).collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
+        let inspected = match json.get("inspected") {
+            Some(items) => arr(items)?
+                .iter()
+                .map(|i| {
+                    Ok(Inspected {
+                        ty: string(field(i, "type")?)?,
+                        by: string(field(i, "by")?)?,
+                        decl: string(field(i, "in")?)?,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            None => Vec::new(),
+        };
+        Ok(Module {
+            types,
+            adapters,
+            exports,
+            decls,
+            bound,
+            inspected,
+            opaques,
+            primitives: Vec::new(),
+            opaque_types: Vec::new(),
+            foreign_types: Vec::new(),
+            trusted: Vec::new(),
+        })
     }
 }
 
@@ -565,6 +625,10 @@ fn parse_type_def(json: &Json) -> Result<TypeDef, String> {
     Ok(TypeDef {
         name: string(field(json, "name")?)?,
         ir: Ty::parse(field(json, "ir")?)?,
+        passed: match json.get("passed") {
+            Some(passed) if !passed.is_null() => Some(Ty::parse(passed)?),
+            _ => None,
+        },
         params: match json.get("params") {
             Some(params) => arr(params)?.iter().map(string).collect::<Result<_, _>>()?,
             None => Vec::new(),

@@ -9,11 +9,23 @@ Lean's data structures to *be* Rust's, and Rust's are not verified in Lean. Deci
 Lean model it is tested against, is trusted in the same way Lean's own `Array` is. What a
 user proves is still about their own definitions, stated in terms of the model. The line
 is at building blocks with well-understood behaviour: maps, sets, arrays, strings,
-numbers. The user's logic is never trusted, only proved. No such type exists at the moment:
-the first two, `Inlean.Map` and `Inlean.UInt`, were removed on 2026-12-04 until foreign
-types exist. The model of `Inlean.Map` kept insertion order so that the model and the Rust
-map agreed on every operation, iteration included; a trusted type whose model the
-implementation cannot match exactly is not acceptable.
+numbers. inlean never trusts the user's logic on its own; what a crate may choose to trust
+is the next entry. No such type ships at the moment: the first two, `Inlean.Map` and
+`Inlean.UInt`, were removed on 2026-12-04, and the foreign types they waited for now exist.
+The model of `Inlean.Map` kept insertion order so that the model and the Rust map agreed on
+every operation, iteration included; a trusted type whose model the implementation cannot
+match exactly is not acceptable.
+
+**Rust code that exists against proofs about all that runs (1 and 3).** A program has Rust
+that its Lean code needs: a hash from a library, a type that is already written, an
+operation the machine does in one instruction. Translating only Lean code keeps every proof
+whole and leaves that Rust out of reach. Decided 2026-12-05: a crate may bind a Lean
+declaration to a Rust function, and a type of a block to a Rust type, and what it binds is
+trusted, not proved. Principle 3 does not lose, because nothing is trusted that the crate
+did not name: each binding is a line in `Cargo.toml`, a block cannot add one, and each
+exported function's documentation lists the bindings it reaches. Everything checkable
+around a binding is still checked, and a mismatch fails the build. A crate with no binding
+is where it was before.
 
 **Zero setup against a small footprint (1 and 5).** No manual step means that the first
 block to need Lean on a machine without it downloads Lean, which is large. Results committed

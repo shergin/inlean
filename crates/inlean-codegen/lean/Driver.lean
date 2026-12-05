@@ -179,9 +179,18 @@ partial def typeJson (ty : Expr) (params : Array Expr := #[]) : MetaM Json := do
   | .forallE .. => return Json.mkObj [("kind", "fun")]
   | _ => return Json.mkObj [("kind", "other")]
 
-def exportJson (d : IR.Decl) (exportName : Name) : MetaM Json := do
+/--
+Runs `k` on the parameters of `d` and its result type, as its Lean type states them. The type
+is unfolded only as far as it takes to find the parameters: with none to find, the result type
+stays as it is written, so that a type defined as another is still known by its own name.
+-/
+def withSignature (d : IR.Decl) (k : Array Expr → Expr → MetaM α) : MetaM α := do
   let info ← getConstInfo d.name
-  forallBoundedTelescope info.type (some d.params.size) (whnfType := true) fun xs ret => do
+  if d.params.isEmpty then k #[] info.type
+  else forallBoundedTelescope info.type (some d.params.size) (whnfType := true) k
+
+def exportJson (d : IR.Decl) (exportName : Name) : MetaM Json := do
+  withSignature d fun xs ret => do
     let ps ← xs.mapM fun x => do
       let ld ← x.fvarId!.getDecl
       return Json.mkObj [
@@ -263,9 +272,16 @@ def typeDefJson (n : Name) : MetaM Json := do
         ("ctor", Json.arr #[num i.cidx, num i.size, num i.usize, num i.ssize, Json.str i.name.toString]),
         ("arity", num xs.size),
         ("fields", Json.arr fields)]
+  -- How Lean passes a value of the type, which for a structure it represents as its one
+  -- field is how it passes the field. A type with parameters has no single answer.
+  let passed ← if iv.numParams == 0 then
+      pure <| tyJson <| IR.toIRType
+        (← Compiler.LCNF.toImpureType (← Compiler.LCNF.toMonoType (mkConst n)))
+    else pure Json.null
   return Json.mkObj [
     ("name", Json.str n.toString),
     ("ir", tyJson ir),
+    ("passed", passed),
     ("structure", Json.bool (isStructure (← getEnv) n)),
     ("params", ← forallBoundedTelescope iv.type (some iv.numParams) fun ps _ =>
       Json.arr <$> ps.mapM fun p => do return Json.str (← p.fvarId!.getDecl).userName.toString),
@@ -275,8 +291,7 @@ def typeDefJson (n : Name) : MetaM Json := do
 
 /-- The types of the snippet that the signature of `d` mentions, added to `acc`. -/
 def signatureTypes (d : IR.Decl) (acc : Array Name) : MetaM (Array Name) := do
-  let info ← getConstInfo d.name
-  forallBoundedTelescope info.type (some d.params.size) (whnfType := true) fun xs ret => do
+  withSignature d fun xs ret => do
     let acc ← xs.foldlM (fun acc x => do collectTypes (← inferType x) acc) acc
     collectTypes ret acc
 
@@ -296,8 +311,7 @@ partial def collectMaps (ty : Expr) (acc : Array Expr) : MetaM (Array Expr) := d
 def signatureMaps (exported : Array IR.Decl) (names : Array Name) : MetaM (Array Expr) := do
   let mut acc := #[]
   for d in exported do
-    let info ← getConstInfo d.name
-    acc ← forallBoundedTelescope info.type (some d.params.size) (whnfType := true) fun xs ret => do
+    acc ← withSignature d fun xs ret => do
       let acc ← xs.foldlM (fun acc x => do collectMaps (← inferType x) acc) acc
       collectMaps ret acc
   for n in names do
@@ -308,21 +322,34 @@ def signatureMaps (exported : Array IR.Decl) (names : Array Name) : MetaM (Array
   return acc
 
 /--
-The opaque types of the snippet that occur in `ty`, added to `acc`: the constants declared as
-`opaque Name : Type`. Lean has no way to look inside a value of such a type or to make one, so
-compiled code only passes it on, shares it and gives it up. That is what lets the Rust side
-keep a value of a type of its own in the object.
+Whether `n` is an opaque type of the snippet: `opaque n : Type`, or `def n : Type := P.type`
+for a `P` declared as `opaque P : NonemptyType`. The second is how Lean declares a type that is
+known to have a value, which a function without a body needs of the type it returns. Lean has
+no way to look inside a value of either or to make one, so compiled code only passes it on,
+shares it and gives it up. That is what lets the Rust side keep a value of a type of its own
+in the object.
 -/
+def isOpaqueType (n : Name) : MetaM Bool := do
+  let env ← getEnv
+  let local? (n : Name) := (env.getModuleIdxFor? n).isNone
+  if !local? n then return false
+  match env.find? n with
+  | some (.opaqueInfo v) => return (← whnf v.type) == mkSort Level.one
+  | some (.defnInfo v) =>
+    match v.value with
+    | .app (.const ``NonemptyType.type _) (.const p _) =>
+      return v.type == mkSort Level.one && local? p && (env.find? p matches some (.opaqueInfo _))
+    | _ => return false
+  | _ => return false
+
+/-- The opaque types of the snippet that occur in `ty`, added to `acc`. -/
 partial def collectOpaques (ty : Expr) (acc : Array Name) : MetaM (Array Name) := do
   let ty ← whnfR ty
   if ← isProp ty then return acc
   let mut acc := acc
   if let .const n _ := ty then
-    let env ← getEnv
-    if (env.getModuleIdxFor? n).isNone && !acc.contains n then
-      if let some (.opaqueInfo v) := env.find? n then
-        if (← whnf v.type) == mkSort Level.one then
-          acc := acc.push n
+    if !acc.contains n && (← isOpaqueType n) then
+      acc := acc.push n
   for a in ty.getAppArgs do
     if ← isType a then acc ← collectOpaques a acc
   return acc
@@ -331,8 +358,7 @@ partial def collectOpaques (ty : Expr) (acc : Array Name) : MetaM (Array Name) :
 def signatureOpaques (exported : Array IR.Decl) (names : Array Name) : MetaM (Array Name) := do
   let mut acc := #[]
   for d in exported do
-    let info ← getConstInfo d.name
-    acc ← forallBoundedTelescope info.type (some d.params.size) (whnfType := true) fun xs ret => do
+    acc ← withSignature d fun xs ret => do
       let acc ← xs.foldlM (fun acc x => do collectOpaques (← inferType x) acc) acc
       collectOpaques ret acc
   for n in names do
@@ -376,6 +402,107 @@ def mkAdapter (index : Nat) (ty : Expr) : MetaM (Json × Array Name) := do
     ("of", Json.str (symOf ofName)),
     ("to", Json.str (symOf toName))]
   return (json, #[ofName, toName])
+
+/--
+The declarations of the snippet that are `@[extern]`: Lean compiles a call to them and not
+their bodies. The Rust side accepts one only if the crate names a Rust function for it, which
+is then trusted to compute what the declaration says.
+-/
+def boundDecls (env : Environment) : Array IR.Decl :=
+  let names := env.constants.foldStage2
+    (fun acc n _ => if isExtern env n then acc.push n else acc) (#[] : Array Name)
+  (names.qsort fun a b => a.toString < b.toString).filterMap (IR.findEnvDecl env ·)
+
+/-- The inductive type that `n` is a constructor of. -/
+def ctorOf? (env : Environment) (n : Name) : Option Name :=
+  match env.find? n with
+  | some (.ctorInfo v) => some v.induct
+  | _ => none
+
+/--
+The inductive type of the snippet that `n` is declared under, as `T.ctorIdx` and `T.field` are
+under `T`, when `n` is a declaration of the snippet that is not bound to foreign code.
+-/
+def derivedFrom? (env : Environment) (n : Name) : Option Name :=
+  if (env.getModuleIdxFor? n).isSome || isExtern env n then none else go n
+where
+  ours (t : Name) : Bool :=
+    (env.getModuleIdxFor? t).isNone && (env.find? t matches some (.inductInfo _))
+  go : Name → Option Name
+    | .anonymous => none
+    | .str t _ | .num t _ => if ours t then some t else go t
+
+open Compiler.LCNF in
+/--
+What a piece of compiled code does with values of inductive types: the types it builds a value
+of or takes one apart of are added to the set, and the constants it refers to to the array.
+
+This reads the compiler's code as it is before types are erased, where a field access and a
+match still name the type they are of. The final IR does not: there a field access is untyped,
+and for a structure that Lean represents as its one field it is not there at all.
+-/
+partial def scanCode (env : Environment) (c : Code .pure) (acc : NameSet × Array Name) :
+    NameSet × Array Name :=
+  match c with
+  | .let decl k =>
+    let acc := match decl.value with
+      | .proj typeName .. => (acc.1.insert typeName, acc.2)
+      | .const declName _ args =>
+        if declName == ``getObjTagNat then
+          -- Reads from the object which constructor made it. `T.ctorIdx` compiles to this.
+          let types := args.filterMap fun
+            | .type e _ => e.getAppFn.constName?
+            | _ => none
+          (types.foldl (·.insert ·) acc.1, acc.2)
+        else match ctorOf? env declName with
+          | some typeName => (acc.1.insert typeName, acc.2)
+          | none => (acc.1, acc.2.push declName)
+      | _ => acc
+    scanCode env k acc
+  | .fun decl k _ => scanCode env k (scanCode env decl.value acc)
+  | .jp decl k => scanCode env k (scanCode env decl.value acc)
+  | .cases cs =>
+    cs.alts.foldl (fun acc alt => scanCode env alt.getCode acc) (acc.1.insert cs.typeName, acc.2)
+  | _ => acc
+
+/--
+For each root, the types of the snippet that code reachable from it looks inside, each with one
+declaration that does so.
+
+A Rust value may stand for a type only if no compiled code builds a value of the type or takes
+one apart, since the object then holds something Lean's code knows nothing about. The bodies of
+`@[extern]` declarations are not compiled, so they are the one place that may use the type's
+definition. What is reachable is followed through the code as it is after the compiler's first
+phase, before anything is inlined in the later ones, so that nothing compiled is missed.
+-/
+def inspected (env : Environment) (roots : Array Name) : Array Json := Id.run do
+  let state := Compiler.LCNF.baseExt.getState env
+  let mut out := #[]
+  for root in roots do
+    let mut seen : NameSet := {}
+    let mut found : NameSet := {}
+    let mut todo := #[root]
+    while !todo.isEmpty do
+      let n := todo.back!
+      todo := todo.pop
+      if seen.contains n then continue
+      seen := seen.insert n
+      let (types, refs) := match state.find? n with
+        | some d => match d.value with
+          | .code c => scanCode env c ({}, #[])
+          | .extern .. => ({}, #[])
+        -- No code to read. What Lean derives from a type, such as a projection, is inlined
+        -- where it is used and is read there. One that is not is taken to read the type.
+        | none => match derivedFrom? env n with
+          | some t => (({} : NameSet).insert t, #[])
+          | none => ({}, #[])
+      for t in types.toList do
+        if (env.getModuleIdxFor? t).isNone && !found.contains t then
+          found := found.insert t
+          out := out.push <| Json.mkObj [
+            ("type", Json.str t.toString), ("by", Json.str root.toString), ("in", Json.str n.toString)]
+      todo := todo ++ refs.reverse
+  return out
 
 /-- Axioms a build may depend on. Everything else, `sorryAx` included, fails it. -/
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
@@ -437,24 +564,30 @@ unsafe def main (args : List String) : IO UInt32 := do
   let some env := env?
     | finish [("ok", Json.bool false)]; return 0
   let exported := exportedDecls env
+  let bound := boundDecls env
+  -- The declarations whose signatures the Rust side has to convert values for.
+  let signed := exported.map (·.1) ++ bound
   let coreCtx : Core.Context := { fileName := path, fileMap := FileMap.ofString input }
   let coreState : Core.State := { env }
-  let ((exports, types, adapters, opaques, bad, env), _) ← (do
+  let ((exports, bounds, types, adapters, opaques, bad, env), _) ← (do
       let exports ← (exported.mapM fun (d, e) => exportJson d e).run'
+      let bounds ← (bound.mapM fun d => exportJson d d.name).run'
       let (types, adapters, opaques) ← (do
-        let names ← exported.foldlM (fun acc (d, _) => signatureTypes d acc) #[]
-        let maps ← signatureMaps (exported.map (·.1)) names
-        let opaques ← signatureOpaques (exported.map (·.1)) names
+        let names ← signed.foldlM (fun acc d => signatureTypes d acc) #[]
+        let maps ← signatureMaps signed names
+        let opaques ← signatureOpaques signed names
         let adapters ← maps.mapIdxM fun i ty => mkAdapter i ty
         return (← names.mapM typeDefJson, adapters, opaques) : MetaM _).run'
       -- Before the adapters' declarations exist: the policy is about what the user wrote.
       let bad ← violations
-      pure (exports, types, adapters, opaques, bad, ← getEnv) : CoreM _).toIO coreCtx coreState
+      pure (exports, bounds, types, adapters, opaques, bad, ← getEnv) : CoreM _).toIO coreCtx coreState
   let roots := exported.map (·.1.name) ++ adapters.flatMap (·.2)
   let (decls, missing) := closure env roots
   finish [
     ("ok", Json.bool true),
     ("exports", Json.arr exports),
+    ("bound", Json.arr bounds),
+    ("inspected", Json.arr (inspected env roots)),
     ("types", Json.arr types),
     ("adapters", Json.arr (adapters.map (·.1))),
     ("opaques", Json.arr (opaques.map fun n => Json.str n.toString)),

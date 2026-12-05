@@ -105,6 +105,16 @@ pub unsafe fn bytes<'a>(a: Obj) -> &'a [u8] {
     items::<u8>(a)
 }
 
+/// The `Vec` a `ByteArray` holds, for lending it as it is.
+pub unsafe fn held_bytes<'a>(a: Obj) -> &'a Vec<u8> {
+    items(a)
+}
+
+/// The `Vec` a `FloatArray` holds, for lending it as it is.
+pub unsafe fn held_floats<'a>(a: Obj) -> &'a Vec<f64> {
+    items(a)
+}
+
 /// A `FloatArray` that takes over the buffer of `values`.
 pub fn float_array_from_vec(values: Vec<f64>) -> Obj {
     from_vec(values)

@@ -44,6 +44,12 @@ pub trait Repr: Copy {
     /// # Safety
     /// The caller owns the reference.
     unsafe fn release(self);
+
+    /// The same value with a reference of its own.
+    ///
+    /// # Safety
+    /// The value is alive.
+    unsafe fn retain(self) -> Self;
 }
 
 impl Repr for Obj {
@@ -66,6 +72,12 @@ impl Repr for Obj {
     #[inline(always)]
     unsafe fn release(self) {
         dec(self)
+    }
+
+    #[inline(always)]
+    unsafe fn retain(self) -> Obj {
+        inc(self);
+        self
     }
 }
 
@@ -99,6 +111,11 @@ macro_rules! scalar_reprs {
 
             #[inline(always)]
             unsafe fn release(self) {}
+
+            #[inline(always)]
+            unsafe fn retain(self) -> $ty {
+                self
+            }
         }
 
         impl Scalar for $ty {}
@@ -182,6 +199,12 @@ impl<C: Codec> Value<C> {
         Value(C::Repr::share(object), PhantomData)
     }
 
+    /// The same Lean value, with a reference of its own.
+    #[inline(always)]
+    pub fn retain(&self) -> Value<C> {
+        Value(unsafe { self.0.retain() }, PhantomData)
+    }
+
     /// The same value under another codec.
     ///
     /// # Safety
@@ -219,7 +242,35 @@ pub trait Codec: Sized {
     /// A codec whose representation is a scalar must accept every value of that scalar
     /// here, since [`Value::from_scalar`] makes a value of it from any.
     fn from_lean(value: Value<Self>) -> Self::Rust;
+
+    /// Calls `f` with the Rust form of a Lean value that is only lent: the lender keeps its
+    /// reference. This is how a Rust function bound to a Lean declaration receives an argument
+    /// that Lean passes with `@&`.
+    ///
+    /// The default copies the value out for the length of the call. A codec whose Lean object
+    /// holds the Rust value lends that value itself.
+    fn lend<R>(value: &Value<Self>, f: impl FnOnce(&Self::Rust) -> R) -> R {
+        let copy = Self::from_lean(value.retain());
+        f(&copy)
+    }
 }
+
+/// A type whose values Lean may keep in a constant that every thread reads: one that is `Sync`.
+///
+/// The trait and the function below exist for their names, which are what rustc shows when a
+/// type falls short: the type is not `Sync`, it has to be to implement this trait, and the
+/// bound is that of a function named after the reason.
+pub trait KeptByLeanForAllThreads {}
+
+impl<T: Sync> KeptByLeanForAllThreads for T {}
+
+/// States that `T` is the type of a value that a trusted function returns to Lean.
+///
+/// Lean computes a closed term once and keeps the result for all threads. A value of an opaque
+/// or foreign type that a trusted function returns can be part of such a term, so the type must
+/// be `Sync`. A value that only comes in through an argument of an exported function cannot be.
+#[inline(always)]
+pub fn returned_by_a_trusted_function<T: KeptByLeanForAllThreads>() {}
 
 macro_rules! scalars {
     ($($name:ident: $rust:ty as $repr:ty, |$value:ident| $to:expr, |$raw:ident| $from:expr;)*) => {$(
@@ -304,6 +355,12 @@ impl Codec for Nat {
     fn from_lean(value: Value<Nat>) -> crate::Nat {
         unsafe { crate::Nat::from_raw(value.into_raw()) }
     }
+
+    fn lend<R>(value: &Value<Nat>, f: impl FnOnce(&crate::Nat) -> R) -> R {
+        // A `Nat` is the object itself. This one does not own its reference.
+        let nat = std::mem::ManuallyDrop::new(unsafe { crate::Nat::from_raw(value.as_raw()) });
+        f(&nat)
+    }
 }
 
 /// Lean's `Int` as [`crate::Int`], which is the Lean object itself.
@@ -323,6 +380,11 @@ impl Codec for Int {
 
     fn from_lean(value: Value<Int>) -> crate::Int {
         unsafe { crate::Int::from_raw(value.into_raw()) }
+    }
+
+    fn lend<R>(value: &Value<Int>, f: impl FnOnce(&crate::Int) -> R) -> R {
+        let int = std::mem::ManuallyDrop::new(unsafe { crate::Int::from_raw(value.as_raw()) });
+        f(&int)
     }
 }
 
@@ -344,6 +406,10 @@ impl Codec for String {
     fn from_lean(value: Value<String>) -> std::string::String {
         unsafe { crate::string::into_string(value.into_raw()) }
     }
+
+    fn lend<R>(value: &Value<String>, f: impl FnOnce(&std::string::String) -> R) -> R {
+        f(unsafe { crate::string::held_string(value.as_raw()) })
+    }
 }
 
 /// Lean's `ByteArray`. The Lean object holds a `Vec<u8>`, so a value moves both ways.
@@ -364,6 +430,10 @@ impl Codec for ByteArray {
     fn from_lean(value: Value<ByteArray>) -> Vec<u8> {
         unsafe { crate::sarray::byte_array_into_vec(value.into_raw()) }
     }
+
+    fn lend<R>(value: &Value<ByteArray>, f: impl FnOnce(&Vec<u8>) -> R) -> R {
+        f(unsafe { crate::sarray::held_bytes(value.as_raw()) })
+    }
 }
 
 /// Lean's `FloatArray`. The Lean object holds a `Vec<f64>`, so a value moves both ways.
@@ -383,6 +453,10 @@ impl Codec for FloatArray {
 
     fn from_lean(value: Value<FloatArray>) -> Vec<f64> {
         unsafe { crate::sarray::float_array_into_vec(value.into_raw()) }
+    }
+
+    fn lend<R>(value: &Value<FloatArray>, f: impl FnOnce(&Vec<f64>) -> R) -> R {
+        f(unsafe { crate::sarray::held_floats(value.as_raw()) })
     }
 }
 
@@ -748,6 +822,10 @@ impl<T: Clone + 'static> Codec for Opaque<T> {
                 o::external::<T>(value.as_raw()).clone()
             }
         }
+    }
+
+    fn lend<R>(value: &Value<Self>, f: impl FnOnce(&T) -> R) -> R {
+        f(unsafe { o::external::<T>(value.as_raw()) })
     }
 }
 

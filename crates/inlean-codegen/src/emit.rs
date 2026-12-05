@@ -103,16 +103,43 @@ fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> 
         vec![Unsupported { decl, message: format!("cannot be exported: {message}"), range }]
     })?;
     let mut translated: HashMap<&str, Result<String, String>> = HashMap::new();
+    let mut errors = Vec::new();
+    // The functions that stand between the snippet's code and the Rust functions the crate
+    // trusts. They sit beside the snippet's module, where the names of the boundary resolve.
+    let mut shims = String::new();
     for decl in &module.decls {
-        if let DeclKind::Fn(body) = &decl.kind {
-            translated.insert(&decl.sym, FnEmitter::new(module, decl, objects).function(body));
+        match (&decl.kind, module.trusted_path(&decl.name)) {
+            (DeclKind::Fn(body), None) => {
+                translated.insert(&decl.sym, FnEmitter::new(module, decl, objects, module_name).function(body));
+            }
+            (DeclKind::Fn(_), Some(_)) => {
+                // Listing it promises that Rust code runs. Here Lean's own code would.
+                let message = "is listed under `[package.metadata.inlean.trusted]` in Cargo.toml, but it is not \
+                               `@[extern]` in this block, so no Rust function would run for it";
+                translated.insert(&decl.sym, Err(message.to_owned()));
+            }
+            (DeclKind::Extern(_), Some(path)) => match shim(module, decl, path, module_name, runtime) {
+                Ok(code) => {
+                    shims.push_str(&code);
+                    translated.insert(&decl.sym, Ok(String::new()));
+                }
+                Err(message) => {
+                    translated.insert(&decl.sym, Err(message));
+                }
+            },
+            (DeclKind::Extern(_), None) => {}
         }
     }
-    let mut errors = Vec::new();
     let mut wrappers = String::new();
     for export in &module.exports {
         // A signature that cannot cross into Rust is the clearer thing to report.
-        let result = wrapper(module, export, module_name, runtime, objects).and_then(|code| {
+        let checked = wrapper(module, export, module_name, runtime, objects).and_then(|code| {
+            match boundary::inspection_problem(&export.decl, module) {
+                Some(problem) => Err(problem),
+                None => Ok(code),
+            }
+        });
+        let result = checked.and_then(|code| {
             match first_failure(module, &translated, &export.sym) {
                 None => Ok(code),
                 // A constant Lean lifted out of the function is part of the function as written.
@@ -126,6 +153,10 @@ fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> 
             Ok(code) => wrappers.push_str(&code),
             Err(message) => errors.push(Unsupported { decl: export.decl.clone(), message, range: export.range }),
         }
+    }
+    if let Some(problem) = boundary::inspection_elsewhere(module) {
+        let (decl, range) = module.exports.first().map(|e| (e.decl.clone(), e.range)).unwrap_or_default();
+        errors.push(Unsupported { decl, message: format!("needs code at the boundary that {problem}"), range });
     }
     if errors.is_empty() {
         // The driver only reports what the exports reach, so this is for callers that pass
@@ -155,8 +186,156 @@ fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> 
         out.push_str("}\n");
     }
     out.push_str(&definitions);
+    out.push_str(&shims);
     out.push_str(&wrappers);
     Ok(out)
+}
+
+/// The name of the function that stands between the snippet's code and the Rust function
+/// behind `decl`. It carries the name of the snippet's module, which is unique to the block.
+fn shim_name(module_name: &str, decl: &Decl) -> String {
+    format!("{module_name}_{}", decl.sym)
+}
+
+/// The function the snippet's code calls where Lean calls `decl`, a declaration the crate
+/// binds to the Rust function at `path`. It turns Lean's arguments into Rust values, calls
+/// the function, and turns the result into a Lean value.
+///
+/// This is an export read in the other direction, with the same codecs. An argument Lean
+/// gives up arrives as the Rust value. One it only lends, written `@&` in Lean, arrives as a
+/// reference, and where the Lean object holds the Rust value that reference points into it.
+fn shim(module: &Module, decl: &Decl, path: &str, module_name: &str, runtime: &str) -> Result<String, String> {
+    let bound = module.bound.iter().find(|b| b.sym == decl.sym).ok_or("is bound to a Rust function, but Lean did not report its signature")?;
+    if bound.params.len() != decl.params.len() {
+        return Err("does not take its arguments the way its type says; write every argument before the colon".to_owned());
+    }
+    let repr = |ty: Ty| match ty.scalar() {
+        Some(scalar) => scalar.to_owned(),
+        None => format!("{runtime}::Obj"),
+    };
+    let mut params = Vec::new();
+    // What is made before the call: the Rust values of the arguments Lean gives up, and the
+    // Lean values of the ones it lends, which keep their references.
+    let mut before = Vec::new();
+    let mut lent = Vec::new();
+    let mut args = Vec::new();
+    let mut objects = false;
+    for (i, (param, ir)) in bound.params.iter().zip(&decl.params).enumerate() {
+        if let LeanTy::Sort = param.ty {
+            return Err(format!(
+                "is polymorphic (`{} : {}`); a declaration bound to a Rust function has concrete types",
+                param.name, param.pp
+            ));
+        }
+        if matches!(ir.ty, Ty::Erased | Ty::Void) {
+            // A proof: Lean passes nothing for it, and the Rust function has no such parameter.
+            continue;
+        }
+        if let Some(problem) = boundary::held_problem(&param.ty, module) {
+            return Err(format!("takes `{} : {}`, but {problem}", param.name, param.pp));
+        }
+        let surface = surface(&param.ty, runtime, module, module_name).ok_or_else(|| {
+            format!(
+                "takes `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
+                param.name, param.pp
+            )
+        })?;
+        if surface.ir != ir.ty {
+            return Err(format!(
+                "has parameter `{}` of IR type `{}` where `{}` is `{}`",
+                param.name,
+                ir.ty.lean_name(),
+                param.pp,
+                surface.ir.lean_name()
+            ));
+        }
+        let codec = &surface.codec;
+        params.push(format!("x_{i}: {}", repr(ir.ty)));
+        if ir.ty.scalar().is_some() {
+            args.push(format!("<{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::from_scalar(x_{i}))"));
+        } else if ir.borrow {
+            objects = true;
+            before.push(format!("let l{i} = ::core::mem::ManuallyDrop::new({runtime}::Value::<{codec}>::from_raw(x_{i}));"));
+            lent.push((i, codec.clone()));
+            args.push(format!("a{i}"));
+        } else {
+            objects = true;
+            before.push(format!("let a{i} = <{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::from_raw(x_{i}));"));
+            args.push(format!("a{i}"));
+        }
+    }
+    if let Some(problem) = boundary::held_problem(&bound.ret, module) {
+        return Err(format!("returns `{}`, but {problem}", bound.ret_pp));
+    }
+    let result = surface(&bound.ret, runtime, module, module_name).ok_or_else(|| {
+        format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", bound.ret_pp)
+    })?;
+    if result.ir != decl.ret {
+        return Err(format!("returns IR type `{}` where `{}` is `{}`", decl.ret.lean_name(), bound.ret_pp, result.ir.lean_name()));
+    }
+    objects |= decl.ret.scalar().is_none();
+    let codec = &result.codec;
+    let mut call = format!("{path}({})", args.join(", "));
+    for (i, codec) in lent.iter().rev() {
+        call = format!("<{codec} as {runtime}::Codec>::lend(&l{i}, |a{i}| {call})");
+    }
+    // Lean keeps the value of a closed term for every thread. A value the function returns
+    // can be part of one, so the Rust values it holds must be `Sync`.
+    let mut held = Vec::new();
+    boundary::held_types(&bound.ret, module, &mut Vec::new(), &mut held);
+    let mut out = String::new();
+    let _ = writeln!(out, "#[doc = {:?}]", format!(" `{}`, which runs `{path}`: trusted, not checked.", decl.name));
+    let _ = writeln!(out, "#[doc(hidden)]");
+    let _ = writeln!(out, "#[allow(dead_code, non_snake_case, unused_parens, unused_unsafe, unused_variables, clippy::all)]");
+    let qualifier = if objects { "unsafe " } else { "" };
+    let _ = writeln!(out, "{qualifier}fn {}({}) -> {} {{", shim_name(module_name, decl), params.join(", "), repr(decl.ret));
+    for path in &held {
+        let _ = writeln!(out, "    {runtime}::codec::returned_by_a_trusted_function::<{path}>();");
+    }
+    // Lean's code takes a declaration without parameters for a constant: it reads the value
+    // wherever the declaration is named, and never counts a reference to it. So an object is
+    // made once and kept, as for a constant of the snippet's own.
+    let constant = decl.params.is_empty() && decl.ret.scalar().is_none();
+    if constant {
+        let _ = writeln!(out, "    static VALUE: {runtime}::Constant = {runtime}::Constant::new();");
+        let _ = writeln!(out, "    unsafe fn init() -> {runtime}::Obj {{");
+    }
+    // What Lean passes is a value of the parameter's type; the claim is Lean's compiler's.
+    let (open, close) = if objects { ("    unsafe {\n", "    }\n") } else { ("", "") };
+    out.push_str(open);
+    for statement in &before {
+        let _ = writeln!(out, "        {statement}");
+    }
+    let _ = writeln!(out, "        let result = {call};");
+    let _ = writeln!(out, "        <{codec} as {runtime}::Codec>::into_lean(result).into_raw()");
+    out.push_str(close);
+    if constant {
+        let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "    unsafe {{ VALUE.get(init) }}");
+    }
+    let _ = writeln!(out, "}}");
+    Ok(out)
+}
+
+/// The declarations bound to Rust functions that code reachable from `root` calls, each with
+/// the path of its function, by name.
+fn trusted_reached<'a>(module: &'a Module, root: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut found = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut todo = vec![root];
+    while let Some(sym) = todo.pop() {
+        if seen.contains(&sym) {
+            continue;
+        }
+        seen.push(sym);
+        let Some(decl) = module.decl(sym) else { continue };
+        match &decl.kind {
+            DeclKind::Fn(body) => callees(body, &mut todo),
+            DeclKind::Extern(_) => found.extend(module.trusted_path(&decl.name).map(|path| (decl.name.as_str(), path))),
+        }
+    }
+    found.sort();
+    found
 }
 
 fn needs_objects(what: &str) -> String {
@@ -220,6 +399,8 @@ struct FnEmitter<'a> {
     nat_literals: HashMap<Var, String>,
     /// Join points that a `jmp` at the current position may target, with their parameters.
     join_points: Vec<(JoinPoint, &'a [Param])>,
+    /// The name of the snippet's module, which the functions beside it are named after.
+    module_name: &'a str,
 }
 
 /// The suffix of the runtime's accessors for a scalar field of this type.
@@ -236,8 +417,21 @@ fn field_kind(ty: Ty) -> Option<&'static str> {
 }
 
 impl<'a> FnEmitter<'a> {
-    fn new(module: &'a Module, decl: &'a Decl, objects: bool) -> Self {
-        FnEmitter { module, decl, objects, out: String::new(), nat_literals: HashMap::new(), join_points: Vec::new() }
+    fn new(module: &'a Module, decl: &'a Decl, objects: bool, module_name: &'a str) -> Self {
+        FnEmitter {
+            module,
+            decl,
+            objects,
+            out: String::new(),
+            nat_literals: HashMap::new(),
+            join_points: Vec::new(),
+            module_name,
+        }
+    }
+
+    /// Whether `callee` is a declaration that the crate binds to a Rust function.
+    fn is_bound(&self, callee: &Decl) -> bool {
+        matches!(callee.kind, DeclKind::Extern(_)) && self.module.trusted_path(&callee.name).is_some()
     }
 
     /// The Rust type of a variable of IR type `ty`.
@@ -406,6 +600,8 @@ impl<'a> FnEmitter<'a> {
                 let callee = self.module.decl(callee).ok_or_else(|| format!("refers to `{callee}`, which Lean did not report"))?;
                 let arity = callee.params.len();
                 let uniform = callee.params.iter().all(|p| Self::is_object(p.ty)) && Self::is_object(callee.ret);
+                // A declaration bound to a Rust function is never the function of a closure:
+                // Lean makes one of a function of its own that calls the declaration.
                 if !matches!(callee.kind, DeclKind::Fn(_)) || !uniform {
                     return Err(format!("makes a closure of `{}`, which is not a function over objects", callee.name));
                 }
@@ -478,6 +674,20 @@ impl<'a> FnEmitter<'a> {
         }
         let pairs = callee.params.iter().zip(args);
         match &callee.kind {
+            DeclKind::Extern(_) if self.is_bound(callee) => {
+                // The function beside the module is safe only when no object is involved.
+                let scalars = callee.params.iter().all(|p| !Self::is_object(p.ty) || matches!(p.ty, Ty::Erased | Ty::Void))
+                    && !Self::is_object(callee.ret);
+                if !self.objects && !scalars {
+                    return Err(needs_objects(&format!("`{}`", callee.name)));
+                }
+                // As for the runtime's functions: proofs and types are not passed.
+                let rendered = pairs
+                    .filter(|(p, _)| !matches!(p.ty, Ty::Erased | Ty::Void))
+                    .map(|(p, a)| self.arg(*a, p.ty))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!("super::{}({})", shim_name(self.module_name, callee), rendered.join(", ")))
+            }
             DeclKind::Extern(Some(symbol)) => {
                 if let Some(folded) = self.fold_of_nat(symbol, args) {
                     return Ok(folded);
@@ -621,7 +831,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
                 return Err(format!("is polymorphic (`{} : {}`); export it at concrete types", param.name, param.pp));
             }
             ty => {
-                if let Some(problem) = boundary::opaque_problem(ty, module) {
+                if let Some(problem) = boundary::held_problem(ty, module) {
                     return Err(format!("takes `{} : {}`, but {problem}", param.name, param.pp));
                 }
                 surface(ty, runtime, module, module_name).ok_or_else(|| {
@@ -654,7 +864,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
         }
         names.push(name);
     }
-    if let Some(problem) = boundary::opaque_problem(&export.ret, module) {
+    if let Some(problem) = boundary::held_problem(&export.ret, module) {
         return Err(format!("returns `{}`, but {problem}", export.ret_pp));
     }
     let result = surface(&export.ret, runtime, module, module_name).ok_or_else(|| {
@@ -681,6 +891,13 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     }
     let lean_signature = format!(" Lean: `{}{signature} : {}`", export.decl, export.ret_pp);
     let _ = writeln!(out, "#[doc = {lean_signature:?}]");
+    // What a proof about this function rests on beyond Lean, for whoever reads its page.
+    for (i, (lean, path)) in trusted_reached(module, &export.sym).into_iter().enumerate() {
+        if i == 0 {
+            out.push_str("#[doc = \"\"]\n");
+        }
+        let _ = writeln!(out, "#[doc = {:?}]", format!(" Trusted, not checked: `{path}` runs for `{lean}`."));
+    }
     let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe)]");
     let _ = writeln!(out, "pub fn {}({}) -> {} {{", export.export, params.join(", "), result.owned);
     for statement in &prepare {

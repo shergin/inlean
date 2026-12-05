@@ -64,16 +64,30 @@ fn type_def(name: &str, ir: &str, structure: bool, trivial: Option<u32>, ctors: 
 /// An export `f (x : <ty>) : UInt32` whose IR takes a parameter of IR type `ir` and returns 0,
 /// releasing the argument if it is an object.
 fn consumer(ty: &str, ir: &str) -> (String, String) {
+    consumer_of("f", "consume", &lean_ty(ty), ty, ir)
+}
+
+/// The same for the Lean type `ty` (JSON), written `pp`, with `name` for the declaration and
+/// its symbol, and `export` for the Rust function.
+fn consumer_of(name: &str, export: &str, ty: &str, pp: &str, ir: &str) -> (String, String) {
     let export = format!(
-        r#"{{"decl": "f", "sym": "l_f", "export": "consume", "params": [{{"name": "x", "type": {}, "pp": "{ty}"}}], "ret": {}, "retPp": "UInt32", "doc": "", "line": 3, "col": 4, "endLine": 3, "endCol": 5}}"#,
-        lean_ty(ty),
+        r#"{{"decl": "{name}", "sym": "l_{name}", "export": "{export}", "params": [{{"name": "x", "type": {ty}, "pp": "{pp}"}}], "ret": {}, "retPp": "UInt32", "doc": "", "line": 3, "col": 4, "endLine": 3, "endCol": 5}}"#,
         lean_ty("UInt32")
     );
     let release = if matches!(ir, "obj" | "tobj") { r#"["dec", 1, 1, true, false], "# } else { "" };
     let decl = format!(
-        r#"{{"name": "f", "sym": "l_f", "params": [[1, "{ir}", false]], "type": "u32", "body": [{release}["let", 2, "u32", ["num", "0"]], ["ret", 2]]}}"#
+        r#"{{"name": "{name}", "sym": "l_{name}", "params": [[1, "{ir}", false]], "type": "u32", "body": [{release}["let", 2, "u32", ["num", "0"]], ["ret", 2]]}}"#
     );
     (export, decl)
+}
+
+/// A module with an export over each of `used`, Lean types (JSON) that the IR passes as
+/// objects. Only the types that signatures reach get a Rust definition, so a test of several
+/// definitions has an export reach each of them.
+fn module_using_each(types: &[String], used: &[String]) -> Module {
+    let (exports, decls): (Vec<String>, Vec<String>) =
+        used.iter().enumerate().map(|(i, ty)| consumer_of(&format!("f{i}"), &format!("consume_{i}"), ty, "T", "obj")).unzip();
+    module(types, &exports, &decls)
 }
 
 fn module(types: &[String], exports: &[String], decls: &[String]) -> Module {
@@ -234,7 +248,7 @@ fn recursive_fields_are_boxed_unless_in_a_vec() {
         None,
         &[ctor("Rose.rose", 0, 2, 0, 0, &[field("kids", &array_of("Rose"), &object(0)), field("best", &option_rose, &object(1))])],
     );
-    let code = emit_ok(&module_using(&[list, rose], "MyList", "obj"));
+    let code = emit_ok(&module_using_each(&[list, rose], &[lean_ty("MyList"), lean_ty("Rose")]));
     assert!(code.contains("Cons { head: ::inlean_runtime::Nat, tail: ::std::boxed::Box<MyList> }"), "{code}");
     assert!(code.contains("kids: ::std::vec::Vec<Rose>"), "{code}");
     assert!(code.contains("best: ::core::option::Option<::std::boxed::Box<Rose>>"), "{code}");
@@ -416,12 +430,12 @@ fn rejects_field_without_a_rust_counterpart() {
 fn rejects_two_types_with_the_same_rust_name() {
     let a = type_def("A.Point", "obj", true, None, &[ctor("A.Point.mk", 0, 1, 0, 0, &[field("x", &lean_ty("Nat"), &object(0))])]);
     let b = type_def("B.Point", "obj", true, None, &[ctor("B.Point.mk", 0, 1, 0, 0, &[field("x", &lean_ty("Nat"), &object(0))])]);
-    let e = emit_err(&module_using(&[a, b], "A.Point", "obj"));
+    let e = emit_err(&module_using_each(&[a, b], &[lean_ty("A.Point"), lean_ty("B.Point")]));
     assert_eq!(e.message, "cannot be exported: two types of the block would both be the Rust type `Point`");
     // Names that differ only by case conversion collide too: `my_type` and `MyType`.
     let a = type_def("my_type", "obj", true, None, &[ctor("my_type.mk", 0, 1, 0, 0, &[field("x", &lean_ty("Nat"), &object(0))])]);
     let b = type_def("MyType", "obj", true, None, &[ctor("MyType.mk", 0, 1, 0, 0, &[field("x", &lean_ty("Nat"), &object(0))])]);
-    let e = emit_err(&module_using(&[a, b], "MyType", "obj"));
+    let e = emit_err(&module_using_each(&[a, b], &[lean_ty("my_type"), lean_ty("MyType")]));
     assert!(e.message.contains("both be the Rust type `MyType`"), "{}", e.message);
 }
 
@@ -594,7 +608,8 @@ fn eq_and_hash_only_without_floats_or_maps() {
         None,
         &[ctor("Samples.mk", 0, 2, 0, 0, &[field("xs", &lean_ty("FloatArray"), &object(0)), field("n", &lean_ty("Nat"), &object(1))])],
     );
-    let m = module_using(&[plain, floaty, outer, list, pair, float32_array], "Plain", "obj");
+    let used = [lean_ty("Plain"), lean_ty("Outer"), lean_ty("MyList"), pair_ty("UInt32", "String"), lean_ty("Samples")];
+    let m = module_using_each(&[plain, floaty, outer, list, pair, float32_array], &used);
     let code = match emit(&m, "__m", "::inlean_runtime") {
         Ok(code) => code,
         Err(e) => panic!("{e:?}"),

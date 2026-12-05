@@ -56,6 +56,15 @@ pub struct Options {
     /// The Rust types that stand for opaque Lean types: the name of a type a block declares
     /// with `opaque`, and the path of the Rust type whose values Lean carries for it.
     pub opaque: Vec<(String, String)>,
+    /// The Rust types that stand for foreign types: the name of a structure or inductive type
+    /// a block defines, and the path of the Rust type whose values Lean carries for it. The
+    /// Lean definition is then a model: proofs are about it, and only declarations bound to
+    /// Rust functions may use it.
+    pub foreign: Vec<(String, String)>,
+    /// The Rust functions that are trusted to stand behind Lean declarations: the name of a
+    /// declaration a block marks `@[extern]`, and the path of the function that runs in its
+    /// place. Nothing checks that the function computes what the declaration says.
+    pub trusted: Vec<(String, String)>,
 }
 
 /// The parts of a dotted TOML key, where a quoted part may itself contain dots.
@@ -134,10 +143,15 @@ impl Options {
                 let full: Vec<&str> = full.iter().map(String::as_str).collect();
                 match full.as_slice() {
                     ["package", "metadata", "inlean", "trust-compiler"] => options.trust_compiler = value == "true",
-                    ["package", "metadata", "inlean", table @ ("types" | "opaque"), lean] => {
+                    ["package", "metadata", "inlean", table @ ("types" | "opaque" | "foreign" | "trusted"), lean] => {
                         // Lean types are compared as written with single spaces.
                         let lean = lean.split_whitespace().collect::<Vec<_>>().join(" ");
-                        let entries = if *table == "types" { &mut options.types } else { &mut options.opaque };
+                        let entries = match *table {
+                            "types" => &mut options.types,
+                            "opaque" => &mut options.opaque,
+                            "foreign" => &mut options.foreign,
+                            _ => &mut options.trusted,
+                        };
                         entries.push((lean, unquote(value)));
                     }
                     _ => {}
@@ -158,6 +172,23 @@ impl Options {
                 return Err(format!(
                     "Cargo.toml gives `{path}` as the Rust type for `{lean}`; \
                      write the path of a type that implements `inlean::Primitive`, starting with `crate::` or `::`"
+                ));
+            }
+        }
+        for (lean, path) in &self.foreign {
+            if !rooted(path) {
+                return Err(format!(
+                    "Cargo.toml gives `{path}` as the Rust type for the foreign type `{lean}`; \
+                     write the path of the type, starting with `crate::` or `::` \
+                     (name a generic type such as `Arc<T>` through a type alias of the crate)"
+                ));
+            }
+        }
+        for (lean, path) in &self.trusted {
+            if !rooted(path) {
+                return Err(format!(
+                    "Cargo.toml gives `{path}` as the Rust function trusted for `{lean}`; \
+                     write the path of the function, starting with `crate::` or `::`"
                 ));
             }
         }
@@ -189,7 +220,11 @@ fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
         "axiom" => format!("`{decl}` depends on the axiom `{detail}`; only `propext`, `Classical.choice` and `Quot.sound` are accepted"),
         "unsafe" => format!("`{decl}` is `unsafe`"),
         "implemented_by" => format!("`{decl}` is `@[implemented_by {detail}]`: what would run is not what the proofs are about"),
-        "extern" => format!("`{decl}` is `@[extern]`: there is no Lean code to translate"),
+        "extern" => format!(
+            "`{decl}` is `@[extern]`: there is no Lean code to translate. To have a Rust function run in its place, \
+             name the function in Cargo.toml, as `\"{decl}\" = \"crate::...\"` under `[package.metadata.inlean.trusted]`; \
+             nothing then checks that it computes what `{decl}` says"
+        ),
         "init" => format!("`{decl}` is an initializer, which cannot run in generated Rust"),
         other => format!("`{decl}` is not accepted ({other})"),
     }
@@ -233,6 +268,10 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options
         if options.trust_compiler && field(v, "kind") == "axiom" && field(v, "detail").contains("._native.") {
             continue;
         }
+        // A declaration the crate names a Rust function for is one it chose to trust.
+        if field(v, "kind") == "extern" && options.trusted.iter().any(|(lean, _)| *lean == decl) {
+            continue;
+        }
         let message = violation_message(&decl, &field(v, "kind"), &field(v, "detail"));
         // A proof can use many generated axioms; one message per declaration says it all.
         if errors.iter().any(|e: &Diagnostic| e.message == message) {
@@ -257,10 +296,13 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options
     // with a large stack makes deep nesting a non-issue, whatever stack the caller runs on.
     let (module_name, runtime) = (module_name.to_owned(), runtime.to_owned());
     let (primitives, opaque_types) = (options.types.clone(), options.opaque.clone());
+    let (foreign_types, trusted) = (options.foreign.clone(), options.trusted.clone());
     let translate = move || {
         let mut module = ir::Module::from_json(&report.result).map_err(|e| format!("cannot read Lean's output: {e}"))?;
         module.primitives = primitives;
         module.opaque_types = opaque_types;
+        module.foreign_types = foreign_types;
+        module.trusted = trusted;
         Ok(emit::emit(&module, &module_name, &runtime))
     };
     let translated: Result<_, String> = std::thread::Builder::new()

@@ -43,6 +43,11 @@ pub unsafe fn text<'a>(s: Obj) -> &'a str {
     held::<String>(s)
 }
 
+/// The `String` a string object holds, for lending it as it is.
+pub unsafe fn held_string<'a>(s: Obj) -> &'a String {
+    held(s)
+}
+
 /// The text of a string the caller owns, for changing in place: `s` itself if nothing else
 /// refers to it, and otherwise a copy, with the reference to `s` given up.
 unsafe fn exclusive<'a>(s: Obj) -> (Obj, &'a mut String) {
