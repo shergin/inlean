@@ -42,25 +42,25 @@ supported type, and compare both directions with what Lean itself computes.
 ## Spelled today
 
 `Nat` and `Int` are `inlean::Nat` and `inlean::Int`, which convert from and to the machine
-integers. `Array` and `List` are `Vec`. `Except` is `Result`. `Std.HashMap` and `Std.HashSet`
-are the `std` collections. `BitVec w` is `uN` or `[u64; w/64]`. A parameter that may own
-something is `impl inlean::Pass<T>`, with `T` the Rust type: the value, which moves into
-Lean, or a reference, which is copied, or lent to the call when Lean holds the value
-unconverted. A `String`, `Vec<u8>` or `Vec<f64>` moves without a copy at any depth, in both
-directions. A type Lean passes as a scalar, such as an enumeration, crosses as that scalar.
-A crate picks its own type for a Lean type with an `inlean::Primitive` named under
-`[package.metadata.inlean.types]` in its `Cargo.toml`. A value of the crate's own
-that Lean only carries crosses untouched: the block declares `opaque Name : Type`, the crate
-names the Rust type under `[package.metadata.inlean.opaque]`, and the Rust value itself moves
-into Lean and back out. A structure or inductive type of a block can also stand for a value of
-the crate's own, named under `[package.metadata.inlean.foreign]`: Lean carries the Rust value
-in the same way, the Lean definition is its model, and Rust functions of the crate bound to
-Lean declarations are its operations. Such a function receives the Rust types an export
-returns, and `&T` for an argument Lean lends. With `import Inlean`, a block's `Inlean.Vec`,
-`Inlean.VecDeque`, `Inlean.HashMap` and `Inlean.HashSet` are Rust's `Vec`, `VecDeque`,
-`HashMap` and `HashSet` inside Lean as well, or an `Arc` of one where the block instantiates
-it `as Arc`: the Rust value crosses unconverted, and its operations run the standard
-library's code. Conversions are the `Codec` types of
+integers and, like them, are `Send` and `Sync`. `Array` and `List` are `Vec`. `Except` is
+`Result`. `Std.HashMap` and `Std.HashSet` are the `std` collections. `BitVec w` is `uN` or
+`[u64; w/64]`. A parameter that may own something is `impl inlean::Pass<T>`, with `T` the
+Rust type: the value, which moves into Lean, or a reference, which is copied, or lent to the
+call when Lean holds the value unconverted. A `String`, `Vec<u8>` or `Vec<f64>` moves without
+a copy at any depth, in both directions. A type Lean passes as a scalar, such as an
+enumeration, crosses as that scalar. A crate picks its own type for a Lean type with an
+`inlean::Primitive` named under `[package.metadata.inlean.types]` in its `Cargo.toml`. A
+value of the crate's own that Lean only carries crosses untouched: the block declares `opaque
+Name : Type`, the crate names the Rust type under `[package.metadata.inlean.opaque]`, and the
+Rust value itself moves into Lean and back out. A structure or inductive type of a block can
+also stand for a value of the crate's own, named under `[package.metadata.inlean.foreign]`:
+Lean carries the Rust value in the same way, the Lean definition is its model, and Rust
+functions of the crate bound to Lean declarations are its operations. Such a function
+receives the Rust types an export returns, and `&T` for an argument Lean lends. With `import
+Inlean`, a block's `Inlean.Vec`, `Inlean.VecDeque`, `Inlean.HashMap` and `Inlean.HashSet` are
+Rust's `Vec`, `VecDeque`, `HashMap` and `HashSet` inside Lean as well, or an `Arc` of one
+where the block instantiates it `as Arc`: the Rust value crosses unconverted, and its
+operations run the standard library's code. Conversions are the `Codec` types of
 `inlean-runtime`.
 
 ---

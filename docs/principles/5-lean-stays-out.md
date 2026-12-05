@@ -42,9 +42,10 @@ tests run the generated code with nothing of Lean in the process.
 
 ## Spelled today
 
-`inlean-runtime` is about 5,500 lines. Lean objects are not `Send`, because Lean's
-reference counts are not atomic; that limits where a `Nat` or an `Int` can go, and is a
-cost of this principle worth revisiting.
+`inlean-runtime` is about 5,800 lines. Lean objects are not `Send`, because Lean's
+reference counts are not atomic. `inlean::Nat` and `inlean::Int` are `Send` and `Sync`
+because each holds a number that nothing else counts; the cost is a copy of a large number
+where Lean would share it, which is worth revisiting.
 
 ---
 

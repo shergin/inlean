@@ -117,7 +117,11 @@ a slice, on an Apple M1 Pro;
 measurements.
 
 `inlean::Nat` and `inlean::Int` accept any unsigned or signed integer, convert back with
-`TryFrom`, and print, parse, compare and hash. They are not `Send`. A `Nat` also converts from
+`TryFrom`, and print, parse, compare and hash. They are `Send` and `Sync`, like a machine
+integer: each holds a number of its own. A number that fits a machine word less one bit costs
+nothing extra. A larger one is copied where it would otherwise be shared: by `clone()`, when it
+is passed to an exported function by reference, and when it comes out of Lean while Lean still
+holds it, as in a result `(n, n)`. A `Nat` also converts from
 and to 64-bit limbs, least significant first: `Nat::from_limbs(&[u64])`, `nat.to_limbs()`,
 `Nat::from([u64; N])`, and `<[u64; N]>::try_from(&nat)`, which fails with `TooLarge` when the
 number needs more limbs.
@@ -596,8 +600,8 @@ Each of these rules is a build error when broken:
   thread. rustc reports a type that is not, at the macro: "`Rc<()>` cannot be shared between
   threads safely", with the notes "required for `Handle` to implement
   `KeptByLeanForAllThreads`" and "required by a bound in `returned_by_a_trusted_function`".
-  Such a type cannot hold an `inlean::Nat` or `inlean::Int`, which are not `Sync`. A type that
-  only comes in through an export's arguments has no such rule.
+  An `inlean::Nat` or `inlean::Int` inside it is fine: both are `Sync`. A type that only comes
+  in through an export's arguments has no such rule.
 - The Rust type is `Clone` and `'static`, as for an opaque type.
 
 Naming a type under `foreign` adds nothing to what is trusted. Without a trusted function, no
@@ -640,8 +644,9 @@ it written in Lean.
 | `HashSet κ` | `std::collections::HashSet<K>` |
 
 `T`, `K` and `V` are the Rust types of the element types, as in the table of types above:
-`Vec (Option String)` is `Vec<Option<String>>`, and a `HashSet Point` of a structure of the
-block holds the generated `Point`.
+`Vec (Option String)` is `Vec<Option<String>>`, a `HashMap String Nat` is a
+`HashMap<String, inlean::Nat>`, and a `HashSet Point` of a structure of the block holds the
+generated `Point`.
 
 ```rust
 use std::collections::HashMap;
@@ -816,9 +821,9 @@ in what order a map lists its entries, or that two maps with the same entries li
 
 **Keys.** A key of a `HashMap` and an element of a `HashSet` need `BEq`, `Hashable` and
 `LawfulBEq`: Lean's `==` on the key must be equality, because the Rust map compares the Rust
-values. Strings, fixed-width integers, `Bool` and `Char` have all three. A structure of the
-block gets them with `deriving DecidableEq, Hashable`. `deriving BEq` gives an instance that
-Lean does not know to be lawful.
+values. Strings, `Nat`, `Int`, fixed-width integers, `Bool` and `Char` have all three. A
+structure of the block gets them with `deriving DecidableEq, Hashable`. `deriving BEq` gives an
+instance that Lean does not know to be lawful.
 
 ```lean
 structure Point where
@@ -853,14 +858,6 @@ Each of these is a build error:
 - A key type without `LawfulBEq`, such as a structure with `deriving BEq, Hashable`: Lean's
   "failed to synthesize instance of type class `LawfulBEq Point`", at the `instantiate` line
   and at each use.
-- An element type that is or holds a `Nat` or an `Int`, directly, in an `Option` or in a
-  structure of the block. A collection that Lean returns can end up in a constant that every
-  thread reads, and a `Nat` is a Lean object whose count is not atomic:
-
-  ```text
-  error: `count` takes `v : Inlean.Vec Nat`, but a `Vec` cannot hold a `Nat` yet: the Rust collection can end up where every thread reads it, and a `Nat` is a Lean object that only one thread may count; use a fixed-width integer
-  ```
-
 - A key type whose Rust value may not compare as the Lean value does: "a key of a `HashMap`
   cannot have a type that is or holds a type the crate names in Cargo.toml, which may not be
   `Eq` and `Hash`", and the same for a float, a map or a collection of `import Inlean`. Lean
@@ -886,13 +883,13 @@ Each of these is a build error:
 
 Limits:
 
-- No `Nat` or `Int` inside a collection yet; use a fixed-width integer.
-- Reading an element converts it from the Rust value: nothing to do for a number, a copy of
-  the bytes for a `String`, and a copy of a collection unless its type is held `as Arc`. Only
-  a collection can be held in an `Arc`; a `String` element is copied on each read. `toArray`,
-  `keys`, `values` and a `for` loop convert every element, each time. `toArray` and a `for`
-  loop take the collection, so one over a collection that the code uses afterwards copies the
-  collection first.
+- Reading an element converts it from the Rust value: nothing to do for a fixed-width number
+  or a `Nat` or `Int` that fits a machine word, a copy of the limbs for a larger one, a copy
+  of the bytes for a `String`, and a copy of a collection unless its type is held `as Arc`.
+  Only a collection can be held in an `Arc`; a `String` element is copied on each read.
+  `toArray`, `keys`, `values` and a `for` loop convert every element, each time. `toArray` and
+  a `for` loop take the collection, so one over a collection that the code uses afterwards
+  copies the collection first.
 - No operation takes a function: there is no `map`, `filter` or `fold` on a collection. Use
   `toArray` and the operations of `Array`.
 - A collection has no `==`: two collections cannot be compared in Lean, and a collection
@@ -940,12 +937,11 @@ A collection of elements has two forms with the same Rust type: a collection of
 - Lean's own collections are rebuilt at each crossing, element by element or entry by entry: a
   `Vec` of 16 strings takes about 400 ns into Lean and back by value, a `Std.HashMap` of 16
   entries about 2.8 µs. Inside Lean they are Lean's own verified code, with all of Lean's
-  library over them, an element is read without a conversion, and they can hold `Nat` and
-  `Int`.
+  library over them, and an element is read without a conversion.
 
 Use a collection of `import Inlean` when the collection is large, crosses often, or is kept by
 Rust code between calls. Use Lean's own when Lean code does most of the work on it within a
-call, needs operations that take a function, or holds `Nat` or `Int`.
+call, or needs operations that take a function.
 
 ### Limits
 
@@ -1001,10 +997,9 @@ Whether a trusted function computes what its declaration says is not checked, an
 
 A block that uses the collections of `import Inlean` also fails the build on: a collection used
 at element types it does not `instantiate`, an `instantiate` of the wrong form, a key type
-without `LawfulBEq` or whose Rust value may not compare as the Lean value does, an element type
-that is or holds a `Nat` or an `Int`, compiled code that looks inside a collection or calls a
-model function, and a declaration bound to a function of inlean's library that is not exactly
-that function (see [Collections](#collections)).
+without `LawfulBEq` or whose Rust value may not compare as the Lean value does, compiled code
+that looks inside a collection or calls a model function, and a declaration bound to a function
+of inlean's library that is not exactly that function (see [Collections](#collections)).
 
 `native_decide` and `bv_decide` prove a claim by running compiled code, so a proof that uses
 them trusts Lean's compiler, not only its kernel. That is why accepting them is an opt-in, made

@@ -248,7 +248,12 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   taken from there. Lean code allocates for nearly every operation, so this speeds up all
   object-heavy code, not only big numbers. The pool itself has no destructor, so reaching it
   costs no check on each allocation; a separate guard returns its blocks to the system when
-  the thread ends.
+  the thread ends. A block can be freed on another thread than the one that made it, when an
+  `inlean::Nat` or `inlean::Int` is sent there and dropped. It then joins the freeing thread's
+  list. That is sound because every block is an allocation of its own from the system
+  allocator, which any thread may give back, and a list is only ever touched by its own
+  thread. A thread that only frees what others made registers the guard too, on its first
+  free (`guard_pool`), so its list goes back to the system when it ends.
 - **Constructor objects** hold object fields, then word-sized scalars, then other scalars; the
   emitter passes field positions as Lean computed them, and the runtime turns them into byte
   offsets for the target.
@@ -293,7 +298,8 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   codec never takes the value out of a lent object, since the value is not the object's to
   give. Freeing a lent object frees the object only; the value stays with its owner.
 - A debug build counts live objects per thread (`live_objects()`), so tests can assert that a
-  call leaves nothing behind.
+  call leaves nothing behind. The count is per thread: an object made on one thread and freed
+  on another stays counted on the first and is subtracted on the second.
 
 ### The boundary
 
@@ -406,6 +412,29 @@ What is copied and what is moved:
   one field when that field is a scalar, and a primitive type of the crate whose Lean type is
   one of these or a scalar. As an element of an array, or a field of a polymorphic type, it
   is boxed, as Lean boxes it.
+- `Nat` and `Int` are the Lean object itself, with one rule that makes `inlean::Nat` and
+  `inlean::Int` `Send` and `Sync`: the object a Rust `Nat` or `Int` holds is never one that
+  something else counts. It is a number in the pointer bits, an object whose one reference is
+  the `Nat`'s, or a persistent object, which is never counted or freed and which nothing
+  writes. Lean counts references without synchronization, and under this rule no count that a
+  Rust `Nat` can reach is ever written by two threads. `nat::unshared` gives an equal number
+  that shares no count: the object itself when it is a scalar or persistent, otherwise a copy
+  of its sign and limbs. `nat::owned` takes over a reference that Lean gives up: the object
+  itself when it is also exclusive, otherwise a copy, and the reference is released. So:
+  - `from_lean` is `Nat::owning`, through `nat::owned`. A number Lean returns and still holds,
+    as in `(n, n)` or a part of a constant that is not persistent yet, is copied; one Lean
+    gives up the only reference to is taken.
+  - `into_lean` gives the object to Lean, and the Rust `Nat` is gone.
+  - `to_lean` of a `&Nat`, which is how an exported function takes a reference, converts a
+    clone, so a number too large for the pointer bits is copied.
+  - `Clone` is `nat::unshared`, so it copies such a number. `Drop` releases the reference: it
+    frees an exclusive object and does nothing to a persistent one.
+  - `Codec::lend`, for a trusted function that takes the number with `@&`, wraps Lean's own
+    object in a `Nat` that is never dropped (`ManuallyDrop`), and lends a `&Nat` to it for the
+    call. Through a `&Nat` nothing writes a count: `clone` copies.
+
+  A number that fits the pointer bits costs nothing more than before. A larger one costs a copy
+  where it used to be shared.
 - A value of an opaque type is not converted at all: the object holds the Rust value itself,
   which moves in and moves back out (see Opaque types). So is a value of a foreign type and a
   collection of `import Inlean` (see Collections). Given by reference, as `&T`, `&Box<T>`,
@@ -435,7 +464,7 @@ depth.
 | `ByteArray`, 1024 bytes, as `&[u8]` | 76 | 54 |
 | `BitVec 256` as `[u64; 4]`, above 2^200 | 13 | 14 |
 | a crate's own string type (`Arc<str>`, 64 bytes) | 117 | 68 |
-| `Nat`, 2^100, by reference | 4.2 | 4.2 |
+| `Nat`, 2^100, by reference | 4.2 | 8.0 |
 | `List Nat`, 64 small numbers | 982 | 680 |
 | `Std.HashMap String Nat`, 16 entries | 3900 | 2765 |
 | an opaque type holding a `String`, 64 bytes, by value | not possible | 14 |
@@ -570,6 +599,27 @@ is held in an `Arc`. The pair copies the map twice as itself, once for the inser
 once to return it, and once in an `Arc`. The last row is what an `Arc` cannot help: a change
 to a map that something else still holds copies the map either way, and only sharing inside
 the map would avoid that.
+
+`Nat` and `Int` hold a number of their own since 2026-12-05, so that they are `Send` and
+`Sync`. A number in the pointer bits costs what it did. One beyond them is copied where it
+was shared before; median nanoseconds, before and after:
+
+| | Before | After |
+| --- | --- | --- |
+| `Nat` 42, by reference | 1.6 | 1.6 |
+| `List Nat`, 64 small numbers | 660 | 630 |
+| `Nat` 2^100, by reference | 4.0 | 8.0 |
+| `Nat` 2^100, `clone` and drop in Rust | 4.3 | 7.4 |
+| `Nat` 2^4000 (63 limbs), `clone` and drop in Rust | 4.0 | 47 |
+| a trusted function that takes a `Nat` of 2^100 that Lean still holds | 10 | 17 |
+| a membership test in a `HashSet<Nat>`, small numbers | 91 | 14 |
+| the same, numbers of two limbs | 190 | 17 |
+
+The copy grows with the number: 2^4000 by reference costs 46 ns. Hashing was a decimal string
+and is the limbs. In a collection of the library a `Nat` costs a little more than a `UInt64`
+while it is small, 25 ns against 19 for a push and a sum, and 27 against 22 for a lookup by
+key, and what Lean's arithmetic on a big number costs when it is not, 62 ns for the push and
+sum at two limbs.
 
 ### Wide integers
 
@@ -862,10 +912,10 @@ calls `codec::returned_by_a_trusted_function::<T>()` for every opaque or foreign
 that its result type can hold (`held_types`). The function requires
 `T: codec::KeptByLeanForAllThreads`, a trait every `Sync` type implements. Both exist for their
 names: rustc reports the type that is not `Sync` and then says that the type has to implement
-the trait, by a bound of the function, which is how the reason reaches the user. A value that only arrives through an export's
-argument is never part of a constant, so a type that is not returned by a bound declaration
-needs no `Sync`. The same reason keeps `inlean::Nat` and `inlean::Int` out of a returned
-foreign type: they are Lean objects with non-atomic counts, and not `Sync`.
+the trait, by a bound of the function, which is how the reason reaches the user. A value that
+only arrives through an export's argument is never part of a constant, so a type that is not
+returned by a bound declaration needs no `Sync`. `inlean::Nat` and `inlean::Int` are `Sync`
+(see the boundary), so a returned foreign type may hold them.
 
 **Panics.** A trusted function that panics unwinds through the shim and the generated code as
 any Rust panic does. The generated code holds Lean objects as raw pointers with no destructor,
@@ -1056,14 +1106,14 @@ paths and says how many of their arguments are element types; the rest are insta
   as an object, by value or by reference (`impl Pass<T>`), and a reference is lent;
 - `crossing` visits the element types, so a structure inside a collection gets its Rust
   definition, and stops at the collection;
-- `held_problem` checks the key rule above and then `counted`: an element type that is or holds
-  `Nat` or `Int` is rejected by name, and so is one inside an `Option`, a pair or a structure
-  of the block. A type the crate names is left to rustc, which knows what its Rust type holds;
+- `held_problem` checks the key rule above, and then the element types as any type at the
+  boundary;
 - `held_types` lists the whole Rust type of a collection, elements included, as a type the
   shim's result can hold, so `codec::returned_by_a_trusted_function::<HashMap<String, u64>>()`
   asserts that it is `Sync`. A collection that an operation returns can be in a constant every
-  thread reads, as for a foreign type, and `inlean::Nat` is not `Sync`; `counted` says so
-  before rustc does, in Lean's terms;
+  thread reads, as for a foreign type. Every element type the generator gives a Rust type is
+  `Sync`, `inlean::Nat` and `inlean::Int` included; a type the crate names is checked by
+  rustc;
 - `emit` binds a declaration with a `model` to its paired function with `Trust::Library`: the
   shim's documentation says "an operation of inlean's library", and `trusted_reached` skips it,
   so an export's `Trusted, not checked:` lines never name it, even when the crate's `trusted`
@@ -1184,7 +1234,10 @@ Rust value cannot carry the proof.
 Planned: unboxed arrays of the other scalar types, and optional features for `num-bigint` and
 `serde`.
 
-Objects are not `Send`: counts are not atomic. A wrapper type is therefore tied to its thread.
+Lean's objects are counted without synchronization, so the generated code and the objects it
+handles stay on the thread that called the export. What reaches Rust code is a Rust value:
+`inlean::Nat` and `inlean::Int` are `Send` and `Sync` because each holds a number no one else
+counts (see the boundary), and the rest are converted.
 
 ## Committed results
 
@@ -1257,6 +1310,14 @@ checked: a declaration is taken for an operation only if it is exactly the model
 (`modelOf?`), compiled code cannot call a model function or look inside a model, and key and
 element types that would make the Rust collection disagree with the model are rejected. Each
 pair is tested against the model and against Lean's own `Array` and `Std.HashMap`.
+
+The runtime's `unsafe` code includes `unsafe impl Send` and `unsafe impl Sync` for
+`inlean::Nat` and `inlean::Int`. They rest on the rule above: what a `Nat` or an `Int` holds is
+never an object that something else counts (`nat::unshared` and `nat::owned` keep it), nothing
+writes through a `&Nat`, and the allocator accepts a block freed on another thread. A
+`#[doc(hidden)]` `Nat::from_raw` that breaks the rule, or a lent `Nat` that is dropped, would
+break them; the generated code makes a `Nat` only through `Nat::owning` and lends one only
+through `ManuallyDrop`.
 
 A crate can add to what is trusted, for itself only
 ([principle 3](docs/principles/3-what-you-proved-is-what-runs.md)). Each entry under
@@ -1351,11 +1412,9 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   and file forms do not.
 - A foreign type cannot take parameters, so a container of the crate's own, such as a map
   with a Lean model, is not possible yet.
-- A collection cannot hold a `Nat` or an `Int`. A collection that an operation returns can be
-  in a constant that every thread reads, so its Rust type must be `Sync`, and `inlean::Nat` is
-  a Lean object with a count that is not atomic. The fix is for `Nat` and `Int` to own their
-  object outright, so that they are `Send` and `Sync`; a large number passed by reference would
-  then be copied.
+- A `Nat` or an `Int` too large for the pointer bits is copied where Lean would share it: passed
+  to an exported function by reference, cloned in Rust, read out of a collection, and returned
+  while Lean still holds it. Sharing it across threads would need a count that is atomic.
 - A `&str` or a slice passed for a converted type is copied in: a `&str` becomes a new Lean
   string and a `&[T]` a new array. A Lean string or array owns its buffer, so a borrowed one
   cannot stand in for it the way a lent object stands for a held value.
@@ -1391,7 +1450,8 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
    This is the one place where it deliberately differs from Lean.
 4. `Send`/`Sync` of object wrappers (a Rust type that a bound declaration returns must already
    be `Sync`, because constants are shared): Lean's scheme (non-atomic counts, objects marked shared when
-   they cross threads) or atomic counts throughout.
+   they cross threads) or atomic counts throughout. For `Nat` and `Int`, decided 2026-12-05:
+   each owns its number, and a large one is copied instead of shared.
 
 ## Checked facts
 
@@ -1467,6 +1527,9 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   with no type named, and rustc takes `Arc<Vec<u64>>` or `Vec<u64>` for the `Slot` from the
   codec that converted `a0`. A `Vec (Vec UInt64)` with the inner type held in an `Arc`
   returns, from `getD`, an `Arc` that is `Arc::ptr_eq` to the element the caller passed in.
+- A `Vec Nat` with numbers up to 2^120 that a block returns is read on another thread, and an
+  export over a `HashMap Nat Int` passed by reference runs on a scoped thread; both give
+  Lean's results.
 - Unstable in proc macros as of rustc 1.100: `Span::join`, `Literal::subspan`, `Diagnostic`,
   tracked paths. Hence token-range spans via a spanned `compile_error!`, and `include_bytes!` to
   track `lean_file!` inputs.
