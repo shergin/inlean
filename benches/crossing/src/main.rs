@@ -5,7 +5,7 @@
 //! call, in nanoseconds, over a number of batches of a few milliseconds each.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hint::black_box;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -761,6 +761,53 @@ fn main() {
     bench(a, "Arc<HashMap<String, u64>> 4096, same, by ref", || (), |()| arc::arc_same_hash_map(&arc4k));
     drop((lean_sink, arc_sink));
 
+    // Numbers. A `Nat` beyond the pointer bits is copied where it used to be shared: on a
+    // reference, on `clone`, and on the way out of Lean while Lean still holds it.
+    let mut huge_limbs = [0u64; 63];
+    huge_limbs[62] = 1 << 32;
+    let huge = Nat::from_limbs(&huge_limbs);
+    let numbers = [("42", &small), ("2^100", &large), ("2^4000", &huge)];
+    let small_keys: Vec<Nat> = (0..LOOP as u64).map(|i| Nat::from(mix(i + 1) >> 2)).collect();
+    let wide_keys: Vec<Nat> = (0..LOOP as u128).map(|i| Nat::from((1u128 << 64) + mix(i as u64 + 1) as u128)).collect();
+    let small_set: HashSet<Nat> = small_keys[..KEYS].iter().cloned().collect();
+    let wide_set: HashSet<Nat> = wide_keys[..KEYS].iter().cloned().collect();
+    let u64_set: HashSet<u64> = ukeys1k.iter().copied().collect();
+    let push_sum = |seed: u128| Nat::from((0..n as u128).map(|i| seed + i).sum::<u128>());
+
+    for (_, x) in numbers {
+        assert_eq!(lean::same_nat(x), *x);
+        assert_eq!(lean::same_nat(x.clone()), *x);
+        assert_eq!(lean::nat_pair(x), ((*x).clone(), (*x).clone()));
+    }
+    assert!(small_set.contains(&small_keys[7]) && wide_set.contains(&wide_keys[7]) && u64_set.contains(&ukeys1k[7]));
+    assert_eq!(lean::vec_nat_push_sum(n, 7u64), push_sum(7));
+    assert_eq!(lean::vec_nat_push_sum(n, 1u128 << 100), push_sum(1 << 100));
+    for keys in [&small_keys, &wide_keys] {
+        assert_eq!(lean::map_nat_get(lookups, &keys[..KEYS]), expected_lookups);
+        assert_eq!(lean::map_nat_insert(keys), n);
+    }
+
+    let mut nums = Vec::new();
+    let m = &mut nums;
+    for (name, x) in numbers {
+        bench(m, &format!("Nat {name}, by value"), || x.clone(), lean::same_nat);
+        bench(m, &format!("Nat {name}, by ref"), || (), |()| lean::same_nat(x));
+        bench(m, &format!("Nat {name}, clone and drop in Rust"), || (), |()| x.clone());
+        bench(m, &format!("Nat {name}, (n, n) by value"), || x.clone(), lean::nat_pair);
+    }
+    bench(m, "HashSet<u64> 1024 contains", || (), |()| u64_set.contains(black_box(&ukeys1k[7])));
+    bench(m, "HashSet<Nat> 1024 small contains", || (), |()| small_set.contains(black_box(&small_keys[7])));
+    bench(m, "HashSet<Nat> 1024 2 limbs contains", || (), |()| wide_set.contains(black_box(&wide_keys[7])));
+    bench_loop(m, "Vec UInt64 push, then v[i] sum", LOOP, || (), |()| lean::vec_push_sum(n, 7));
+    bench_loop(m, "Vec Nat small push, then v[i] sum", LOOP, || (), |()| lean::vec_nat_push_sum(n, 7u64));
+    bench_loop(m, "Vec Nat 2 limbs push, then v[i] sum", LOOP, || (), |()| lean::vec_nat_push_sum(n, 1u128 << 100));
+    bench_loop(m, "HashMap UInt64 UInt64 1024 getD", LOOKUPS, || (), |()| lean::map_u64_get(lookups, &ukeys1k));
+    bench_loop(m, "HashMap Nat UInt64 1024 small getD", LOOKUPS, || (), |()| lean::map_nat_get(lookups, &small_keys[..KEYS]));
+    bench_loop(m, "HashMap Nat UInt64 1024 2 limbs getD", LOOKUPS, || (), |()| lean::map_nat_get(lookups, &wide_keys[..KEYS]));
+    bench_loop(m, "HashMap UInt64 UInt64 insert from empty", LOOP, || (), |()| lean::map_u64_insert(&ukeys10k));
+    bench_loop(m, "HashMap Nat UInt64 small insert from empty", LOOP, || (), |()| lean::map_nat_insert(&small_keys));
+    bench_loop(m, "HashMap Nat UInt64 2 limbs insert from empty", LOOP, || (), |()| lean::map_nat_insert(&wide_keys));
+
     print_rows("case", &rows);
     println!();
     print_rows(&format!("foreign level, per iteration of a {LOOP}-step loop in Lean"), &loops);
@@ -777,4 +824,6 @@ fn main() {
     print_rows("lending, a call with a held value by reference against by value", &lends);
     println!();
     print_rows("collections held as Arc (indented) against held as themselves", &arcs);
+    println!();
+    print_rows("numbers: Nat beside UInt64", &nums);
 }

@@ -351,3 +351,28 @@ instantiate Vec (Vec UInt64)
 @[export map_and_changed] def mapAndChanged (m : HashMap String UInt64) (k : String) (v : UInt64) :
     HashMap String UInt64 × HashMap String UInt64 :=
   (m, m.insert k v)
+
+/-
+Numbers in Rust's collections. A `Nat` too large for the pointer bits is copied where Lean
+still holds it and Rust takes it; each row is set against the same work on `UInt64`.
+-/
+
+instantiate Vec Nat
+instantiate HashMap Nat UInt64
+
+@[export nat_pair] def natPair (n : Nat) : Nat × Nat := (n, n)
+
+-- Push `n` numbers from `seed` on, then add them up by index.
+@[export vec_nat_push_sum] def vecNatPushSum (n : Nat) (seed : Nat) : Nat := Id.run do
+  let v := n.fold (fun i _ (v : Vec Nat) => v.push (seed + i)) {}
+  let mut sum : Nat := 0
+  for h : i in [0:v.size] do sum := sum + v[i]
+  return sum
+
+def buildNatMap (keys : Array Nat) : HashMap Nat UInt64 :=
+  keys.size.fold (fun i h m => m.insert keys[i] i.toUInt64) {}
+@[export map_nat_get] def mapNatGet (n : Nat) (keys : Array Nat) : UInt64 :=
+  let m := buildNatMap keys
+  n.fold (fun i _ acc => acc + m.getD keys[i % keys.size]! 0) (0 : UInt64)
+@[export map_nat_insert] def mapNatInsert (keys : Array Nat) : UInt64 :=
+  (buildNatMap keys).size.toUInt64
