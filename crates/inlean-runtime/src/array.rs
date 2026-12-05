@@ -27,6 +27,13 @@ pub fn from_vec(items: Vec<Obj>) -> Obj {
     Obj::from_header(Box::into_raw(array).cast())
 }
 
+/// The elements of an array nothing else refers to, with the references it held. Gives up
+/// the array.
+pub unsafe fn into_vec(a: Obj) -> Vec<Obj> {
+    count_object(-1);
+    Box::from_raw(a.header().cast::<Array>()).items
+}
+
 /// The elements of an array.
 pub unsafe fn elements<'a>(a: Obj) -> &'a [Obj] {
     &(*a.header().cast::<Array>()).items

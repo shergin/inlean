@@ -17,7 +17,7 @@
 //! ```
 
 pub use inlean_macros::{lean, lean_file};
-pub use inlean_runtime::{FromLean, Int, Nat, ParseIntError, ParseNatError, Primitive, ToLean, TooLarge};
+pub use inlean_runtime::{Int, Nat, ParseIntError, ParseNatError, Pass, Primitive, TooLarge};
 
 /// The runtime that generated code calls. Not a public API.
 #[doc(hidden)]

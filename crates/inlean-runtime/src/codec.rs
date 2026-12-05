@@ -1,43 +1,460 @@
-//! Conversions between Rust values and Lean objects, chosen by the Lean type.
+//! Conversions between Rust values and Lean values, chosen by the Lean type.
 //!
 //! Several Lean types share one Rust type: `Array α` and `List α` are both `Vec<T>`, and
 //! `ByteArray` and `Array UInt8` are both `Vec<u8>`. A conversion therefore cannot be found
 //! from the Rust type alone. Generated code names it instead, as a type that implements
-//! [`Codec`] and mirrors the Lean type: `Array<List<Plain<Nat>>>` converts a
-//! `Vec<Vec<Nat>>` to and from a Lean `Array (List Nat)`.
+//! [`Codec`] and mirrors the Lean type. Each type of this module stands for the Lean type of
+//! the same name, so `Array<Option<String>>` converts a `Vec<Option<String>>` to and from a
+//! Lean `Array (Option String)`.
+//!
+//! A conversion moves what it can. [`Codec::into_lean`] takes the Rust value and builds the
+//! Lean value around its buffers. [`Codec::from_lean`] takes out of the Lean value whatever
+//! nothing else refers to, as Lean's own compiled code does when it takes a value apart.
+//! Only [`Codec::to_lean`], which leaves the Rust value with the caller, always copies.
+//!
+//! The conversions are safe functions because of [`Value`]: a Lean value together with its
+//! type and the one reference to it that the holder owns. The single unsafe claim at the
+//! boundary is [`Value::from_raw`], where generated code says what a Lean function returned.
 
-use crate::object::{self as o, box_, dec, inc, Obj};
-use crate::types::{FromLean, ToLean};
+use crate::object::{self as o, box_, dec, dec_ref, inc, Obj};
 use std::marker::PhantomData;
 
-/// A conversion between a Rust type and the Lean type the implementor stands for.
-pub trait Codec {
-    type Rust;
+/// How Lean passes a value of a type: as an object, or as a scalar it keeps unboxed.
+pub trait Repr: Copy {
+    /// The value as an object: the form it has as an element of an array, an argument of a
+    /// closure or a field of a polymorphic type. The object takes over the reference.
+    fn into_object(self) -> Obj;
 
-    /// A new Lean object with the value, owned by the caller.
-    fn to_lean(value: &Self::Rust) -> Obj;
-
-    /// Reads the value out of `object` and gives up one reference to it.
+    /// The value out of an object that [`Repr::into_object`] made, whose reference is given
+    /// up.
     ///
     /// # Safety
-    /// `object` must be a value of the Lean type this codec stands for, produced by this
-    /// runtime, and the caller must own a reference to it.
-    unsafe fn from_lean(object: Obj) -> Self::Rust;
+    /// `object` holds a value of this representation and the caller owns a reference to it.
+    unsafe fn take(object: Obj) -> Self;
+
+    /// The value out of an object that stays with its owner: one more reference to an
+    /// object, a copy of a scalar.
+    ///
+    /// # Safety
+    /// `object` holds a value of this representation.
+    unsafe fn share(object: Obj) -> Self;
+
+    /// Gives up the reference the value holds. A scalar holds none.
+    ///
+    /// # Safety
+    /// The caller owns the reference.
+    unsafe fn release(self);
 }
 
-/// A type whose Lean counterpart follows from the Rust type: the scalars, `Nat`, `Int`,
-/// `String`.
-pub struct Plain<T>(PhantomData<T>);
-
-impl<T: ToLean + FromLean> Codec for Plain<T> {
-    type Rust = T;
-
-    fn to_lean(value: &T) -> Obj {
-        value.to_lean()
+impl Repr for Obj {
+    #[inline(always)]
+    fn into_object(self) -> Obj {
+        self
     }
 
-    unsafe fn from_lean(object: Obj) -> T {
-        T::from_lean(object)
+    #[inline(always)]
+    unsafe fn take(object: Obj) -> Obj {
+        object
+    }
+
+    #[inline(always)]
+    unsafe fn share(object: Obj) -> Obj {
+        inc(object);
+        object
+    }
+
+    #[inline(always)]
+    unsafe fn release(self) {
+        dec(self)
+    }
+}
+
+/// A representation that is a plain number, with no reference to count.
+pub trait Scalar: Repr {}
+
+macro_rules! scalar_reprs {
+    ($($ty:ty: |$value:ident| $boxed:expr, |$object:ident| $unboxed:expr;)*) => {$(
+        impl Repr for $ty {
+            #[inline(always)]
+            fn into_object(self) -> Obj {
+                let $value = self;
+                // Allocation aside, boxing has no precondition.
+                #[allow(unused_unsafe)]
+                unsafe {
+                    $boxed
+                }
+            }
+
+            #[inline(always)]
+            unsafe fn take($object: Obj) -> $ty {
+                let value = $unboxed;
+                dec($object);
+                value
+            }
+
+            #[inline(always)]
+            unsafe fn share($object: Obj) -> $ty {
+                $unboxed
+            }
+
+            #[inline(always)]
+            unsafe fn release(self) {}
+        }
+
+        impl Scalar for $ty {}
+    )*};
+}
+
+scalar_reprs! {
+    u8: |v| box_(v as usize), |x| o::unbox(x) as u8;
+    u16: |v| box_(v as usize), |x| o::unbox(x) as u16;
+    u32: |v| o::box_uint32(v), |x| o::unbox_uint32(x);
+    u64: |v| o::box_uint64(v), |x| o::unbox_uint64(x);
+    usize: |v| o::box_usize(v), |x| o::unbox_usize(x);
+    f64: |v| o::box_float(v), |x| o::unbox_float(x);
+    f32: |v| o::box_float32(v), |x| o::unbox_float32(x);
+}
+
+/// A Lean value of the type `C` stands for, with the one reference to it that the holder
+/// owns. Dropping it gives the reference up.
+///
+/// A value of a type that Lean passes as a scalar is that scalar. A codec of such a type
+/// accepts every scalar in [`Codec::from_lean`], which is what lets [`Value::from_scalar`]
+/// be safe.
+#[repr(transparent)]
+pub struct Value<C: Codec>(C::Repr, PhantomData<C>);
+
+impl<C: Codec> Value<C> {
+    /// # Safety
+    /// `repr` is a value of the Lean type `C` stands for, produced by this runtime, and the
+    /// caller owns a reference to it.
+    #[inline(always)]
+    pub unsafe fn from_raw(repr: C::Repr) -> Value<C> {
+        Value(repr, PhantomData)
+    }
+
+    /// The value of a type that Lean passes as a scalar.
+    #[inline(always)]
+    pub fn from_scalar(repr: C::Repr) -> Value<C>
+    where
+        C::Repr: Scalar,
+    {
+        Value(repr, PhantomData)
+    }
+
+    /// The representation, with the reference.
+    #[inline(always)]
+    pub fn into_raw(self) -> C::Repr {
+        let repr = self.0;
+        std::mem::forget(self);
+        repr
+    }
+
+    /// The representation, for a function that borrows it. The reference stays here.
+    #[inline(always)]
+    pub fn as_raw(&self) -> C::Repr {
+        self.0
+    }
+
+    /// The value as an object; see [`Repr::into_object`].
+    #[inline(always)]
+    pub fn into_object(self) -> Obj {
+        self.into_raw().into_object()
+    }
+
+    /// The value out of an object whose reference is given up.
+    ///
+    /// # Safety
+    /// `object` holds a value of the Lean type `C` stands for, in the form
+    /// [`Value::into_object`] gives it, and the caller owns a reference to it.
+    #[inline(always)]
+    pub unsafe fn take(object: Obj) -> Value<C> {
+        Value(C::Repr::take(object), PhantomData)
+    }
+
+    /// The value out of an object that stays with its owner.
+    ///
+    /// # Safety
+    /// `object` holds a value of the Lean type `C` stands for, in the form
+    /// [`Value::into_object`] gives it.
+    #[inline(always)]
+    pub unsafe fn share(object: Obj) -> Value<C> {
+        Value(C::Repr::share(object), PhantomData)
+    }
+
+    /// The same value under another codec.
+    ///
+    /// # Safety
+    /// `D` stands for the same Lean type as `C`.
+    #[inline(always)]
+    pub unsafe fn cast<D: Codec<Repr = C::Repr>>(self) -> Value<D> {
+        Value(self.into_raw(), PhantomData)
+    }
+}
+
+impl<C: Codec> Drop for Value<C> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        unsafe { self.0.release() }
+    }
+}
+
+/// A conversion between a Rust type and the Lean type the implementor stands for.
+pub trait Codec: Sized {
+    /// The Rust type that owns a value.
+    type Rust;
+
+    /// How Lean passes a value of the type.
+    type Repr: Repr;
+
+    /// The Lean value of a Rust value that is given up. What can move is moved.
+    fn into_lean(value: Self::Rust) -> Value<Self>;
+
+    /// The Lean value of a Rust value that stays with the caller. A copy.
+    fn to_lean(value: &Self::Rust) -> Value<Self>;
+
+    /// The Rust value of a Lean value. What nothing else refers to is taken out of it, and
+    /// the rest is copied.
+    fn from_lean(value: Value<Self>) -> Self::Rust;
+}
+
+macro_rules! scalars {
+    ($($name:ident: $rust:ty as $repr:ty, |$value:ident| $to:expr, |$raw:ident| $from:expr;)*) => {$(
+        #[doc = concat!("Lean's `", stringify!($name), "`.")]
+        pub struct $name;
+
+        impl Codec for $name {
+            type Rust = $rust;
+            type Repr = $repr;
+
+            #[inline(always)]
+            fn into_lean($value: $rust) -> Value<$name> {
+                Value::from_scalar($to)
+            }
+
+            #[inline(always)]
+            fn to_lean(value: &$rust) -> Value<$name> {
+                Self::into_lean(*value)
+            }
+
+            #[inline(always)]
+            fn from_lean(value: Value<$name>) -> $rust {
+                let $raw = value.into_raw();
+                $from
+            }
+        }
+    )*};
+}
+
+// A signed integer is the unsigned one of its width in Lean's IR, with the same bits. A
+// `Bool` is a byte, and a `Char` is a `u32` that Lean proved to be a Unicode scalar value.
+scalars! {
+    UInt8: u8 as u8, |v| v, |r| r;
+    UInt16: u16 as u16, |v| v, |r| r;
+    UInt32: u32 as u32, |v| v, |r| r;
+    UInt64: u64 as u64, |v| v, |r| r;
+    USize: usize as usize, |v| v, |r| r;
+    Int8: i8 as u8, |v| v as u8, |r| r as i8;
+    Int16: i16 as u16, |v| v as u16, |r| r as i16;
+    Int32: i32 as u32, |v| v as u32, |r| r as i32;
+    Int64: i64 as u64, |v| v as u64, |r| r as i64;
+    ISize: isize as usize, |v| v as usize, |r| r as isize;
+    Bool: bool as u8, |v| v as u8, |r| r != 0;
+    Char: char as u32, |v| v as u32, |r| crate::char_of_u32(r);
+    Float: f64 as f64, |v| v, |r| r;
+    Float32: f32 as f32, |v| v, |r| r;
+}
+
+/// Lean's `Unit`, where it is part of another type.
+pub struct Unit;
+
+impl Codec for Unit {
+    type Rust = ();
+    type Repr = Obj;
+
+    fn into_lean(_value: ()) -> Value<Unit> {
+        unsafe { Value::from_raw(box_(0)) }
+    }
+
+    fn to_lean(_value: &()) -> Value<Unit> {
+        unsafe { Value::from_raw(box_(0)) }
+    }
+
+    fn from_lean(_value: Value<Unit>) {}
+}
+
+/// Lean's `Nat` as [`crate::Nat`], which is the Lean object itself.
+pub struct Nat;
+
+impl Codec for Nat {
+    type Rust = crate::Nat;
+    type Repr = Obj;
+
+    fn into_lean(value: crate::Nat) -> Value<Nat> {
+        unsafe { Value::from_raw(value.into_raw()) }
+    }
+
+    fn to_lean(value: &crate::Nat) -> Value<Nat> {
+        Self::into_lean(value.clone())
+    }
+
+    fn from_lean(value: Value<Nat>) -> crate::Nat {
+        unsafe { crate::Nat::from_raw(value.into_raw()) }
+    }
+}
+
+/// Lean's `Int` as [`crate::Int`], which is the Lean object itself.
+pub struct Int;
+
+impl Codec for Int {
+    type Rust = crate::Int;
+    type Repr = Obj;
+
+    fn into_lean(value: crate::Int) -> Value<Int> {
+        unsafe { Value::from_raw(value.into_raw()) }
+    }
+
+    fn to_lean(value: &crate::Int) -> Value<Int> {
+        Self::into_lean(value.clone())
+    }
+
+    fn from_lean(value: Value<Int>) -> crate::Int {
+        unsafe { crate::Int::from_raw(value.into_raw()) }
+    }
+}
+
+/// Lean's `String`. The Lean object holds a Rust `String`, so a value moves both ways.
+pub struct String;
+
+impl Codec for String {
+    type Rust = std::string::String;
+    type Repr = Obj;
+
+    fn into_lean(value: std::string::String) -> Value<String> {
+        unsafe { Value::from_raw(crate::string::from_string(value)) }
+    }
+
+    fn to_lean(value: &std::string::String) -> Value<String> {
+        unsafe { Value::from_raw(crate::string::mk_string(value)) }
+    }
+
+    fn from_lean(value: Value<String>) -> std::string::String {
+        unsafe { crate::string::into_string(value.into_raw()) }
+    }
+}
+
+/// Lean's `ByteArray`. The Lean object holds a `Vec<u8>`, so a value moves both ways.
+pub struct ByteArray;
+
+impl Codec for ByteArray {
+    type Rust = Vec<u8>;
+    type Repr = Obj;
+
+    fn into_lean(value: Vec<u8>) -> Value<ByteArray> {
+        unsafe { Value::from_raw(crate::sarray::byte_array_from_vec(value)) }
+    }
+
+    fn to_lean(value: &Vec<u8>) -> Value<ByteArray> {
+        Self::into_lean(value.clone())
+    }
+
+    fn from_lean(value: Value<ByteArray>) -> Vec<u8> {
+        unsafe { crate::sarray::byte_array_into_vec(value.into_raw()) }
+    }
+}
+
+/// Lean's `FloatArray`. The Lean object holds a `Vec<f64>`, so a value moves both ways.
+pub struct FloatArray;
+
+impl Codec for FloatArray {
+    type Rust = Vec<f64>;
+    type Repr = Obj;
+
+    fn into_lean(value: Vec<f64>) -> Value<FloatArray> {
+        unsafe { Value::from_raw(crate::sarray::float_array_from_vec(value)) }
+    }
+
+    fn to_lean(value: &Vec<f64>) -> Value<FloatArray> {
+        Self::into_lean(value.clone())
+    }
+
+    fn from_lean(value: Value<FloatArray>) -> Vec<f64> {
+        unsafe { crate::sarray::float_array_into_vec(value.into_raw()) }
+    }
+}
+
+/// Objects whose references the holder owns and has not handed on yet. They are released
+/// if a conversion panics before that, so that a failing conversion of the user's leaves
+/// nothing behind.
+struct Owned(Vec<Obj>);
+
+impl Owned {
+    fn into_vec(mut self) -> Vec<Obj> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        for &object in &self.0 {
+            unsafe { dec(object) }
+        }
+    }
+}
+
+/// [`Owned`] for objects that are being handed on one by one.
+struct Rest(std::vec::IntoIter<Obj>);
+
+impl Drop for Rest {
+    fn drop(&mut self) {
+        for object in &mut self.0 {
+            unsafe { dec(object) }
+        }
+    }
+}
+
+/// The fields of a constructor object whose reference the caller gives up. They are taken
+/// when nothing else refers to the object, and shared with it otherwise: the rule Lean's
+/// compiled code follows when it takes a value apart.
+pub struct Fields {
+    object: Obj,
+    exclusive: bool,
+}
+
+impl Fields {
+    /// # Safety
+    /// `object` is a constructor object on the heap, and the caller owns a reference to it.
+    /// Every object field must be read once with [`Fields::object`] before [`Fields::done`].
+    #[inline(always)]
+    pub unsafe fn of(object: Obj) -> Fields {
+        Fields { object, exclusive: o::is_exclusive(object) }
+    }
+
+    /// Object field `i`, as a value of the Lean type `C` stands for.
+    ///
+    /// # Safety
+    /// The field holds such a value.
+    #[inline(always)]
+    pub unsafe fn object<C: Codec>(&self, i: u32) -> Value<C> {
+        let field = o::ctor_get(self.object, i);
+        if self.exclusive {
+            Value::take(field)
+        } else {
+            Value::share(field)
+        }
+    }
+
+    /// Gives the object up.
+    ///
+    /// # Safety
+    /// Every object field has been read once.
+    #[inline(always)]
+    pub unsafe fn done(self) {
+        if self.exclusive {
+            o::free_object(self.object)
+        } else {
+            dec_ref(self.object)
+        }
     }
 }
 
@@ -45,28 +462,46 @@ impl<T: ToLean + FromLean> Codec for Plain<T> {
 pub struct Array<C>(PhantomData<C>);
 
 impl<C: Codec> Array<C> {
-    pub fn from_slice(items: &[C::Rust]) -> Obj {
-        crate::array::from_vec(items.iter().map(C::to_lean).collect())
+    /// The array of the values `items` yields.
+    pub fn from_values(items: impl ExactSizeIterator<Item = Value<C>>) -> Value<Self> {
+        let mut objects = Owned(Vec::with_capacity(items.len()));
+        for item in items {
+            objects.0.push(item.into_object());
+        }
+        unsafe { Value::from_raw(crate::array::from_vec(objects.into_vec())) }
     }
 }
 
 impl<C: Codec> Codec for Array<C> {
     type Rust = Vec<C::Rust>;
+    type Repr = Obj;
 
-    fn to_lean(value: &Vec<C::Rust>) -> Obj {
-        Self::from_slice(value)
+    fn into_lean(value: Vec<C::Rust>) -> Value<Self> {
+        Self::from_values(value.into_iter().map(C::into_lean))
     }
 
-    unsafe fn from_lean(object: Obj) -> Vec<C::Rust> {
-        let items = crate::array::elements(object)
-            .iter()
-            .map(|&item| {
-                inc(item);
-                C::from_lean(item)
-            })
-            .collect();
-        dec(object);
-        items
+    fn to_lean(value: &Vec<C::Rust>) -> Value<Self> {
+        Self::from_values(value.iter().map(C::to_lean))
+    }
+
+    fn from_lean(value: Value<Self>) -> Vec<C::Rust> {
+        let object = value.into_raw();
+        unsafe {
+            if o::is_exclusive(object) {
+                // The array is ours alone: its elements are taken, not copied.
+                let mut rest = Rest(crate::array::into_vec(object).into_iter());
+                let mut items = Vec::with_capacity(rest.0.len());
+                while let Some(item) = rest.0.next() {
+                    items.push(C::from_lean(Value::take(item)));
+                }
+                items
+            } else {
+                // Still referred to from elsewhere: gives up the reference only once the
+                // elements are read, so that a panic on the way leaves the array intact.
+                let _shared = Value::<Self>::from_raw(object);
+                crate::array::elements(object).iter().map(|&item| C::from_lean(Value::share(item))).collect()
+            }
+        }
     }
 }
 
@@ -74,15 +509,18 @@ impl<C: Codec> Codec for Array<C> {
 pub struct List<C>(PhantomData<C>);
 
 impl<C: Codec> List<C> {
-    pub fn from_slice(items: &[C::Rust]) -> Obj {
-        let mut list = box_(0);
-        for item in items.iter().rev() {
-            // `List.cons head tail`.
+    /// The list of what `items` yields from its last item to its first.
+    fn build(items: impl Iterator<Item = Obj>) -> Value<Self> {
+        // A list is built from its end. Held as a value, the part built so far is released
+        // if a conversion panics.
+        let mut list: Value<Self> = unsafe { Value::from_raw(box_(0)) };
+        for item in items {
             unsafe {
+                // `List.cons head tail`.
                 let cell = o::alloc_ctor(1, 2, 0, 0);
-                o::ctor_set(cell, 0, C::to_lean(item));
-                o::ctor_set(cell, 1, list);
-                list = cell;
+                o::ctor_set(cell, 0, item);
+                o::ctor_set(cell, 1, list.into_raw());
+                list = Value::from_raw(cell);
             }
         }
         list
@@ -91,74 +529,171 @@ impl<C: Codec> List<C> {
 
 impl<C: Codec> Codec for List<C> {
     type Rust = Vec<C::Rust>;
+    type Repr = Obj;
 
-    fn to_lean(value: &Vec<C::Rust>) -> Obj {
-        Self::from_slice(value)
+    fn into_lean(value: Vec<C::Rust>) -> Value<Self> {
+        Self::build(value.into_iter().rev().map(|item| C::into_lean(item).into_object()))
     }
 
-    unsafe fn from_lean(object: Obj) -> Vec<C::Rust> {
+    fn to_lean(value: &Vec<C::Rust>) -> Value<Self> {
+        Self::build(value.iter().rev().map(|item| C::to_lean(item).into_object()))
+    }
+
+    fn from_lean(value: Value<Self>) -> Vec<C::Rust> {
         let mut items = Vec::new();
-        let mut rest = object;
-        while !o::is_scalar(rest) {
-            let head = o::ctor_get(rest, 0);
-            inc(head);
-            items.push(C::from_lean(head));
-            rest = o::ctor_get(rest, 1);
+        let mut rest = value;
+        loop {
+            let cell = rest.into_raw();
+            if o::is_scalar(cell) {
+                return items;
+            }
+            unsafe {
+                let fields = Fields::of(cell);
+                let head = fields.object::<C>(0);
+                let tail = fields.object::<Self>(1);
+                fields.done();
+                rest = tail;
+                items.push(C::from_lean(head));
+            }
         }
-        dec(object);
-        items
     }
 }
 
 /// Lean's `Option α`.
 pub struct Option<C>(PhantomData<C>);
 
-impl<C: Codec> Codec for Option<C> {
-    type Rust = ::core::option::Option<C::Rust>;
+impl<C: Codec> Option<C> {
+    fn some(field: Value<C>) -> Value<Self> {
+        unsafe {
+            let some = o::alloc_ctor(1, 1, 0, 0);
+            o::ctor_set(some, 0, field.into_object());
+            Value::from_raw(some)
+        }
+    }
+}
 
-    fn to_lean(value: &Self::Rust) -> Obj {
+impl<C: Codec> Codec for Option<C> {
+    type Rust = core::option::Option<C::Rust>;
+    type Repr = Obj;
+
+    fn into_lean(value: Self::Rust) -> Value<Self> {
         match value {
-            None => box_(0),
-            Some(value) => unsafe {
-                let some = o::alloc_ctor(1, 1, 0, 0);
-                o::ctor_set(some, 0, C::to_lean(value));
-                some
-            },
+            None => unsafe { Value::from_raw(box_(0)) },
+            Some(value) => Self::some(C::into_lean(value)),
         }
     }
 
-    unsafe fn from_lean(object: Obj) -> Self::Rust {
+    fn to_lean(value: &Self::Rust) -> Value<Self> {
+        match value {
+            None => unsafe { Value::from_raw(box_(0)) },
+            Some(value) => Self::some(C::to_lean(value)),
+        }
+    }
+
+    fn from_lean(value: Value<Self>) -> Self::Rust {
+        let object = value.into_raw();
         if o::is_scalar(object) {
             return None;
         }
-        let value = o::ctor_get(object, 0);
-        inc(value);
-        dec(object);
-        Some(C::from_lean(value))
+        unsafe {
+            let fields = Fields::of(object);
+            let field = fields.object::<C>(0);
+            fields.done();
+            Some(C::from_lean(field))
+        }
     }
 }
 
 /// Lean's `α × β` as a pair.
-pub struct Pair<A, B>(PhantomData<(A, B)>);
+pub struct Prod<A, B>(PhantomData<(A, B)>);
 
-impl<A: Codec, B: Codec> Codec for Pair<A, B> {
-    type Rust = (A::Rust, B::Rust);
-
-    fn to_lean(value: &Self::Rust) -> Obj {
+impl<A: Codec, B: Codec> Prod<A, B> {
+    fn pair(first: Value<A>, second: Value<B>) -> Value<Self> {
         unsafe {
             let pair = o::alloc_ctor(0, 2, 0, 0);
-            o::ctor_set(pair, 0, A::to_lean(&value.0));
-            o::ctor_set(pair, 1, B::to_lean(&value.1));
-            pair
+            o::ctor_set(pair, 0, first.into_object());
+            o::ctor_set(pair, 1, second.into_object());
+            Value::from_raw(pair)
         }
     }
 
-    unsafe fn from_lean(object: Obj) -> Self::Rust {
-        let (first, second) = (o::ctor_get(object, 0), o::ctor_get(object, 1));
-        inc(first);
-        inc(second);
-        dec(object);
-        (A::from_lean(first), B::from_lean(second))
+    /// The Lean pair of two values held separately, as the entries of a Rust map are.
+    pub fn from_refs(first: &A::Rust, second: &B::Rust) -> Value<Self> {
+        Self::pair(A::to_lean(first), B::to_lean(second))
+    }
+}
+
+impl<A: Codec, B: Codec> Codec for Prod<A, B> {
+    type Rust = (A::Rust, B::Rust);
+    type Repr = Obj;
+
+    fn into_lean(value: Self::Rust) -> Value<Self> {
+        let first = A::into_lean(value.0);
+        Self::pair(first, B::into_lean(value.1))
+    }
+
+    fn to_lean(value: &Self::Rust) -> Value<Self> {
+        Self::from_refs(&value.0, &value.1)
+    }
+
+    fn from_lean(value: Value<Self>) -> Self::Rust {
+        unsafe {
+            let fields = Fields::of(value.into_raw());
+            let (first, second) = (fields.object::<A>(0), fields.object::<B>(1));
+            fields.done();
+            let first = A::from_lean(first);
+            (first, B::from_lean(second))
+        }
+    }
+}
+
+/// Lean's `Except ε α` as a `Result`. Lean names the error type first, Rust the value type.
+pub struct Except<E, A>(PhantomData<(E, A)>);
+
+impl<E: Codec, A: Codec> Except<E, A> {
+    /// `Except.error` is constructor 0 and `Except.ok` constructor 1, each with one field.
+    fn with(tag: u32, field: Obj) -> Value<Self> {
+        unsafe {
+            let object = o::alloc_ctor(tag, 1, 0, 0);
+            o::ctor_set(object, 0, field);
+            Value::from_raw(object)
+        }
+    }
+}
+
+impl<E: Codec, A: Codec> Codec for Except<E, A> {
+    type Rust = Result<A::Rust, E::Rust>;
+    type Repr = Obj;
+
+    fn into_lean(value: Self::Rust) -> Value<Self> {
+        match value {
+            Err(error) => Self::with(0, E::into_lean(error).into_object()),
+            Ok(value) => Self::with(1, A::into_lean(value).into_object()),
+        }
+    }
+
+    fn to_lean(value: &Self::Rust) -> Value<Self> {
+        match value {
+            Err(error) => Self::with(0, E::to_lean(error).into_object()),
+            Ok(value) => Self::with(1, A::to_lean(value).into_object()),
+        }
+    }
+
+    fn from_lean(value: Value<Self>) -> Self::Rust {
+        let object = value.into_raw();
+        unsafe {
+            let ok = o::obj_tag(object) == 1;
+            let fields = Fields::of(object);
+            if ok {
+                let field = fields.object::<A>(0);
+                fields.done();
+                Ok(A::from_lean(field))
+            } else {
+                let field = fields.object::<E>(0);
+                fields.done();
+                Err(E::from_lean(field))
+            }
+        }
     }
 }
 
@@ -167,92 +702,23 @@ pub struct Boxed<C>(PhantomData<C>);
 
 impl<C: Codec> Codec for Boxed<C> {
     type Rust = Box<C::Rust>;
+    type Repr = C::Repr;
 
-    fn to_lean(value: &Self::Rust) -> Obj {
-        C::to_lean(value)
+    fn into_lean(value: Self::Rust) -> Value<Self> {
+        unsafe { C::into_lean(*value).cast() }
     }
 
-    unsafe fn from_lean(object: Obj) -> Self::Rust {
-        Box::new(C::from_lean(object))
-    }
-}
-
-/// Lean's `ByteArray` as a `Vec<u8>`.
-pub struct ByteArray;
-
-impl Codec for ByteArray {
-    type Rust = Vec<u8>;
-
-    fn to_lean(value: &Vec<u8>) -> Obj {
-        crate::sarray::byte_array_from_vec(value.clone())
+    fn to_lean(value: &Self::Rust) -> Value<Self> {
+        unsafe { C::to_lean(value).cast() }
     }
 
-    unsafe fn from_lean(object: Obj) -> Vec<u8> {
-        crate::sarray::byte_array_into_vec(object)
-    }
-}
-
-/// Lean's `FloatArray` as a `Vec<f64>`.
-pub struct FloatArray;
-
-impl Codec for FloatArray {
-    type Rust = Vec<f64>;
-
-    fn to_lean(value: &Vec<f64>) -> Obj {
-        crate::sarray::float_array_from_vec(value.clone())
-    }
-
-    unsafe fn from_lean(object: Obj) -> Vec<f64> {
-        crate::sarray::float_array_into_vec(object)
-    }
-}
-
-impl<A: Codec, B: Codec> Pair<A, B> {
-    /// The Lean pair of two values held separately, as the entries of a Rust map are.
-    pub fn from_refs(first: &A::Rust, second: &B::Rust) -> Obj {
-        unsafe {
-            let pair = o::alloc_ctor(0, 2, 0, 0);
-            o::ctor_set(pair, 0, A::to_lean(first));
-            o::ctor_set(pair, 1, B::to_lean(second));
-            pair
-        }
-    }
-}
-
-/// Lean's `Except ε α` as a `Result`. Lean names the error type first, Rust the value type.
-pub struct Except<E, A>(PhantomData<(E, A)>);
-
-impl<E: Codec, A: Codec> Codec for Except<E, A> {
-    type Rust = Result<A::Rust, E::Rust>;
-
-    fn to_lean(value: &Self::Rust) -> Obj {
-        // `Except.error` is constructor 0 and `Except.ok` constructor 1, each with one field.
-        let (tag, field) = match value {
-            Err(error) => (0, E::to_lean(error)),
-            Ok(value) => (1, A::to_lean(value)),
-        };
-        unsafe {
-            let object = o::alloc_ctor(tag, 1, 0, 0);
-            o::ctor_set(object, 0, field);
-            object
-        }
-    }
-
-    unsafe fn from_lean(object: Obj) -> Self::Rust {
-        let field = o::ctor_get(object, 0);
-        inc(field);
-        let ok = o::obj_tag(object) == 1;
-        dec(object);
-        if ok {
-            Ok(A::from_lean(field))
-        } else {
-            Err(E::from_lean(field))
-        }
+    fn from_lean(value: Value<Self>) -> Self::Rust {
+        Box::new(C::from_lean(unsafe { value.cast() }))
     }
 }
 
 /// `limbs` padded with zeros to `N` limbs, or `None` when there are more.
-pub(crate) fn fixed_limbs<const N: usize>(limbs: &[u64]) -> ::core::option::Option<[u64; N]> {
+pub(crate) fn fixed_limbs<const N: usize>(limbs: &[u64]) -> core::option::Option<[u64; N]> {
     let mut out = [0u64; N];
     out.get_mut(..limbs.len())?.copy_from_slice(limbs);
     Some(out)
@@ -317,15 +783,19 @@ pub struct BitVec<W>(PhantomData<W>);
 
 impl<W: Word> Codec for BitVec<W> {
     type Rust = W;
+    type Repr = Obj;
 
-    fn to_lean(value: &W) -> Obj {
-        value.to_nat()
+    fn into_lean(value: W) -> Value<Self> {
+        unsafe { Value::from_raw(value.to_nat()) }
     }
 
-    unsafe fn from_lean(object: Obj) -> W {
-        let value = W::of_nat(object);
-        dec(object);
-        value
+    fn to_lean(value: &W) -> Value<Self> {
+        Self::into_lean(*value)
+    }
+
+    fn from_lean(value: Value<Self>) -> W {
+        // The number is released when `value` goes out of scope.
+        unsafe { W::of_nat(value.as_raw()) }
     }
 }
 
@@ -360,13 +830,24 @@ impl<W: Word> Codec for BitVec<W> {
 /// [package.metadata.inlean.types]
 /// "BitVec 256" = "crate::U256Primitive"
 /// ```
+///
+/// Both functions must be total, and a value that goes to Lean and comes back must be the
+/// same value: a function written in Lean is proved for every value of its Lean types, and
+/// that is only worth something if every Rust value is one of them.
 pub trait Primitive {
     /// The Rust type inlean gives the Lean type by default.
     type Lean;
     /// The type to use instead.
     type Rust;
 
+    /// The default type's value of a value that stays with the caller.
     fn to_lean(value: &Self::Rust) -> Self::Lean;
+
+    /// The default type's value of a value that is given up. Implement it when the value
+    /// owns something that can move into the result, such as a buffer; the default copies.
+    fn into_lean(value: Self::Rust) -> Self::Lean {
+        Self::to_lean(&value)
+    }
 
     fn from_lean(value: Self::Lean) -> Self::Rust;
 }
@@ -376,12 +857,129 @@ pub struct Via<C, P>(PhantomData<(C, P)>);
 
 impl<C: Codec, P: Primitive<Lean = C::Rust>> Codec for Via<C, P> {
     type Rust = P::Rust;
+    type Repr = C::Repr;
 
-    fn to_lean(value: &P::Rust) -> Obj {
-        C::to_lean(&P::to_lean(value))
+    fn into_lean(value: P::Rust) -> Value<Self> {
+        unsafe { C::into_lean(P::into_lean(value)).cast() }
     }
 
-    unsafe fn from_lean(object: Obj) -> P::Rust {
-        P::from_lean(C::from_lean(object))
+    fn to_lean(value: &P::Rust) -> Value<Self> {
+        // The default type's value is ours, so it moves into Lean.
+        unsafe { C::into_lean(P::to_lean(value)).cast() }
+    }
+
+    fn from_lean(value: Value<Self>) -> P::Rust {
+        P::from_lean(C::from_lean(unsafe { value.cast() }))
+    }
+}
+
+/// An argument of type `T` for a function written in Lean: the value itself, which moves
+/// into Lean, or a reference to it, which is copied.
+///
+/// A value may also come in what holds it: a `Box`, a reference to a `Box`, an `Rc` or an
+/// `Arc`, or a `Cow`. A `String` also takes a `&str`, and a `Vec<T>` a slice or an array of
+/// `T`.
+///
+/// ```
+/// # fn shout(text: impl inlean_runtime::Pass<String>) {}
+/// let name = String::from("ada");
+/// shout(&name);  // copied
+/// shout("ada");  // copied
+/// shout(name);   // moved: Lean's string is this buffer
+/// ```
+pub trait Pass<T>: Sized {
+    /// The Lean value of the argument under the codec the function names.
+    #[doc(hidden)]
+    fn pass<C: Codec<Rust = T>>(self) -> Value<C>;
+}
+
+impl<T> Pass<T> for T {
+    #[inline]
+    fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::into_lean(self)
+    }
+}
+
+impl<T> Pass<T> for &T {
+    #[inline]
+    fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::to_lean(self)
+    }
+}
+
+impl Pass<std::string::String> for &str {
+    #[inline]
+    fn pass<C: Codec<Rust = std::string::String>>(self) -> Value<C> {
+        C::into_lean(self.to_owned())
+    }
+}
+
+impl<T: Clone> Pass<Vec<T>> for &[T] {
+    #[inline]
+    fn pass<C: Codec<Rust = Vec<T>>>(self) -> Value<C> {
+        C::into_lean(self.to_vec())
+    }
+}
+
+impl<T: Clone, const N: usize> Pass<Vec<T>> for &[T; N] {
+    #[inline]
+    fn pass<C: Codec<Rust = Vec<T>>>(self) -> Value<C> {
+        C::into_lean(self.to_vec())
+    }
+}
+
+impl<T, const N: usize> Pass<Vec<T>> for [T; N] {
+    #[inline]
+    fn pass<C: Codec<Rust = Vec<T>>>(self) -> Value<C> {
+        C::into_lean(Vec::from(self))
+    }
+}
+
+impl<T> Pass<T> for Box<T> {
+    #[inline]
+    fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::into_lean(*self)
+    }
+}
+
+impl<T> Pass<T> for &Box<T> {
+    #[inline]
+    fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::to_lean(self)
+    }
+}
+
+impl<T> Pass<T> for &std::rc::Rc<T> {
+    #[inline]
+    fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::to_lean(self)
+    }
+}
+
+impl<T> Pass<T> for &std::sync::Arc<T> {
+    #[inline]
+    fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::to_lean(self)
+    }
+}
+
+impl<T: Clone> Pass<T> for std::borrow::Cow<'_, T> {
+    #[inline]
+    fn pass<C: Codec<Rust = T>>(self) -> Value<C> {
+        C::into_lean(self.into_owned())
+    }
+}
+
+impl Pass<std::string::String> for std::borrow::Cow<'_, str> {
+    #[inline]
+    fn pass<C: Codec<Rust = std::string::String>>(self) -> Value<C> {
+        C::into_lean(self.into_owned())
+    }
+}
+
+impl<T: Clone> Pass<Vec<T>> for std::borrow::Cow<'_, [T]> {
+    #[inline]
+    fn pass<C: Codec<Rust = Vec<T>>>(self) -> Value<C> {
+        C::into_lean(self.into_owned())
     }
 }

@@ -1,7 +1,8 @@
 //! The public `Int` type: conversions, parsing and printing, ordering, hashing, and its
 //! reference counting.
 
-use inlean_runtime::{live_objects, FromLean, Int, Nat, ParseIntError, ToLean, TooLarge};
+use inlean_runtime::codec;
+use inlean_runtime::{live_objects, Codec, Int, Nat, ParseIntError, TooLarge};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -164,11 +165,13 @@ fn clone_drop_and_round_trip_balance() {
         assert_eq!(copies[3].to_string(), "-123456789012345678901234567890123456789");
         for text in ["0", "-2147483649", "2147483648", "-99999999999999999999999"] {
             let x = i(text);
-            let back = unsafe { Int::from_lean(x.to_lean()) };
+            let back = codec::Int::from_lean(codec::Int::to_lean(&x));
+            assert_eq!(back, x);
+            let back = codec::Int::from_lean(codec::Int::into_lean(x.clone()));
             assert_eq!(back, x);
         }
         let v = vec![Int::from(-1i8), i("99999999999999999999999")];
-        assert_eq!(unsafe { Vec::<Int>::from_lean(v.to_lean()) }, v);
+        assert_eq!(codec::Array::<codec::Int>::from_lean(codec::Array::<codec::Int>::to_lean(&v)), v);
     }
     assert_eq!(live_objects(), start);
 }

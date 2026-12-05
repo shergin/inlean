@@ -4,21 +4,23 @@
 //!
 //! A conversion is named by a type that implements the runtime's `Codec` trait and mirrors
 //! the Lean type, because the Rust type does not determine the Lean type: `Array α` and
-//! `List α` are both `Vec<T>`.
+//! `List α` are both `Vec<T>`. The codec of a type from Lean's library is the type of the
+//! same name in the runtime's `codec` module, and a type of the snippet gets a codec
+//! generated next to its Rust definition.
 
 use crate::ir::{CtorDef, FieldDef, Layout, LeanTy, Module, Ty, TypeDef};
 use std::fmt::Write;
 
-/// How a value crosses between Rust and the Lean function.
-pub(crate) enum Crossing {
-    /// An unboxed scalar. The templates convert a Rust value to its IR form and back; `{}`
-    /// is the value and `{rt}` the path of the runtime.
-    Scalar { to_ir: &'static str, from_ir: &'static str },
-    /// A `Nat` or `Int` parameter: anything that converts to the runtime's type of this name
-    /// is accepted.
-    Number(&'static str),
-    /// An object made from the Rust value by [`Surface::pass`] and read back with the codec.
-    Converted,
+/// How a parameter of a wrapper takes its argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Passing {
+    /// The Rust type itself: a scalar, or a few words that are copied either way.
+    Value,
+    /// Anything that converts into the Rust type. For the numbers, which a caller has as
+    /// machine integers more often than as the type.
+    Into,
+    /// The value, which moves into Lean, or a reference to it, which is copied.
+    Either,
 }
 
 /// How a Lean type appears in the signature of a Rust wrapper.
@@ -29,40 +31,43 @@ pub(crate) struct Surface {
     pub(crate) owned: String,
     /// The IR type the compiler uses for it.
     pub(crate) ir: Ty,
-    pub(crate) crossing: Crossing,
     /// The type that implements `Codec` for it.
     pub(crate) codec: String,
-    /// An expression for the Lean object of a parameter; `{}` is the parameter.
-    pub(crate) pass: String,
+    pub(crate) passing: Passing,
 }
 
-/// The Rust type, IR type and conversions of an unboxed scalar type.
-fn scalar(name: &str) -> Option<(&'static str, Ty, &'static str, &'static str)> {
+impl Surface {
+    /// An expression for the Lean value of the parameter `name`. `rt` is the path of the
+    /// runtime.
+    pub(crate) fn pass(&self, name: &str, rt: &str) -> String {
+        let codec = &self.codec;
+        match self.passing {
+            Passing::Value => format!("<{codec} as {rt}::Codec>::into_lean({name})"),
+            Passing::Into => format!("<{codec} as {rt}::Codec>::into_lean({name}.into())"),
+            Passing::Either => format!("{rt}::Pass::pass::<{codec}>({name})"),
+        }
+    }
+}
+
+/// The Rust type and the IR type of an unboxed scalar type.
+fn scalar(name: &str) -> Option<(&'static str, Ty)> {
     Some(match name {
-        "UInt8" => ("u8", Ty::U8, "{}", "{}"),
-        "UInt16" => ("u16", Ty::U16, "{}", "{}"),
-        "UInt32" => ("u32", Ty::U32, "{}", "{}"),
-        "UInt64" => ("u64", Ty::U64, "{}", "{}"),
-        "USize" => ("usize", Ty::Usize, "{}", "{}"),
-        "Float" => ("f64", Ty::F64, "{}", "{}"),
-        "Float32" => ("f32", Ty::F32, "{}", "{}"),
-        "Int8" => ("i8", Ty::U8, "{} as u8", "{} as i8"),
-        "Int16" => ("i16", Ty::U16, "{} as u16", "{} as i16"),
-        "Int32" => ("i32", Ty::U32, "{} as u32", "{} as i32"),
-        "Int64" => ("i64", Ty::U64, "{} as u64", "{} as i64"),
-        "ISize" => ("isize", Ty::Usize, "{} as usize", "{} as isize"),
-        "Bool" => ("bool", Ty::U8, "{} as u8", "{} != 0"),
-        "Char" => ("char", Ty::U32, "{} as u32", "{rt}::char_of_u32({})"),
+        "UInt8" => ("u8", Ty::U8),
+        "UInt16" => ("u16", Ty::U16),
+        "UInt32" => ("u32", Ty::U32),
+        "UInt64" => ("u64", Ty::U64),
+        "USize" => ("usize", Ty::Usize),
+        "Float" => ("f64", Ty::F64),
+        "Float32" => ("f32", Ty::F32),
+        "Int8" => ("i8", Ty::U8),
+        "Int16" => ("i16", Ty::U16),
+        "Int32" => ("i32", Ty::U32),
+        "Int64" => ("i64", Ty::U64),
+        "ISize" => ("isize", Ty::Usize),
+        "Bool" => ("bool", Ty::U8),
+        "Char" => ("char", Ty::U32),
         _ => return None,
     })
-}
-
-/// The scalar a Lean type is, if it is one.
-fn scalar_of(ty: &LeanTy) -> Option<(&'static str, Ty, &'static str, &'static str)> {
-    match ty {
-        LeanTy::Const(name, args) if args.is_empty() => scalar(name),
-        _ => None,
-    }
 }
 
 /// What is known while a type is mapped.
@@ -141,7 +146,6 @@ fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
 /// [`map`] for a type that keeps inlean's own Rust type.
 fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
     let rt = cx.rt;
-    let plain = |rust: String| Some(Mapping { codec: format!("{rt}::codec::Plain<{rust}>"), rust });
     let (name, args) = match ty {
         // In a type's definition, a parameter is a generic parameter with a codec to match.
         LeanTy::Param(index) => return Some(Mapping { rust: format!("T{index}"), codec: format!("C{index}") }),
@@ -149,13 +153,15 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
         _ => return None,
     };
     let nested = |i: usize, on_heap: bool| map(args.get(i)?, cx, on_heap);
+    // The codec of a type from Lean's library has the type's name.
+    let named = |rust: String| Some(Mapping { rust, codec: format!("{rt}::codec::{name}") });
     match (name, args.len()) {
-        (name, 0) if scalar(name).is_some() => plain(scalar(name)?.0.to_owned()),
-        ("Nat", 0) => plain(format!("{rt}::Nat")),
-        ("Int", 0) => plain(format!("{rt}::Int")),
-        ("String", 0) => plain("::std::string::String".to_owned()),
-        ("ByteArray", 0) => Some(Mapping { rust: "::std::vec::Vec<u8>".to_owned(), codec: format!("{rt}::codec::ByteArray") }),
-        ("FloatArray", 0) => Some(Mapping { rust: "::std::vec::Vec<f64>".to_owned(), codec: format!("{rt}::codec::FloatArray") }),
+        (name, 0) if scalar(name).is_some() => named(scalar(name)?.0.to_owned()),
+        ("Nat" | "Int", 0) => named(format!("{rt}::{name}")),
+        ("String", 0) => named("::std::string::String".to_owned()),
+        ("ByteArray", 0) => named("::std::vec::Vec<u8>".to_owned()),
+        ("FloatArray", 0) => named("::std::vec::Vec<f64>".to_owned()),
+        ("Unit" | "PUnit", 0) => Some(Mapping { rust: "()".to_owned(), codec: format!("{rt}::codec::Unit") }),
         ("Std.HashMap", _) | ("Std.HashSet", _) | ("Inlean.Map", 2) => {
             // Converted by Lean's own code, through functions the driver added for this type.
             let index = cx.module.adapters.iter().position(|a| a.ty == *ty)?;
@@ -177,7 +183,6 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
                 codec: format!("{rt}::codec::Option<{}>", item.codec),
             })
         }
-        ("Unit" | "PUnit", 0) => plain("()".to_owned()),
         ("BitVec", 1) => {
             let word = word(args.first()?)?;
             Some(Mapping { codec: format!("{rt}::codec::BitVec<{word}>"), rust: word })
@@ -194,7 +199,7 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
             let (first, second) = (nested(0, on_heap)?, nested(1, on_heap)?);
             Some(Mapping {
                 rust: format!("({}, {})", first.rust, second.rust),
-                codec: format!("{rt}::codec::Pair<{}, {}>", first.codec, second.codec),
+                codec: format!("{rt}::codec::Prod<{}, {}>", first.codec, second.codec),
             })
         }
         (name, count) => {
@@ -228,16 +233,10 @@ pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> O
     if primitive(ty, module).is_none() {
         return Some(default);
     }
-    // The crate's own type, by value or by reference as the caller has it.
+    // The crate's own type: nothing is known about it, so it is passed like any value that
+    // may own something.
     let Mapping { rust, codec } = map(ty, cx, false)?;
-    Some(Surface {
-        param: format!("impl ::core::borrow::Borrow<{rust}>"),
-        owned: rust,
-        ir: default.ir,
-        crossing: Crossing::Converted,
-        pass: format!("<{codec} as {rt}::Codec>::to_lean(::core::borrow::Borrow::borrow(&{{}}))"),
-        codec,
-    })
+    Some(Surface { param: format!("impl {rt}::Pass<{rust}>"), owned: rust, ir: default.ir, codec, passing: Passing::Either })
 }
 
 /// [`surface`] for a type that keeps inlean's own Rust type.
@@ -245,64 +244,24 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
     let Context { rt, module, .. } = cx;
     let Mapping { rust, codec } = map_default(ty, cx, false)?;
     let LeanTy::Const(name, args) = ty else { return None };
-    let converted = |param: String, ir: Ty, pass: String| {
-        Some(Surface { param, owned: rust.clone(), ir, crossing: Crossing::Converted, codec: codec.clone(), pass })
-    };
-    let by_codec = |value: &str| format!("<{codec} as {rt}::Codec>::to_lean({value})");
-    match (name.as_str(), args.len()) {
-        (name, 0) if scalar(name).is_some() => {
-            let (_, ir, to_ir, from_ir) = scalar(name)?;
-            Some(Surface {
-                param: rust.clone(),
-                owned: rust.clone(),
-                ir,
-                crossing: Crossing::Scalar { to_ir, from_ir },
-                codec: codec.clone(),
-                pass: String::new(),
-            })
-        }
-        ("Nat" | "Int", 0) => Some(Surface {
-            param: format!("impl ::core::convert::Into<{rust}>"),
-            owned: rust.clone(),
-            ir: Ty::TObj,
-            crossing: Crossing::Number(if name == "Nat" { "Nat" } else { "Int" }),
-            codec: codec.clone(),
-            pass: String::new(),
-        }),
-        // A `String` given by value becomes the Lean string without a copy; a `&str` is copied.
-        ("String", 0) => converted(
-            "impl ::core::convert::Into<::std::string::String>".to_owned(),
-            Ty::Obj,
-            format!("{rt}::string::from_string({{}}.into())"),
-        ),
-        // Lean's unboxed arrays are a `Vec` inside: one given by value moves in without a copy.
-        ("ByteArray", 0) => converted(
-            "impl ::core::convert::Into<::std::vec::Vec<u8>>".to_owned(),
-            Ty::Obj,
-            format!("{rt}::sarray::byte_array_from_vec({{}}.into())"),
-        ),
-        ("FloatArray", 0) => converted(
-            "impl ::core::convert::Into<::std::vec::Vec<f64>>".to_owned(),
-            Ty::Obj,
-            format!("{rt}::sarray::float_array_from_vec({{}}.into())"),
-        ),
-        ("Array", 1) | ("List", 1) => {
-            let item = map(args.first()?, cx, true)?.rust;
-            let ir = if name == "Array" { Ty::Obj } else { Ty::TObj };
-            converted(format!("&[{item}]"), ir, format!("<{codec}>::from_slice({{}})"))
-        }
-        ("Std.HashMap", _) | ("Std.HashSet", _) => converted(format!("&{rust}"), Ty::Obj, by_codec("{}")),
-        ("Inlean.Map", 2) => converted(format!("&{rust}"), Ty::TObj, by_codec("{}")),
-        ("BitVec", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
-        ("Option", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
-        ("Prod", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
-        ("Except", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
+    let (ir, passing) = match (name.as_str(), args.len()) {
+        (name, 0) if scalar(name).is_some() => (scalar(name)?.1, Passing::Value),
+        ("Nat" | "Int", 0) => (Ty::TObj, Passing::Into),
+        ("BitVec", 1) => (Ty::TObj, Passing::Value),
+        ("String" | "ByteArray" | "FloatArray", 0) | ("Array", 1) => (Ty::Obj, Passing::Either),
+        ("Std.HashMap", _) | ("Std.HashSet", _) | ("Prod", 2) | ("Except", 2) => (Ty::Obj, Passing::Either),
+        ("List", 1) | ("Option", 1) | ("Inlean.Map", 2) => (Ty::TObj, Passing::Either),
         _ => {
             let def = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len())?;
-            // Taken by reference, like slices: the value is only read.
-            converted(format!("&{rust}"), representation(def, args, cx)?, by_codec("{}"))
+            (representation(def, args, cx)?, Passing::Either)
         }
-    }
+    };
+    let param = match passing {
+        Passing::Value => rust.clone(),
+        Passing::Into => format!("impl ::core::convert::Into<{rust}>"),
+        Passing::Either => format!("impl {rt}::Pass<{rust}>"),
+    };
+    Some(Surface { param, owned: rust, ir, codec, passing })
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
@@ -394,30 +353,6 @@ fn representation(def: &TypeDef, args: &[LeanTy], cx: Context) -> Option<Ty> {
     }
 }
 
-/// An unboxed scalar of IR type `ty` read out of the object `object`.
-pub(crate) fn unbox(ty: Ty, object: &str, rt: &str) -> String {
-    match ty {
-        Ty::U32 => format!("{rt}::unbox_uint32({object})"),
-        Ty::U64 => format!("{rt}::unbox_uint64({object})"),
-        Ty::Usize => format!("{rt}::unbox_usize({object})"),
-        Ty::F64 => format!("{rt}::unbox_float({object})"),
-        Ty::F32 => format!("{rt}::unbox_float32({object})"),
-        _ => format!("({rt}::unbox({object}) as {})", ty.scalar().unwrap_or("usize")),
-    }
-}
-
-/// The object that holds the unboxed scalar `value` of IR type `ty`.
-pub(crate) fn box_(ty: Ty, value: &str, rt: &str) -> String {
-    match ty {
-        Ty::U32 => format!("{rt}::box_uint32({value})"),
-        Ty::U64 => format!("{rt}::box_uint64({value})"),
-        Ty::Usize => format!("{rt}::box_usize({value})"),
-        Ty::F64 => format!("{rt}::box_float({value})"),
-        Ty::F32 => format!("{rt}::box_float32({value})"),
-        _ => format!("{rt}::box_({value} as usize)"),
-    }
-}
-
 /// Whether a value of type `from` can contain a value of the type named `to`.
 fn reaches(module: &Module, from: &LeanTy, to: &str, seen: &mut Vec<String>) -> bool {
     let LeanTy::Const(name, args) = from else { return false };
@@ -476,14 +411,12 @@ fn hashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> bool {
 /// A field of a constructor as the generated code sees it.
 struct Field<'a> {
     def: &'a FieldDef,
-    /// Its name in the Rust definition and in patterns.
+    /// Its name in the Rust definition.
     name: String,
     /// Its Rust type in the definition.
     ty: String,
     /// The codec of its type.
     codec: String,
-    /// The conversions of its type if it is an unboxed scalar that crosses as itself.
-    scalar: Option<(&'static str, &'static str)>,
 }
 
 fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field<'a>>, String> {
@@ -512,11 +445,7 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
         })?;
         let name = snake_case(&field.name);
         let name = if is_plain_identifier(&name) { name } else { format!("field{i}") };
-        let scalar = match primitive(&field.ty, cx.module) {
-            Some(_) => None,
-            None => scalar_of(&field.ty).map(|(_, _, to_ir, from_ir)| (to_ir, from_ir)),
-        };
-        out.push(Field { def: field, name, ty: mapping.rust, codec: mapping.codec, scalar });
+        out.push(Field { def: field, name, ty: mapping.rust, codec: mapping.codec });
     }
     Ok(out)
 }
@@ -532,58 +461,75 @@ fn scalar_kind(ty: Ty) -> &'static str {
     }
 }
 
-/// Statements that build the Lean object of constructor `ctor` from bindings named after
-/// the fields, each a reference to the field's value. The object is the block's value.
-fn build(ctor: &CtorDef, fields: &[Field], rt: &str) -> String {
+/// Whether a constructor is a number in the pointer bits: it has nothing to store.
+fn is_unit(ctor: &CtorDef) -> bool {
     let c = &ctor.ctor;
-    if c.size == 0 && c.usize == 0 && c.ssize == 0 {
+    c.size == 0 && c.usize == 0 && c.ssize == 0
+}
+
+/// An expression for the Lean object of constructor `ctor`, whose fields are in the
+/// variables `f0`, `f1` and so on: the values themselves when they are `owned`, and
+/// references to them otherwise.
+fn build(ctor: &CtorDef, fields: &[Field], owned: bool, rt: &str) -> String {
+    let c = &ctor.ctor;
+    if is_unit(ctor) {
         return format!("{rt}::box_({})", c.cidx);
     }
-    let mut out = format!("let object = {rt}::alloc_ctor({}, {}, {}, {}); ", c.cidx, c.size, c.usize, c.ssize);
-    for field in fields {
-        let (name, codec) = (&field.name, &field.codec);
-        let object = format!("<{codec} as {rt}::Codec>::to_lean({name})");
-        // A scalar field holds the unboxed value; for a type without a direct conversion it
-        // is taken out of the boxed form.
-        let scalar = |ir: Ty| match field.scalar {
-            Some((to_ir, _)) => to_ir.replace("{rt}", rt).replace("{}", &format!("(*{name})")),
-            None => format!("{{ let boxed = {object}; let value = {}; {rt}::dec(boxed); value }}", unbox(ir, "boxed", rt)),
-        };
+    let convert = if owned { "into_lean" } else { "to_lean" };
+    let mut out = String::from("{ ");
+    // Every field becomes a Lean value before the object is made, so that a conversion that
+    // panics leaves nothing half built behind.
+    for (i, field) in fields.iter().enumerate() {
+        let _ = write!(out, "let v{i} = <{} as {rt}::Codec>::{convert}(f{i}); ", field.codec);
+    }
+    let _ = write!(out, "let object = {rt}::alloc_ctor({}, {}, {}, {}); ", c.cidx, c.size, c.usize, c.ssize);
+    for (i, field) in fields.iter().enumerate() {
+        // An object field holds the value as an object. A scalar field holds it as Lean
+        // passes it, which is the codec's representation.
         let _ = match field.def.layout {
-            Layout::Object(i) => write!(out, "{rt}::ctor_set(object, {i}, {object}); "),
-            Layout::Usize(slot) => write!(out, "{rt}::ctor_set_usize(object, {slot}, {}); ", scalar(Ty::Usize)),
+            Layout::Object(index) => write!(out, "{rt}::ctor_set(object, {index}, v{i}.into_object()); "),
+            Layout::Usize(slot) => write!(out, "{rt}::ctor_set_usize(object, {slot}, v{i}.into_raw()); "),
+            Layout::Scalar { offset, ty } => {
+                write!(out, "{rt}::ctor_set_{}(object, {}, {offset}, v{i}.into_raw()); ", scalar_kind(ty), c.size + c.usize)
+            }
+            Layout::Erased | Layout::Other => Ok(()),
+        };
+    }
+    out.push_str("object }");
+    out
+}
+
+/// An expression for the Rust value of constructor `ctor`, read out of the variable `object`,
+/// whose reference is given up. `make` writes the Rust value from an expression per field.
+fn take(ctor: &CtorDef, fields: &[Field], rt: &str, make: &dyn Fn(Vec<String>) -> String) -> String {
+    let c = &ctor.ctor;
+    if is_unit(ctor) {
+        return make(Vec::new());
+    }
+    // The fields are read as Lean values and the object given up before any of them is
+    // converted: taken if nothing else refers to the object, shared with it otherwise.
+    let mut out = format!("{{ let fields = {rt}::codec::Fields::of(object); ");
+    for (i, field) in fields.iter().enumerate() {
+        let codec = &field.codec;
+        let _ = match field.def.layout {
+            Layout::Object(index) => write!(out, "let v{i} = fields.object::<{codec}>({index}); "),
+            Layout::Usize(slot) => {
+                write!(out, "let v{i} = {rt}::Value::<{codec}>::from_raw({rt}::ctor_get_usize(object, {slot})); ")
+            }
             Layout::Scalar { offset, ty } => write!(
                 out,
-                "{rt}::ctor_set_{}(object, {}, {offset}, {}); ",
+                "let v{i} = {rt}::Value::<{codec}>::from_raw({rt}::ctor_get_{}(object, {}, {offset})); ",
                 scalar_kind(ty),
-                c.size + c.usize,
-                scalar(ty)
+                c.size + c.usize
             ),
             Layout::Erased | Layout::Other => Ok(()),
         };
     }
-    out.push_str("object");
+    out.push_str("fields.done(); ");
+    let values =
+        fields.iter().enumerate().map(|(i, f)| format!("{}: <{} as {rt}::Codec>::from_lean(v{i})", f.name, f.codec)).collect();
+    let _ = write!(out, "{} }}", make(values));
     out
-}
-
-/// An expression that reads field `field` of constructor `ctor` out of `object`.
-fn read(ctor: &CtorDef, field: &Field, rt: &str) -> String {
-    let codec = &field.codec;
-    let scalar = |ir: Ty, raw: String| match field.scalar {
-        Some((_, from_ir)) => from_ir.replace("{rt}", rt).replace("{}", &raw),
-        None => format!("<{codec} as {rt}::Codec>::from_lean({})", box_(ir, &raw, rt)),
-    };
-    match field.def.layout {
-        Layout::Object(i) => format!(
-            "{{ let field = {rt}::ctor_get(object, {i}); {rt}::inc(field); <{codec} as {rt}::Codec>::from_lean(field) }}"
-        ),
-        Layout::Usize(slot) => scalar(Ty::Usize, format!("{rt}::ctor_get_usize(object, {slot})")),
-        Layout::Scalar { offset, ty } => scalar(
-            ty,
-            format!("{rt}::ctor_get_{}(object, {}, {offset})", scalar_kind(ty), ctor.ctor.size + ctor.ctor.usize),
-        ),
-        Layout::Erased | Layout::Other => String::new(),
-    }
 }
 
 /// The Rust definition of one type of the snippet, with its codec.
@@ -615,6 +561,10 @@ fn definition(def: &TypeDef, rt: &str, module: &Module, unique: &str) -> Result<
         } else {
             format!("{} {{ {} }}", path(ctor), items.join(", "))
         }
+    };
+    // A pattern for a value of constructor `ctor` that binds its fields to `f0`, `f1`, ...
+    let pattern = |ctor: &CtorDef, fields: &[Field]| {
+        with_fields(ctor, fields.iter().enumerate().map(|(i, f)| format!("{}: f{i}", f.name)).collect())
     };
 
     let mut out = String::new();
@@ -658,7 +608,7 @@ fn definition(def: &TypeDef, rt: &str, module: &Module, unique: &str) -> Result<
     };
     let _ = writeln!(out, "#[doc(hidden)]\n#[allow(non_camel_case_types, dead_code)]");
     let _ = writeln!(out, "pub struct {codec}{}{marker};", generics(&|i| format!("C{i}")));
-    let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe)]");
+    let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe, unused_variables, clippy::all)]");
     let _ = writeln!(
         out,
         "impl{} {rt}::Codec for {codec}{} {{",
@@ -666,38 +616,58 @@ fn definition(def: &TypeDef, rt: &str, module: &Module, unique: &str) -> Result<
         generics(&|i| format!("C{i}"))
     );
     let _ = writeln!(out, "    type Rust = {name}{};", generics(&|i| format!("C{i}::Rust")));
-    let _ = writeln!(out, "    fn to_lean(value: &Self::Rust) -> {rt}::Obj {{");
-    let _ = writeln!(out, "        unsafe {{");
+    // The three conversions. How they are written follows how Lean represents the type.
+    let (repr, into_lean, to_lean, from_lean);
     if let Some(index) = def.trivial {
-        // Lean represents the type as its one stored field.
-        let field = &ctors[0].1[index as usize];
-        let _ = writeln!(out, "            <{} as {rt}::Codec>::to_lean(&value.{})", field.codec, field.name);
-    } else {
-        let _ = writeln!(out, "            match value {{");
-        for (ctor, fields) in &ctors {
-            let bindings = fields.iter().map(|f| f.name.clone()).collect();
-            let _ = writeln!(out, "                {} => {{ {} }}", with_fields(ctor, bindings), build(ctor, fields, rt));
-        }
-        let _ = writeln!(out, "            }}");
-    }
-    let _ = writeln!(out, "        }}\n    }}");
-    let _ = writeln!(out, "    unsafe fn from_lean(object: {rt}::Obj) -> Self::Rust {{");
-    if let Some(index) = def.trivial {
-        let field = &ctors[0].1[index as usize];
-        let value = format!("{}: <{} as {rt}::Codec>::from_lean(object)", field.name, field.codec);
-        let _ = writeln!(out, "        {}", with_fields(ctors[0].0, vec![value]));
-    } else {
-        let _ = writeln!(out, "        let value = match {rt}::obj_tag(object) {{");
+        // Lean represents the type as its one stored field: the same value under another codec.
+        let (ctor, fields) = (ctors[0].0, &ctors[0].1);
+        let field = fields.get(index as usize).ok_or("a structure Lean represents as its field has no such field")?;
+        let inner = format!("<{} as {rt}::Codec>", field.codec);
+        let bind = format!("let {} = value;", with_fields(ctor, vec![format!("{}: field", field.name)]));
+        repr = format!("{inner}::Repr");
+        into_lean = format!("{bind} unsafe {{ {inner}::into_lean(field).cast() }}");
+        to_lean = format!("{bind} unsafe {{ {inner}::to_lean(field).cast() }}");
+        let value = format!("{}: {inner}::from_lean(unsafe {{ value.cast() }})", field.name);
+        from_lean = with_fields(ctor, vec![value]);
+    } else if let Some(scalar) = def.ir.scalar() {
+        // An enumeration: Lean passes the number of the constructor.
+        let mut numbers = String::new();
+        let mut variants = String::new();
         for (i, (ctor, fields)) in ctors.iter().enumerate() {
-            let pattern = if i + 1 == ctors.len() { "_".to_owned() } else { ctor.ctor.cidx.to_string() };
-            let values = fields.iter().map(|f| format!("{}: {}", f.name, read(ctor, f, rt))).collect();
-            let _ = writeln!(out, "            {pattern} => {},", with_fields(ctor, values));
+            let _ = write!(numbers, "{} => {}, ", pattern(ctor, fields), ctor.ctor.cidx);
+            let number = if i + 1 == ctors.len() { "_".to_owned() } else { ctor.ctor.cidx.to_string() };
+            let _ = write!(variants, "{number} => {}, ", with_fields(ctor, Vec::new()));
         }
-        let _ = writeln!(out, "        }};");
-        let _ = writeln!(out, "        {rt}::dec(object);");
-        let _ = writeln!(out, "        value");
+        repr = scalar.to_owned();
+        into_lean = format!("{rt}::Value::from_scalar(match value {{ {numbers}}})");
+        to_lean = into_lean.clone();
+        from_lean = format!("match value.into_raw() {{ {variants}}}");
+    } else {
+        let arms = |owned: bool| {
+            let mut arms = String::new();
+            for (ctor, fields) in &ctors {
+                let _ = writeln!(arms, "                {} => {},", pattern(ctor, fields), build(ctor, fields, owned, rt));
+            }
+            format!("unsafe {{\n            {rt}::Value::from_raw(match value {{\n{arms}            }})\n        }}")
+        };
+        let mut alternatives = String::new();
+        for (i, (ctor, fields)) in ctors.iter().enumerate() {
+            let number = if i + 1 == ctors.len() { "_".to_owned() } else { ctor.ctor.cidx.to_string() };
+            let value = take(ctor, fields, rt, &|values| with_fields(ctor, values));
+            let _ = writeln!(alternatives, "                {number} => {value},");
+        }
+        repr = format!("{rt}::Obj");
+        into_lean = arms(true);
+        to_lean = arms(false);
+        from_lean = format!(
+            "let object = value.into_raw();\n        unsafe {{\n            match {rt}::obj_tag(object) {{\n{alternatives}            }}\n        }}"
+        );
     }
-    let _ = writeln!(out, "    }}\n}}");
+    let _ = writeln!(out, "    type Repr = {repr};");
+    let _ = writeln!(out, "    fn into_lean(value: Self::Rust) -> {rt}::Value<Self> {{\n        {into_lean}\n    }}");
+    let _ = writeln!(out, "    fn to_lean(value: &Self::Rust) -> {rt}::Value<Self> {{\n        {to_lean}\n    }}");
+    let _ = writeln!(out, "    fn from_lean(value: {rt}::Value<Self>) -> Self::Rust {{\n        {from_lean}\n    }}");
+    let _ = writeln!(out, "}}");
     Ok(out)
 }
 
@@ -715,33 +685,46 @@ fn adapter_codec(index: usize, rt: &str, module: &Module, module_name: &str) -> 
             .to_owned());
     }
     let key = map(&args[0], cx, true).ok_or_else(unsupported)?.codec;
-    // How one entry becomes an object, and the codec of the array of entries.
-    let (entry, entries) = if adapter.map {
+    // The codec of one entry, and how an entry the Rust collection lends becomes a Lean value.
+    let (entry, lend) = if adapter.map {
         let value = map(&args[1], cx, true).ok_or_else(unsupported)?.codec;
-        let pair = format!("{rt}::codec::Pair<{key}, {value}>");
-        (format!("|(key, item)| <{pair}>::from_refs(key, item)"), format!("{rt}::codec::Array<{pair}>"))
+        let pair = format!("{rt}::codec::Prod<{key}, {value}>");
+        let lend = format!("|(key, item)| <{pair}>::from_refs(key, item)");
+        (pair, lend)
     } else {
-        (format!("|key| <{key} as {rt}::Codec>::to_lean(key)"), format!("{rt}::codec::Array<{key}>"))
+        let lend = format!("|key| <{key} as {rt}::Codec>::to_lean(key)");
+        (key, lend)
     };
-    // A function Lean decided to give a borrowed parameter leaves the argument to the caller.
-    let release = |symbol: &str, object: &str| match module.decl(symbol).and_then(|d| d.params.first()) {
-        Some(param) if param.borrow => format!("{rt}::dec({object}); "),
-        _ => String::new(),
+    let entries = format!("{rt}::codec::Array<{entry}>");
+    // A function Lean decided to give a borrowed parameter leaves the argument to the caller:
+    // the value is lent, and given up when it goes out of scope.
+    let borrows = |symbol: &str| module.decl(symbol).and_then(|d| d.params.first()).is_some_and(|param| param.borrow);
+    let argument = |symbol: &str, value: &str| match borrows(symbol) {
+        true => format!("{value}.as_raw()"),
+        false => format!("{value}.into_raw()"),
     };
     let (of, to) = (&adapter.of, &adapter.to);
+    let made = format!("unsafe {{ {rt}::Value::from_raw({module_name}::{of}({})) }}", argument(of, "entries"));
+    // With the map given up first, entries that only the map referred to are taken, not copied.
+    let release = if borrows(to) { "::core::mem::drop(value); " } else { "" };
     let mut out = String::new();
     let _ = writeln!(out, "#[doc(hidden)]\n#[allow(non_camel_case_types, dead_code)]\npub struct {codec};");
     let _ = writeln!(out, "#[allow(unused_unsafe)]\nimpl {rt}::Codec for {codec} {{");
     let _ = writeln!(out, "    type Rust = {rust};");
-    let _ = writeln!(out, "    fn to_lean(value: &Self::Rust) -> {rt}::Obj {{");
-    let _ = writeln!(out, "        unsafe {{");
-    let _ = writeln!(out, "            let entries = {rt}::array::from_vec(value.iter().map({entry}).collect());");
-    let _ = writeln!(out, "            let object = {module_name}::{of}(entries);");
-    let _ = writeln!(out, "            {}object", release(of, "entries"));
-    let _ = writeln!(out, "        }}\n    }}");
-    let _ = writeln!(out, "    unsafe fn from_lean(object: {rt}::Obj) -> Self::Rust {{");
-    let _ = writeln!(out, "        let entries = {module_name}::{to}(object);");
-    let _ = writeln!(out, "        {}<{entries} as {rt}::Codec>::from_lean(entries).into_iter().collect()", release(to, "object"));
+    let _ = writeln!(out, "    type Repr = {rt}::Obj;");
+    let _ = writeln!(out, "    fn into_lean(value: Self::Rust) -> {rt}::Value<Self> {{");
+    let _ = writeln!(out, "        let entries = <{entries} as {rt}::Codec>::into_lean(value.into_iter().collect());");
+    let _ = writeln!(out, "        {made}\n    }}");
+    let _ = writeln!(out, "    fn to_lean(value: &Self::Rust) -> {rt}::Value<Self> {{");
+    let _ = writeln!(out, "        let entries = <{entries}>::from_values(value.iter().map({lend}));");
+    let _ = writeln!(out, "        {made}\n    }}");
+    let _ = writeln!(out, "    fn from_lean(value: {rt}::Value<Self>) -> Self::Rust {{");
+    let _ = writeln!(
+        out,
+        "        let entries = unsafe {{ {rt}::Value::<{entries}>::from_raw({module_name}::{to}({})) }};",
+        argument(to, "value")
+    );
+    let _ = writeln!(out, "        {release}<{entries} as {rt}::Codec>::from_lean(entries).into_iter().collect()");
     let _ = writeln!(out, "    }}\n}}");
     Ok(out)
 }

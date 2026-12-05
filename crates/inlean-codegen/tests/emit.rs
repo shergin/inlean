@@ -118,6 +118,9 @@ fn straight_line_function() {
     assert!(code.contains("pub fn mul_add_one(x: u32, y: u32) -> u32"), "{code}");
     assert!(code.contains("rt::scalar::uint32::mul(x_1, x_2)"), "{code}");
     assert!(code.contains("Lean: `f (x : UInt32) (y : UInt32) : UInt32`"), "{code}");
+    // A block of scalars only expands to safe Rust: the result is a scalar Lean value.
+    assert!(code.contains("::inlean_runtime::Value::<::inlean_runtime::codec::UInt32>::from_scalar(__m::l_f("), "{code}");
+    assert!(!code.lines().any(|l| !l.trim_start().starts_with("#[") && l.contains("unsafe")), "{code}");
     // Externs are called, not emitted.
     assert!(!code.contains("fn l_UInt32_add"), "{code}");
     run(

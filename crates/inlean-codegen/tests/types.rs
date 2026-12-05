@@ -18,9 +18,13 @@ fn run(code: &str, main_body: &str) {
 /// Into a Lean object and back through the codec generated code names.
 const ROUNDTRIP: &str = "
 #[allow(unused_imports)]
-use ::inlean_runtime::codec::{Array, Plain};
+use ::inlean_runtime::codec::{self, Array};
 fn roundtrip<C: ::inlean_runtime::Codec>(value: &C::Rust) -> C::Rust {
-    unsafe { C::from_lean(C::to_lean(value)) }
+    C::from_lean(C::to_lean(value))
+}
+/// The same through `into_lean`, which moves the value.
+fn roundtrip_owned<C: ::inlean_runtime::Codec>(value: C::Rust) -> C::Rust {
+    C::from_lean(C::into_lean(value))
 }
 ";
 
@@ -135,7 +139,13 @@ fn structure_becomes_struct_with_snake_case_fields() {
     for f in ["pub x_coord: u32,", "pub label: ::std::string::String,", "pub is_on: bool,", "pub weight: f64,"] {
         assert!(code.contains(f), "{f}\n{code}");
     }
-    assert!(code.contains("pub fn consume(x: &Point) -> u32"), "{code}");
+    assert!(code.contains("pub fn consume(x: impl ::inlean_runtime::Pass<Point>) -> u32"), "{code}");
+    assert!(code.contains("let lean_0 = ::inlean_runtime::Pass::pass::<__PointCodec>(x);"), "{code}");
+    // The function owns its argument, so the value is handed over.
+    assert!(code.contains("l_f(lean_0.into_raw())"), "{code}");
+    assert!(code.contains("type Repr = ::inlean_runtime::Obj;"), "{code}");
+    // The fields are read through `Fields`, which takes or shares them.
+    assert!(code.contains("::inlean_runtime::codec::Fields::of(object)"), "{code}");
     run(
         &code,
         r#"
@@ -144,7 +154,10 @@ fn structure_becomes_struct_with_snake_case_fields() {
         let p = Point { x_coord: 0xdead_beef, label: "héllo".into(), is_on: true, weight: -2.5 };
         let back = roundtrip::<__PointCodec>(&p);
         assert_eq!(back, p);
+        assert_eq!(roundtrip_owned::<__PointCodec>(p.clone()), p);
         assert_eq!(consume(&p), 0);
+        assert_eq!(consume(Box::new(p.clone())), 0);
+        assert_eq!(consume(p.clone()), 0);
         drop((p, back));
         assert_eq!(live_objects(), start);
         "#,
@@ -180,6 +193,9 @@ fn inductive_becomes_enum_with_named_fields() {
     assert!(code.contains("Circle { r: f64 },"), "{code}");
     assert!(code.contains("BigBox { w: u8, tag_name: ::std::string::String },"), "{code}");
     assert!(code.contains("    None,"), "{code}");
+    assert!(code.contains("pub fn consume(x: impl ::inlean_runtime::Pass<Shape>) -> u32"), "{code}");
+    // A constructor without fields is a scalar in the pointer bits.
+    assert!(code.contains("::inlean_runtime::box_(2)"), "{code}");
     run(
         &code,
         r#"
@@ -188,6 +204,8 @@ fn inductive_becomes_enum_with_named_fields() {
         for s in [Shape::Circle { r: 1.5 }, Shape::BigBox { w: 255, tag_name: "日本".into() }, Shape::None] {
             let back = roundtrip::<__ShapeCodec>(&s);
             assert_eq!(back, s);
+            assert_eq!(roundtrip_owned::<__ShapeCodec>(s.clone()), s);
+            assert_eq!(consume(&s), 0);
         }
         assert_eq!(live_objects(), start);
         "#,
@@ -220,6 +238,7 @@ fn recursive_fields_are_boxed_unless_in_a_vec() {
     assert!(code.contains("Cons { head: ::inlean_runtime::Nat, tail: ::std::boxed::Box<MyList> }"), "{code}");
     assert!(code.contains("kids: ::std::vec::Vec<Rose>"), "{code}");
     assert!(code.contains("best: ::core::option::Option<::std::boxed::Box<Rose>>"), "{code}");
+    assert!(code.contains("::inlean_runtime::codec::Boxed<__MyListCodec>"), "{code}");
     run(
         &code,
         r#"
@@ -231,6 +250,7 @@ fn recursive_fields_are_boxed_unless_in_a_vec() {
         }
         let back = roundtrip::<__MyListCodec>(&l);
         assert_eq!(back, l);
+        assert_eq!(roundtrip_owned::<__MyListCodec>(l.clone()), l);
         let r = Rose::Rose { kids: vec![Rose::Rose { kids: vec![], best: None }], best: Some(Box::new(Rose::Rose { kids: vec![], best: None })) };
         let back = roundtrip::<__RoseCodec>(&r);
         assert_eq!(back, r);
@@ -246,15 +266,32 @@ fn trivial_structure_is_its_field() {
     let cents = type_def("Cents", "obj", true, Some(0), &[ctor("Cents.mk", 0, 0, 0, 8, &[field("amount", &lean_ty("UInt64"), &scalar(0, "u64"))])]);
     let code = emit_ok(&module_using(&[cents], "Cents", "u64"));
     assert!(code.contains("pub struct Cents {\n    pub amount: u64,\n}"), "{code}");
-    assert!(code.contains("unbox_uint64(lean_0)"), "{code}");
+    // The codec's representation is the field's: a `u64` that crosses unboxed.
+    assert!(code.contains("type Repr = <::inlean_runtime::codec::UInt64 as ::inlean_runtime::Codec>::Repr;"), "{code}");
+    assert!(code.contains("pub fn consume(x: impl ::inlean_runtime::Pass<Cents>) -> u32"), "{code}");
+    assert!(code.contains("l_f(lean_0.into_raw())"), "{code}");
+    // Nothing in the expansion is an object, so the wrapper needs no `unsafe` claim.
+    let wrapper = &code[code.find("pub fn consume").unwrap()..];
+    assert!(wrapper.contains("::inlean_runtime::Value::<::inlean_runtime::codec::UInt32>::from_scalar(__m::l_f("), "{code}");
+    assert!(!wrapper.contains("unsafe"), "{code}");
+    assert!(!code.contains("box_uint64") && !code.contains("unbox_uint64"), "{code}");
     run(
         &code,
         r#"
         use inlean_runtime::live_objects;
         let start = live_objects();
         assert_eq!(consume(&Cents { amount: u64::MAX }), 0);
+        assert_eq!(consume(Cents { amount: 1 }), 0);
         let back = roundtrip::<__CentsCodec>(&Cents { amount: 7 });
         assert_eq!(back.amount, 7);
+        assert_eq!(roundtrip_owned::<__CentsCodec>(Cents { amount: u64::MAX }).amount, u64::MAX);
+        // The value is the scalar itself: no object is made for it.
+        let value = <__CentsCodec as inlean_runtime::Codec>::into_lean(Cents { amount: 9 });
+        assert_eq!(live_objects(), start);
+        assert_eq!(value.into_raw(), 9u64);
+        // In an array it is boxed like its field.
+        let items = vec![Cents { amount: 1 }, Cents { amount: u64::MAX }];
+        assert_eq!(roundtrip::<Array<__CentsCodec>>(&items), items);
         assert_eq!(live_objects(), start);
         "#,
     );
@@ -272,15 +309,28 @@ fn enum_like_type_is_a_small_integer() {
     );
     let code = emit_ok(&module_using(&[color], "Color", "u8"));
     assert!(code.contains("pub enum Color {\n    Red,\n    Green,\n    Blue,\n}"), "{code}");
-    assert!(code.contains("(::inlean_runtime::unbox(lean_0) as u8)"), "{code}");
+    // Lean passes the number of the constructor, and so does the codec.
+    assert!(code.contains("type Repr = u8;"), "{code}");
+    assert!(code.contains("pub fn consume(x: impl ::inlean_runtime::Pass<Color>) -> u32"), "{code}");
+    // Nor does it need `unsafe` anywhere: the codec makes its value with `from_scalar`.
+    assert!(code.contains("::inlean_runtime::Value::from_scalar(match value {"), "{code}");
+    assert!(!code.lines().any(|l| !l.trim_start().starts_with("#[") && l.contains("unsafe")), "{code}");
     run(
         &code,
         r#"
-        
+        use inlean_runtime::live_objects;
+        let start = live_objects();
         for c in [Color::Red, Color::Green, Color::Blue] {
             assert_eq!(roundtrip::<__ColorCodec>(&c), c);
+            assert_eq!(roundtrip_owned::<__ColorCodec>(c.clone()), c);
             assert_eq!(consume(&c), 0);
+            assert_eq!(consume(c.clone()), 0);
         }
+        let number = <__ColorCodec as inlean_runtime::Codec>::to_lean(&Color::Blue).into_raw();
+        assert_eq!(number, 2u8);
+        let all = vec![Color::Blue, Color::Red, Color::Green];
+        assert_eq!(roundtrip::<Array<__ColorCodec>>(&all), all);
+        assert_eq!(live_objects(), start);
         "#,
     );
 }
@@ -418,7 +468,8 @@ fn generic_structure_becomes_generic_struct() {
     // The conversion is a codec generic in the codecs of the type arguments.
     assert!(code.contains("pub struct __PairCodec<C0, C1>"), "{code}");
     assert!(code.contains("impl<C0: ::inlean_runtime::Codec, C1: ::inlean_runtime::Codec> ::inlean_runtime::Codec for __PairCodec<C0, C1>"), "{code}");
-    assert!(code.contains("pub fn consume(x: &Pair<u32, ::std::string::String>) -> u32"), "{code}");
+    assert!(code.contains("pub fn consume(x: impl ::inlean_runtime::Pass<Pair<u32, ::std::string::String>>) -> u32"), "{code}");
+    assert!(code.contains("__PairCodec<::inlean_runtime::codec::UInt32, ::inlean_runtime::codec::String>"), "{code}");
     run(
         &code,
         r#"
@@ -426,9 +477,11 @@ fn generic_structure_becomes_generic_struct() {
         let start = live_objects();
         // The parameter fields hold boxed values whatever the argument.
         let p = Pair { fst: u64::MAX, snd: 2.5f64, tag: 7 };
-        assert_eq!(roundtrip::<__PairCodec<Plain<u64>, Plain<f64>>>(&p), p);
+        assert_eq!(roundtrip::<__PairCodec<codec::UInt64, codec::Float>>(&p), p);
         let q = Pair { fst: "x".to_owned(), snd: Pair { fst: 1u8, snd: vec![1u32], tag: 2 }, tag: 3 };
-        assert_eq!(roundtrip::<__PairCodec<Plain<String>, __PairCodec<Plain<u8>, Array<Plain<u32>>>>>(&q), q);
+        type Q = __PairCodec<codec::String, __PairCodec<codec::UInt8, Array<codec::UInt32>>>;
+        assert_eq!(roundtrip::<Q>(&q), q);
+        assert_eq!(roundtrip_owned::<Q>(q.clone()), q);
         assert_eq!(consume(&Pair { fst: 1, snd: "s".into(), tag: 0 }), 0);
         drop((p, q));
         assert_eq!(live_objects(), start);
@@ -534,4 +587,50 @@ fn wrapper_parameters_are_snake_case() {
     let decl = r#"{"name": "f", "sym": "l_f", "params": [[1, "u32", false], [2, "u32", false]], "type": "u32", "body": [["ret", 1]]}"#;
     let code = emit_ok(&module(&[], &[export], &[decl.to_owned()]));
     assert!(code.contains("pub fn copy_slice(src_off: u32, dest_offset: u32) -> u32"), "{code}");
+}
+
+/// The forms a wrapper's parameters take: a number is `impl Into`, a scalar the plain Rust
+/// type, anything else `impl Pass`. A parameter the Lean function borrows is lent as
+/// `as_raw()` and released after the call; one it owns is handed over with `into_raw()`.
+#[test]
+fn parameter_forms_and_borrowed_arguments() {
+    let export = format!(
+        r#"{{"decl": "f", "sym": "l_f", "export": "pick", "params": [{{"name": "n", "type": {}, "pp": "Nat"}}, {{"name": "s", "type": {}, "pp": "String"}}, {{"name": "k", "type": {}, "pp": "UInt8"}}, {{"name": "xs", "type": {}, "pp": "Array UInt32"}}], "ret": {}, "retPp": "UInt8", "doc": ""}}"#,
+        lean_ty("Nat"),
+        lean_ty("String"),
+        lean_ty("UInt8"),
+        array_of("UInt32"),
+        lean_ty("UInt8")
+    );
+    // The function owns `n` and `xs` and releases them, and borrows `s`.
+    let decl = r#"{"name": "f", "sym": "l_f", "params": [[1, "tobj", false], [2, "obj", true], [3, "u8", false], [4, "obj", false]], "type": "u8", "body": [["dec", 1, 1, true, false], ["dec", 4, 1, true, false], ["ret", 3]]}"#;
+    let code = emit_ok(&module(&[], &[export], &[decl.to_owned()]));
+    assert!(
+        code.contains(
+            "pub fn pick(n: impl ::core::convert::Into<::inlean_runtime::Nat>, s: impl ::inlean_runtime::Pass<::std::string::String>, \
+             k: u8, xs: impl ::inlean_runtime::Pass<::std::vec::Vec<u32>>) -> u8"
+        ),
+        "{code}"
+    );
+    assert!(code.contains("let lean_0 = <::inlean_runtime::codec::Nat as ::inlean_runtime::Codec>::into_lean(n.into());"), "{code}");
+    assert!(code.contains("let lean_2 = <::inlean_runtime::codec::UInt8 as ::inlean_runtime::Codec>::into_lean(k);"), "{code}");
+    assert!(code.contains("__m::l_f(lean_0.into_raw(), lean_1.as_raw(), lean_2.into_raw(), lean_3.into_raw())"), "{code}");
+    // The borrowed argument is released after the call and before the result is converted.
+    let call = code.find("__m::l_f(").unwrap();
+    let release = code.find("::core::mem::drop(lean_1);").unwrap_or_else(|| panic!("{code}"));
+    let convert = code.find("::from_lean(result)").unwrap();
+    assert!(call < release && release < convert, "{code}");
+    assert!(!code.contains("drop(lean_0)") && !code.contains("drop(lean_3)"), "{code}");
+    run(
+        &code,
+        r#"
+        use inlean_runtime::live_objects;
+        let start = live_objects();
+        let text = String::from("kept");
+        assert_eq!(pick(5u8, &text, 7, &[1u32, 2]), 7);
+        assert_eq!(pick(u64::MAX, "str", 8, vec![]), 8);
+        assert_eq!(pick(inlean_runtime::Nat::from(u128::MAX), text, 9, [3u32]), 9);
+        assert_eq!(live_objects(), start);
+        "#,
+    );
 }

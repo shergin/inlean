@@ -237,200 +237,6 @@ impl std::hash::Hash for Nat {
     }
 }
 
-/// A Rust value that has a Lean counterpart: the conversion into the Lean object.
-///
-/// Implemented for the types that can appear in the signature of a generated function. The
-/// Lean type is determined by the Rust type: `u32` is `UInt32`, `&str` and `String` are
-/// `String`, slices and `Vec<T>` are `Array`, `Option<T>` is `Option`, pairs are `Prod`.
-pub trait ToLean {
-    /// A new Lean object with the value of `self`, owned by the caller.
-    #[doc(hidden)]
-    fn to_lean(&self) -> Obj;
-}
-
-/// The conversion from a Lean object back to the Rust value.
-pub trait FromLean: Sized {
-    /// Reads the value out of `object` and gives up one reference to it.
-    ///
-    /// # Safety
-    /// `object` must be a value of the Lean type that corresponds to `Self`, produced by this
-    /// runtime, and the caller must own a reference to it.
-    #[doc(hidden)]
-    unsafe fn from_lean(object: Obj) -> Self;
-}
-
-impl<T: ToLean + ?Sized> ToLean for &T {
-    fn to_lean(&self) -> Obj {
-        (**self).to_lean()
-    }
-}
-
-macro_rules! boxed_scalars {
-    ($($ty:ty: |$value:ident| $to:expr, |$object:ident| $from:expr;)*) => {$(
-        impl ToLean for $ty {
-            fn to_lean(&self) -> Obj {
-                let $value = *self;
-                // Allocation aside, boxing has no precondition.
-                #[allow(unused_unsafe)]
-                unsafe {
-                    $to
-                }
-            }
-        }
-
-        impl FromLean for $ty {
-            unsafe fn from_lean($object: Obj) -> $ty {
-                let value = $from;
-                dec($object);
-                value
-            }
-        }
-    )*};
-}
-
-use crate::object as o;
-
-boxed_scalars! {
-    u8: |v| box_(v as usize), |x| o::unbox(x) as u8;
-    u16: |v| box_(v as usize), |x| o::unbox(x) as u16;
-    u32: |v| o::box_uint32(v), |x| o::unbox_uint32(x);
-    u64: |v| o::box_uint64(v), |x| o::unbox_uint64(x);
-    usize: |v| o::box_usize(v), |x| o::unbox_usize(x);
-    i8: |v| box_(v as u8 as usize), |x| o::unbox(x) as u8 as i8;
-    i16: |v| box_(v as u16 as usize), |x| o::unbox(x) as u16 as i16;
-    i32: |v| o::box_uint32(v as u32), |x| o::unbox_uint32(x) as i32;
-    i64: |v| o::box_uint64(v as u64), |x| o::unbox_uint64(x) as i64;
-    isize: |v| o::box_usize(v as usize), |x| o::unbox_usize(x) as isize;
-    bool: |v| box_(v as usize), |x| o::unbox(x) != 0;
-    char: |v| o::box_uint32(v as u32), |x| crate::char_of_u32(o::unbox_uint32(x));
-    f64: |v| o::box_float(v), |x| o::unbox_float(x);
-    f32: |v| o::box_float32(v), |x| o::unbox_float32(x);
-}
-
-impl ToLean for () {
-    fn to_lean(&self) -> Obj {
-        box_(0)
-    }
-}
-
-impl FromLean for () {
-    unsafe fn from_lean(_object: Obj) {}
-}
-
-impl ToLean for Nat {
-    fn to_lean(&self) -> Obj {
-        self.clone().into_raw()
-    }
-}
-
-impl FromLean for Nat {
-    unsafe fn from_lean(object: Obj) -> Nat {
-        Nat(object)
-    }
-}
-
-impl ToLean for str {
-    fn to_lean(&self) -> Obj {
-        crate::string::mk_string(self)
-    }
-}
-
-impl ToLean for String {
-    fn to_lean(&self) -> Obj {
-        crate::string::mk_string(self)
-    }
-}
-
-impl FromLean for String {
-    unsafe fn from_lean(object: Obj) -> String {
-        crate::string::into_string(object)
-    }
-}
-
-impl<T: ToLean> ToLean for [T] {
-    fn to_lean(&self) -> Obj {
-        crate::array::from_vec(self.iter().map(ToLean::to_lean).collect())
-    }
-}
-
-impl<T: ToLean> ToLean for Vec<T> {
-    fn to_lean(&self) -> Obj {
-        self.as_slice().to_lean()
-    }
-}
-
-impl<T: FromLean> FromLean for Vec<T> {
-    unsafe fn from_lean(object: Obj) -> Vec<T> {
-        let items = crate::array::elements(object)
-            .iter()
-            .map(|&item| {
-                inc(item);
-                T::from_lean(item)
-            })
-            .collect();
-        dec(object);
-        items
-    }
-}
-
-impl<T: ToLean> ToLean for Option<T> {
-    fn to_lean(&self) -> Obj {
-        match self {
-            None => box_(0),
-            Some(value) => unsafe {
-                let some = o::alloc_ctor(1, 1, 0, 0);
-                o::ctor_set(some, 0, value.to_lean());
-                some
-            },
-        }
-    }
-}
-
-impl<T: FromLean> FromLean for Option<T> {
-    unsafe fn from_lean(object: Obj) -> Option<T> {
-        if o::is_scalar(object) {
-            return None;
-        }
-        let value = o::ctor_get(object, 0);
-        inc(value);
-        dec(object);
-        Some(T::from_lean(value))
-    }
-}
-
-impl<A: ToLean, B: ToLean> ToLean for (A, B) {
-    fn to_lean(&self) -> Obj {
-        unsafe {
-            let pair = o::alloc_ctor(0, 2, 0, 0);
-            o::ctor_set(pair, 0, self.0.to_lean());
-            o::ctor_set(pair, 1, self.1.to_lean());
-            pair
-        }
-    }
-}
-
-impl<A: FromLean, B: FromLean> FromLean for (A, B) {
-    unsafe fn from_lean(object: Obj) -> (A, B) {
-        let (first, second) = (o::ctor_get(object, 0), o::ctor_get(object, 1));
-        inc(first);
-        inc(second);
-        dec(object);
-        (A::from_lean(first), B::from_lean(second))
-    }
-}
-
-impl<T: ToLean> ToLean for Box<T> {
-    fn to_lean(&self) -> Obj {
-        (**self).to_lean()
-    }
-}
-
-impl<T: FromLean> FromLean for Box<T> {
-    unsafe fn from_lean(object: Obj) -> Box<T> {
-        Box::new(T::from_lean(object))
-    }
-}
-
 /// An integer of any size: Lean's `Int`.
 ///
 /// Converts from every signed integer type, and back with `TryFrom` when the value fits. It
@@ -447,6 +253,15 @@ impl<T: FromLean> FromLean for Box<T> {
 pub struct Int(Obj);
 
 impl Int {
+    /// Wraps a Lean object that is an `Int`, taking over one reference to it.
+    ///
+    /// # Safety
+    /// `raw` must be an `Int` produced by this runtime, and the caller must own a reference.
+    #[doc(hidden)]
+    pub unsafe fn from_raw(raw: Obj) -> Int {
+        Int(raw)
+    }
+
     /// The Lean object, still owned by `self`.
     #[doc(hidden)]
     pub fn as_raw(&self) -> Obj {
@@ -606,17 +421,5 @@ impl Ord for Int {
 impl std::hash::Hash for Int {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         unsafe { crate::int::to_decimal(self.0) }.hash(state);
-    }
-}
-
-impl ToLean for Int {
-    fn to_lean(&self) -> Obj {
-        self.clone().into_raw()
-    }
-}
-
-impl FromLean for Int {
-    unsafe fn from_lean(object: Obj) -> Int {
-        Int(object)
     }
 }

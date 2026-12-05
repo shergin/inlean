@@ -1,7 +1,7 @@
 //! `ByteArray` and `FloatArray` in the runtime, and the codecs for `List`, `ByteArray`,
 //! `FloatArray` and `Boxed`, with live-object checks.
 
-use inlean_runtime::codec::{self, Plain};
+use inlean_runtime::codec;
 use inlean_runtime::sarray::*;
 use inlean_runtime::{box_, dec, inc, live_objects, unbox, Codec, Int, Nat, Obj};
 
@@ -175,29 +175,28 @@ fn copy_slice() {
 }
 
 fn roundtrip<C: Codec>(value: &C::Rust) -> C::Rust {
-    unsafe { C::from_lean(C::to_lean(value)) }
+    C::from_lean(C::to_lean(value))
 }
 
 #[test]
 fn list_codec() {
     balanced(|| {
-        type L = codec::List<Plain<Nat>>;
+        type L = codec::List<codec::Nat>;
         for v in [vec![], vec![Nat::from(1u8)], (0..1000u32).map(Nat::from).collect::<Vec<_>>()] {
             assert_eq!(roundtrip::<L>(&v), v);
         }
         // A Lean `List` is cons cells: `List.nil` is the scalar 0.
-        let o = <codec::List<Plain<u8>> as Codec>::to_lean(&vec![]);
-        assert_eq!(o, box_(0));
-        let o = <codec::List<Plain<u8>> as Codec>::to_lean(&vec![7, 8]);
+        let o = <codec::List<codec::UInt8> as Codec>::to_lean(&vec![]);
+        assert_eq!(o.as_raw(), box_(0));
+        let o = <codec::List<codec::UInt8> as Codec>::to_lean(&vec![7, 8]);
         unsafe {
-            assert_eq!(inlean_runtime::obj_tag(o), 1);
-            assert_eq!(unbox(inlean_runtime::ctor_get(o, 0)), 7);
-            dec(o);
+            assert_eq!(inlean_runtime::obj_tag(o.as_raw()), 1);
+            assert_eq!(unbox(inlean_runtime::ctor_get(o.as_raw(), 0)), 7);
         }
-        type Nested = codec::Array<codec::List<codec::Option<Plain<Int>>>>;
+        type Nested = codec::Array<codec::List<codec::Option<codec::Int>>>;
         let v = vec![vec![Some(Int::from(-1i8)), None], vec![]];
         assert_eq!(roundtrip::<Nested>(&v), v);
-        type Other = codec::List<codec::Array<Plain<u8>>>;
+        type Other = codec::List<codec::Array<codec::UInt8>>;
         let v = vec![vec![1u8, 2], vec![]];
         assert_eq!(roundtrip::<Other>(&v), v);
     });
@@ -209,14 +208,12 @@ fn byte_and_float_array_codecs() {
         for v in [vec![], vec![0u8], vec![255u8; 5000]] {
             assert_eq!(roundtrip::<codec::ByteArray>(&v), v);
             // `Array UInt8` is a different Lean type with the same Rust type.
-            assert_eq!(roundtrip::<codec::Array<Plain<u8>>>(&v), v);
+            assert_eq!(roundtrip::<codec::Array<codec::UInt8>>(&v), v);
         }
         let o = <codec::ByteArray as Codec>::to_lean(&vec![1, 2]);
-        let p = <codec::Array<Plain<u8>> as Codec>::to_lean(&vec![1, 2]);
+        let p = <codec::Array<codec::UInt8> as Codec>::to_lean(&vec![1, 2]);
         unsafe {
-            assert_ne!(inlean_runtime::ptr_tag(o), inlean_runtime::ptr_tag(p), "a ByteArray is not an Array");
-            dec(o);
-            dec(p);
+            assert_ne!(inlean_runtime::ptr_tag(o.as_raw()), inlean_runtime::ptr_tag(p.as_raw()), "a ByteArray is not an Array");
         }
         for v in [vec![], vec![f64::NAN.copysign(-1.0)], vec![1.5; 300]] {
             let back = roundtrip::<codec::FloatArray>(&v);
@@ -229,8 +226,8 @@ fn byte_and_float_array_codecs() {
 fn boxed_codec() {
     balanced(|| {
         let v = Box::new(Nat::from(u128::MAX));
-        assert_eq!(roundtrip::<codec::Boxed<Plain<Nat>>>(&v), v);
+        assert_eq!(roundtrip::<codec::Boxed<codec::Nat>>(&v), v);
         let v = Some(Box::new(vec!["a".to_owned()]));
-        assert_eq!(roundtrip::<codec::Option<codec::Boxed<codec::List<Plain<String>>>>>(&v), v);
+        assert_eq!(roundtrip::<codec::Option<codec::Boxed<codec::List<codec::String>>>>(&v), v);
     });
 }

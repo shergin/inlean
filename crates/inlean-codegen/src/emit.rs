@@ -14,7 +14,7 @@
 //! every function of the snippet is an `unsafe fn` over the runtime's objects, with the
 //! reference counting Lean's compiler inserted, exactly as the C emitter would write it.
 
-use crate::boundary::{self, is_plain_identifier, surface, Crossing, SUPPORTED_TYPES};
+use crate::boundary::{self, is_plain_identifier, surface, SUPPORTED_TYPES};
 use crate::ir::{Arg, Block, Decl, DeclKind, Export, Expr, JoinPoint, LeanTy, Module, Param, Stmt, Terminator, Ty, Var};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -600,13 +600,12 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     if export.params.len() != decl.params.len() {
         return Err("does not take its arguments the way its type says; write every argument before the colon".to_owned());
     }
-    let fill = |template: &str, value: &str| template.replace("{rt}", runtime).replace("{}", value);
     let mut params: Vec<String> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    // Each argument becomes a Lean value before the call. The function takes over the
+    // values it owns; one it only borrows is given up right after the call.
     let mut prepare = Vec::new();
-    let mut cleanup = Vec::new();
-    // Whether a conversion through `ToLean`/`FromLean` takes part, which needs `unsafe`.
-    let mut converts = false;
+    let mut release = Vec::new();
     let mut args = Vec::new();
     let mut signature = String::new();
     for (i, (param, ir)) in export.params.iter().zip(&decl.params).enumerate() {
@@ -641,27 +640,12 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
         let name = boundary::snake_case(&param.name);
         let name = if is_plain_identifier(&name) && !names.contains(&name) { name } else { format!("arg{i}") };
         params.push(format!("{name}: {}", surface.param));
-        match surface.crossing {
-            Crossing::Scalar { to_ir, .. } => args.push(fill(to_ir, &name)),
-            Crossing::Number(number) => {
-                // Kept in the runtime's type so that a borrowed argument is released after the call.
-                prepare.push(format!("let {name}: {runtime}::{number} = {name}.into();"));
-                args.push(if ir.borrow { format!("{name}.as_raw()") } else { format!("{name}.into_raw()") });
-            }
-            Crossing::Converted => {
-                converts = true;
-                prepare.push(format!("let lean_{i} = {};", surface.pass.replace("{}", &name)));
-                if surface.ir.scalar().is_some() {
-                    // Lean passes this type unboxed: take the scalar out of the boxed form.
-                    args.push(boundary::unbox(surface.ir, &format!("lean_{i}"), runtime));
-                    cleanup.push(format!("{runtime}::dec(lean_{i});"));
-                } else {
-                    args.push(format!("lean_{i}"));
-                    if ir.borrow {
-                        cleanup.push(format!("{runtime}::dec(lean_{i});"));
-                    }
-                }
-            }
+        prepare.push(format!("let lean_{i} = {};", surface.pass(&name, runtime)));
+        if ir.borrow {
+            args.push(format!("lean_{i}.as_raw()"));
+            release.push(format!("::core::mem::drop(lean_{i});"));
+        } else {
+            args.push(format!("lean_{i}.into_raw()"));
         }
         names.push(name);
     }
@@ -671,13 +655,14 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     if result.ir != decl.ret {
         return Err(format!("returns IR type `{}` where `{}` is `{}`", decl.ret.lean_name(), export.ret_pp, result.ir.lean_name()));
     }
-    converts |= matches!(result.crossing, Crossing::Number(_) | Crossing::Converted);
-    let converted = match result.crossing {
-        Crossing::Scalar { from_ir, .. } => fill(from_ir, "result"),
-        Crossing::Converted if result.ir.scalar().is_some() => {
-            format!("<{} as {runtime}::Codec>::from_lean({})", result.codec, boundary::box_(result.ir, "result", runtime))
-        }
-        Crossing::Number(_) | Crossing::Converted => format!("<{} as {runtime}::Codec>::from_lean(result)", result.codec),
+    let codec = &result.codec;
+    let call = format!("{module_name}::{}({})", decl.sym, args.join(", "));
+    // What the function returns is a value of its result type, and the caller's. That is a
+    // claim about code Lean's compiler produced, and the one unsafe step of a wrapper. A
+    // function in safe Rust returns a scalar, which needs no such claim.
+    let returned = match objects {
+        true => format!("unsafe {{ {runtime}::Value::<{codec}>::from_raw({call}) }}"),
+        false => format!("{runtime}::Value::<{codec}>::from_scalar({call})"),
     };
     let mut out = String::new();
     for line in export.doc.trim().lines() {
@@ -693,22 +678,11 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     for statement in &prepare {
         let _ = writeln!(out, "    {statement}");
     }
-    let call = format!("{module_name}::{}({})", decl.sym, args.join(", "));
-    if objects || converts {
-        // The Lean function takes the references passed here and returns one that the
-        // result's Rust type takes over, as the reference counts in its body assume.
-        let _ = writeln!(out, "    #[allow(unused_unsafe)]");
-        let _ = writeln!(out, "    unsafe {{");
-        let _ = writeln!(out, "        let result = {call};");
-        for statement in &cleanup {
-            let _ = writeln!(out, "        {statement}");
-        }
-        let _ = writeln!(out, "        {converted}");
-        let _ = writeln!(out, "    }}");
-    } else {
-        let _ = writeln!(out, "    let result = {call};");
-        let _ = writeln!(out, "    {converted}");
+    let _ = writeln!(out, "    let result = {returned};");
+    for statement in &release {
+        let _ = writeln!(out, "    {statement}");
     }
+    let _ = writeln!(out, "    <{codec} as {runtime}::Codec>::from_lean(result)");
     let _ = writeln!(out, "}}");
     Ok(out)
 }
