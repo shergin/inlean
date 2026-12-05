@@ -396,6 +396,7 @@ fn cases() -> Vec<Case> {
         case1("m32Cos", m32_cos, inputs1(123)),
         case1("m32Exp", m32_exp, inputs1(124)),
         case1("m32Log", m32_log, inputs1(125)),
+        case1("m32Cbrt", m32_cbrt, inputs1(128)),
         case2("m32Pow", m32_pow, inputs2(126)),
         case2("m32Atan2", m32_atan2, inputs2(127)),
     ]

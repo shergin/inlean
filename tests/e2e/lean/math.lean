@@ -30,5 +30,6 @@ Lean by `tests/differential.rs` and translated by `lean_file!` in `src/lib.rs`.
 @[export m32_cos] def m32Cos (x : Float32) : Float32 := x.cos
 @[export m32_exp] def m32Exp (x : Float32) : Float32 := x.exp
 @[export m32_log] def m32Log (x : Float32) : Float32 := x.log
+@[export m32_cbrt] def m32Cbrt (x : Float32) : Float32 := x.cbrt
 @[export m32_pow] def m32Pow (x y : Float32) : Float32 := x ^ y
 @[export m32_atan2] def m32Atan2 (y x : Float32) : Float32 := Float32.atan2 y x
