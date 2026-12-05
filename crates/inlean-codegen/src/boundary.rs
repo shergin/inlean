@@ -134,6 +134,42 @@ fn declared_opaque(name: &str, module: &Module) -> bool {
     module.opaques.iter().any(|opaque| opaque == name)
 }
 
+/// A collection of inlean's library, by the name of its Lean type: the Rust type that stands for
+/// it, and how many of its arguments are the types of its elements. The rest are instances.
+/// Lean carries the Rust collection as it carries a foreign value, and the library's own
+/// structure is its model.
+pub(crate) fn collection(name: &str) -> Option<(&'static str, usize)> {
+    match name {
+        "Inlean.Vec" => Some(("::std::vec::Vec", 1)),
+        "Inlean.VecDeque" => Some(("::std::collections::VecDeque", 1)),
+        "Inlean.HashMap" => Some(("::std::collections::HashMap", 2)),
+        "Inlean.HashSet" => Some(("::std::collections::HashSet", 1)),
+        _ => None,
+    }
+}
+
+/// `Nat` or `Int`, when the Rust type of `ty` is or holds one: a Lean object, which a Rust
+/// value that Lean may keep for every thread cannot hold.
+fn counted(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> Option<&'static str> {
+    let LeanTy::Const(name, args) = ty else { return None };
+    match name.as_str() {
+        "Nat" => return Some("Nat"),
+        "Int" => return Some("Int"),
+        // A type of the crate's own is checked by rustc, which knows what it holds.
+        _ if primitive(ty, module).is_some() || held(name, module).is_some() => return None,
+        _ => {}
+    }
+    if let Some(found) = args.iter().find_map(|arg| counted(module, arg, seen)) {
+        return Some(found);
+    }
+    if seen.contains(name) {
+        return None;
+    }
+    seen.push(name.clone());
+    let fields = module.types.iter().filter(|t| t.name == *name).flat_map(|t| &t.ctors).flat_map(stored);
+    fields.into_iter().find_map(|field| counted(module, &field.ty, seen))
+}
+
 /// The definition of `name` when it is a foreign type: a type the snippet defines that the
 /// crate has a Rust value stand for. The Lean definition is then a model, which proofs are
 /// about and which only the declarations bound to Rust functions may use: at run time the
@@ -160,6 +196,23 @@ fn held<'a>(name: &str, module: &'a Module) -> Option<&'a str> {
 /// object that holds a Rust value must never reach code that takes it for something else.
 pub(crate) fn held_problem(ty: &LeanTy, module: &Module) -> Option<String> {
     let LeanTy::Const(name, args) = ty else { return None };
+    if let Some((_, elements)) = collection(name) {
+        let short = name.trim_start_matches("Inlean.");
+        let key = args.first().filter(|_| matches!(short, "HashMap" | "HashSet"));
+        // The Rust collection compares and hashes the Rust value of a key, so that has to
+        // agree with equality in Lean, which only a type derived from its structure is known to.
+        if let Some(reason) = key.and_then(|key| unhashable(module, key, &mut Vec::new())) {
+            return Some(format!("a key of a `{short}` cannot have a type that {reason}"));
+        }
+        if let Some(found) = args.iter().take(elements).find_map(|arg| counted(module, arg, &mut Vec::new())) {
+            let article = if found == "Int" { "an" } else { "a" };
+            return Some(format!(
+                "a `{short}` cannot hold {article} `{found}` yet: the Rust collection can end up where every thread reads \
+                 it, and {article} `{found}` is a Lean object that only one thread may count; use a fixed-width integer"
+            ));
+        }
+        return args.iter().find_map(|arg| held_problem(arg, module));
+    }
     let defined = module.types.iter().find(|t| t.name == *name);
     let (opaque, foreign) = (named(&module.opaque_types, name), named(&module.foreign_types, name));
     let cannot = |table: &str| format!("a Rust value cannot stand for `{name}`, which Cargo.toml lists under {table}");
@@ -211,7 +264,8 @@ pub(crate) fn held_problem(ty: &LeanTy, module: &Module) -> Option<String> {
 /// What the code of the export `decl` does that it must not: look inside a type a Rust value
 /// stands for.
 pub(crate) fn inspection_problem(decl: &str, module: &Module) -> Option<String> {
-    let found = module.inspected.iter().find(|i| i.by == decl && model(&i.ty, module).is_some())?;
+    let stood_for = |ty: &str| model(ty, module).is_some() || collection(ty).is_some();
+    let found = module.inspected.iter().find(|i| i.by == decl && stood_for(&i.ty))?;
     Some(inspection_message(found, decl))
 }
 
@@ -224,13 +278,22 @@ pub(crate) fn inspection_elsewhere(module: &Module) -> Option<String> {
         let Some(decl) = module.decls.iter().find(|d| d.name == name) else { return false };
         maps.iter().map(|&index| &module.adapters[index]).any(|a| a.of == decl.sym || a.to == decl.sym)
     };
-    let found = module.inspected.iter().find(|i| called(&i.by) && model(&i.ty, module).is_some())?;
+    let stood_for = |ty: &str| model(ty, module).is_some() || collection(ty).is_some();
+    let found = module.inspected.iter().find(|i| called(&i.by) && stood_for(&i.ty))?;
     Some(inspection_message(found, ""))
 }
 
 fn inspection_message(found: &crate::ir::Inspected, decl: &str) -> String {
     let ty = &found.ty;
     let place = if found.decl == decl { String::new() } else { format!(", in `{}`", found.decl) };
+    if let Some((rust, _)) = collection(ty) {
+        let short = ty.trim_start_matches("Inlean.");
+        return format!(
+            "looks inside `{short}`{place}; a Rust `{}` stands for a `{short}`, so compiled code can use only the \
+             operations of the collection. What the model holds, such as `items` or `content`, is for proofs",
+            rust.rsplit("::").next().unwrap_or(rust)
+        );
+    }
     format!(
         "looks inside `{ty}`{place}; a Rust value stands for a `{ty}`, so only a declaration bound to a Rust function \
          (`@[extern]`, listed under `[package.metadata.inlean.trusted]` in Cargo.toml) may build one or take one apart"
@@ -240,23 +303,25 @@ fn inspection_message(found: &crate::ir::Inspected, decl: &str) -> String {
 /// The Rust types of the values that a value of type `ty` can hold and that are not
 /// converted: the types the crate names for opaque and foreign types. `seen` stops at a type
 /// of the snippet that is being looked at already.
-pub(crate) fn held_types(ty: &LeanTy, module: &Module, seen: &mut Vec<String>, out: &mut Vec<String>) {
+pub(crate) fn held_types(ty: &LeanTy, rt: &str, module: &Module, unique: &str, seen: &mut Vec<String>, out: &mut Vec<String>) {
     let LeanTy::Const(name, args) = ty else { return };
-    if let Some(path) = held(name, module) {
-        if !out.iter().any(|p| p == path) {
-            out.push(path.to_owned());
+    // The whole Rust type of a collection is held, with the Rust types of its elements in it.
+    let whole = collection(name).and_then(|_| map(ty, Context { rt, module, unique, container: None }, true));
+    if let Some(path) = held(name, module).map(str::to_owned).or(whole.map(|m| m.rust)) {
+        if !out.contains(&path) {
+            out.push(path);
         }
         return;
     }
     for arg in args {
-        held_types(arg, module, seen, out);
+        held_types(arg, rt, module, unique, seen, out);
     }
     if seen.contains(name) {
         return;
     }
     seen.push(name.clone());
     for field in module.types.iter().filter(|t| t.name == *name).flat_map(|t| &t.ctors).flat_map(stored) {
-        held_types(&field.ty, module, seen, out);
+        held_types(&field.ty, rt, module, unique, seen, out);
     }
 }
 
@@ -346,6 +411,14 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
             let path = held(name, cx.module)?;
             Some(Mapping { rust: path.to_owned(), codec: format!("{rt}::codec::Opaque<{path}>") })
         }
+        (name, _) if collection(name).is_some() => {
+            // The same for a collection of the library, whose Rust type is that of the standard
+            // library over the Rust types of its elements.
+            let (path, elements) = collection(name)?;
+            let items = (0..elements).map(|i| nested(i, true)).collect::<Option<Vec<_>>>()?;
+            let rust = format!("{path}<{}>", items.iter().map(|m| m.rust.as_str()).collect::<Vec<_>>().join(", "));
+            Some(Mapping { codec: format!("{rt}::codec::Opaque<{rust}>"), rust })
+        }
         (name, count) => {
             // A type of the snippet, which gets a Rust definition of its own.
             let def = cx.module.types.iter().find(|t| t.name == name && t.params.len() == count)?;
@@ -395,6 +468,7 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
         ("String" | "ByteArray" | "FloatArray", 0) | ("Array", 1) => (Ty::Obj, Passing::Either),
         ("Std.HashMap", _) | ("Std.HashSet", _) | ("Prod", 2) | ("Except", 2) => (Ty::Obj, Passing::Either),
         ("List", 1) | ("Option", 1) => (Ty::TObj, Passing::Either),
+        (name, _) if collection(name).is_some() => (Ty::Obj, Passing::Either),
         (name, 0) if held(name, module).is_some() => {
             // An opaque type is passed as an object. A foreign type is passed as Lean says.
             let passed = module.types.iter().find(|t| t.name == name).and_then(|t| t.passed);
@@ -414,7 +488,7 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, and Array, List, Option, Except and pairs of these";
+                               BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, the collections of `import Inlean`, and Array, List, Option, Except and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -544,6 +618,9 @@ fn unhashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> Option<&'
         LeanTy::Param(_) => return None,
         LeanTy::Const(..) if primitive(ty, module).is_some() => return Some(NAMED),
         LeanTy::Const(name, _) if held(name, module).is_some() => return Some(NAMED),
+        LeanTy::Const(name, _) if collection(name).is_some() => {
+            return Some("is or holds a collection of inlean's library, which Lean has no equality for")
+        }
         LeanTy::Const(name, args) => (name.as_str(), args),
         _ => return Some("has no Rust type"),
     };
@@ -915,7 +992,7 @@ fn crossing(module: &Module) -> (Vec<&TypeDef>, Vec<usize>) {
         for arg in args {
             visit(arg, module, types, maps);
         }
-        if held(name, module).is_some() || types.iter().any(|def| def.name == *name) {
+        if held(name, module).is_some() || collection(name).is_some() || types.iter().any(|def| def.name == *name) {
             return;
         }
         let Some(def) = module.types.iter().find(|t| t.name == *name) else { return };

@@ -215,6 +215,9 @@ pub struct Export {
     pub ret: LeanTy,
     pub ret_pp: String,
     pub doc: String,
+    /// For a declaration bound to foreign code: the function of inlean's library that Lean
+    /// found it to be, by name. Such a declaration is an operation of a collection.
+    pub model: Option<String>,
     /// Where the declaration's name is in the snippet: 1-based line and 0-based column of its
     /// start and end. Line 0 when Lean has no position for it.
     pub range: ((u32, u32), (u32, u32)),
@@ -338,6 +341,12 @@ impl Module {
     /// The Rust function the crate trusts to stand behind the Lean declaration `name`.
     pub fn trusted_path(&self, name: &str) -> Option<&str> {
         self.trusted.iter().find(|(lean, _)| lean == name).map(|(_, path)| path.as_str())
+    }
+
+    /// The function of inlean's library that the Lean declaration `name` is, when it is an
+    /// operation of a collection: inlean's own Rust function runs for it.
+    pub fn operation(&self, name: &str) -> Option<&str> {
+        self.bound.iter().find(|b| b.decl == name)?.model.as_deref()
     }
 
     pub fn from_json(json: &Json) -> Result<Module, String> {
@@ -583,6 +592,7 @@ fn parse_export(json: &Json) -> Result<Export, String> {
         ret: parse_lean_ty(field(json, "ret")?)?,
         ret_pp: string(field(json, "retPp")?)?,
         doc: string(field(json, "doc")?)?,
+        model: json.get("model").and_then(Json::as_str).map(str::to_owned),
         range: {
             let at = |key: &str| json.get(key).and_then(Json::as_u32).unwrap_or(0);
             ((at("line"), at("col")), (at("endLine"), at("endCol")))

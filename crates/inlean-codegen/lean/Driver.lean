@@ -189,12 +189,13 @@ def withSignature (d : IR.Decl) (k : Array Expr → Expr → MetaM α) : MetaM �
   if d.params.isEmpty then k #[] info.type
   else forallBoundedTelescope info.type (some d.params.size) (whnfType := true) k
 
-def exportJson (d : IR.Decl) (exportName : Name) : MetaM Json := do
+def exportJson (d : IR.Decl) (exportName : Name) (model : Option Name := none) : MetaM Json := do
   withSignature d fun xs ret => do
     let ps ← xs.mapM fun x => do
       let ld ← x.fvarId!.getDecl
       return Json.mkObj [
-        ("name", Json.str ld.userName.toString),
+        -- A parameter that a macro wrote has a name with the macro's mark on it.
+        ("name", Json.str ld.userName.eraseMacroScopes.toString),
         ("type", ← typeJson ld.type),
         ("pp", Json.str (toString (← ppExpr ld.type)))]
     let doc := (← findDocString? (← getEnv) d.name).getD ""
@@ -211,6 +212,7 @@ def exportJson (d : IR.Decl) (exportName : Name) : MetaM Json := do
       ("params", Json.arr ps),
       ("ret", ← typeJson ret),
       ("retPp", Json.str (toString (← ppExpr ret))),
+      ("model", match model with | some m => Json.str m.toString | none => Json.null),
       ("doc", Json.str doc)]
 
 /--
@@ -403,6 +405,59 @@ def mkAdapter (index : Nat) (ty : Expr) : MetaM (Json × Array Name) := do
     ("to", Json.str (symOf toName))]
   return (json, #[ofName, toName])
 
+/-- Whether `n` is a declaration of inlean's own library, the module `Inlean`. -/
+def ofLibrary (env : Environment) (n : Name) : Bool :=
+  match env.getModuleIdxFor? n with
+  | some i => env.header.moduleNames[i.toNat]? == some `Inlean
+  | none => false
+
+/-- The name that `@[extern "..."]` on `n` gives, read as a Lean name. -/
+def externName? (env : Environment) (n : Name) : Option Name :=
+  match getExternAttrData? env n with
+  | some { entries := [.standard _ symbol] } => some symbol.toName
+  | _ => none
+
+/--
+The model function of inlean's library that the declaration `n` is, if it is one: `n` is marked
+`@[extern "<the name of a function of the library>"]`, and its body is that function, applied
+at closed types to the parameters of `n`, all of them, in order. `instantiate` writes such
+declarations, one for each operation of a collection at the types it is used at.
+
+inlean trusts one thing about an operation of a collection: that the Rust function behind it
+computes the model function. A block could mark a declaration of its own the same way and give
+it another body, and its proofs would then be about that body. This is the check that rules
+it out, so it compares the terms themselves and unfolds nothing.
+-/
+def modelOf? (env : Environment) (n : Name) : Option Name := do
+  let model ← externName? env n
+  guard (ofLibrary env model)
+  let info ← env.find? n
+  guard info.levelParams.isEmpty
+  let value ← info.value?
+  let rec body (e : Expr) (arity : Nat) : Expr × Nat :=
+    match e with
+    | .lam _ _ b _ => body b (arity + 1)
+    | e => (e, arity)
+  let (applied, arity) := body value 0
+  let .const head _ := applied.getAppFn | none
+  guard (head == model)
+  let args := applied.getAppArgs
+  -- What the function takes: types and instances, which Lean fills in, and then values, which
+  -- are written out. The values given have to be the parameters of `n`, and nothing else. A
+  -- declaration may take fewer than the function does, and is then the function all the same.
+  let rec binders (type : Expr) (filled written : Nat) : Nat × Nat :=
+    match type with
+    | .forallE _ _ rest .default => binders rest filled (written + 1)
+    | .forallE _ _ rest _ => binders rest (filled + 1) written
+    | _ => (filled, written)
+  let (filled, written) := binders (← env.find? model).type 0 0
+  guard (arity ≤ written && args.size == filled + arity)
+  -- The types and instances the function is used at: nothing in them is a parameter.
+  guard ((args.extract 0 filled).all fun a => !a.hasLooseBVars && !a.hasFVar && !a.hasMVar)
+  -- Then the parameters themselves, the first one first.
+  guard ((List.range arity).all fun i => args[filled + i]? == some (.bvar (arity - 1 - i)))
+  return model
+
 /--
 The declarations of the snippet that are `@[extern]`: Lean compiles a call to them and not
 their bodies. The Rust side accepts one only if the crate names a Rust function for it, which
@@ -497,7 +552,8 @@ def inspected (env : Environment) (roots : Array Name) : Array Json := Id.run do
           | some t => (({} : NameSet).insert t, #[])
           | none => ({}, #[])
       for t in types.toList do
-        if (env.getModuleIdxFor? t).isNone && !found.contains t then
+        -- A type of the snippet, or one of the library's, which a Rust value stands for too.
+        if ((env.getModuleIdxFor? t).isNone || ofLibrary env t) && !found.contains t then
           found := found.insert t
           out := out.push <| Json.mkObj [
             ("type", Json.str t.toString), ("by", Json.str root.toString), ("in", Json.str n.toString)]
@@ -542,8 +598,10 @@ def violations : CoreM (Array Json) := do
       -- `partial def f` is implemented by its own `f._unsafe_rec`; that is still `f` as written.
       unless impl == n ++ `_unsafe_rec do
         out := out.push (report "implemented_by" impl.toString)
-    if isExtern env n then
-      out := out.push (report "extern" "")
+    if isExtern env n && (modelOf? env n).isNone then
+      -- Says so when the declaration names a function of the library and is not that function.
+      let claimed := (externName? env n).filter (ofLibrary env)
+      out := out.push (report "extern" (claimed.map (·.toString) |>.getD ""))
     if hasInitAttr env n then
       out := out.push (report "init" "")
   return out
@@ -571,7 +629,7 @@ unsafe def main (args : List String) : IO UInt32 := do
   let coreState : Core.State := { env }
   let ((exports, bounds, types, adapters, opaques, bad, env), _) ← (do
       let exports ← (exported.mapM fun (d, e) => exportJson d e).run'
-      let bounds ← (bound.mapM fun d => exportJson d d.name).run'
+      let bounds ← (bound.mapM fun d => exportJson d d.name (modelOf? env d.name)).run'
       let (types, adapters, opaques) ← (do
         let names ← signed.foldlM (fun acc d => signatureTypes d acc) #[]
         let maps ← signatureMaps signed names

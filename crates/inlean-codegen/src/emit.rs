@@ -108,26 +108,32 @@ fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> 
     // trusts. They sit beside the snippet's module, where the names of the boundary resolve.
     let mut shims = String::new();
     for decl in &module.decls {
-        match (&decl.kind, module.trusted_path(&decl.name)) {
-            (DeclKind::Fn(body), None) => {
-                translated.insert(&decl.sym, FnEmitter::new(module, decl, objects, module_name).function(body));
-            }
-            (DeclKind::Fn(_), Some(_)) => {
+        let trusted = module.trusted_path(&decl.name);
+        let binding = match (&decl.kind, module.operation(&decl.name)) {
+            // An operation of a collection runs inlean's own function, whatever the crate lists.
+            (DeclKind::Extern(_), Some(model)) => Some(match library_function(model) {
+                Some(function) => Ok((format!("{runtime}::collections::{function}"), Trust::Library)),
+                None => Err(format!("is `{model}` of inlean's library, which this version of inlean has no Rust function for")),
+            }),
+            (DeclKind::Extern(_), None) => trusted.map(|path| Ok((path.to_owned(), Trust::Crate))),
+            (DeclKind::Fn(body), _) => {
+                let function = FnEmitter::new(module, decl, objects, module_name).function(body);
                 // Listing it promises that Rust code runs. Here Lean's own code would.
-                let message = "is listed under `[package.metadata.inlean.trusted]` in Cargo.toml, but it is not \
-                               `@[extern]` in this block, so no Rust function would run for it";
-                translated.insert(&decl.sym, Err(message.to_owned()));
+                let listed = "is listed under `[package.metadata.inlean.trusted]` in Cargo.toml, but it is not \
+                              `@[extern]` in this block, so no Rust function would run for it";
+                translated.insert(&decl.sym, if trusted.is_some() { Err(listed.to_owned()) } else { function });
+                None
             }
-            (DeclKind::Extern(_), Some(path)) => match shim(module, decl, path, module_name, runtime) {
-                Ok(code) => {
-                    shims.push_str(&code);
-                    translated.insert(&decl.sym, Ok(String::new()));
-                }
-                Err(message) => {
-                    translated.insert(&decl.sym, Err(message));
-                }
-            },
-            (DeclKind::Extern(_), None) => {}
+        };
+        let Some(binding) = binding else { continue };
+        match binding.and_then(|(path, trust)| shim(module, decl, &path, trust, module_name, runtime)) {
+            Ok(code) => {
+                shims.push_str(&code);
+                translated.insert(&decl.sym, Ok(String::new()));
+            }
+            Err(message) => {
+                translated.insert(&decl.sym, Err(message));
+            }
         }
     }
     let mut wrappers = String::new();
@@ -191,6 +197,66 @@ fn emit_as(module: &Module, module_name: &str, runtime: &str, objects: bool) -> 
     Ok(out)
 }
 
+/// Whose word it is that a Rust function computes what a Lean declaration says.
+#[derive(Clone, Copy, PartialEq)]
+enum Trust {
+    /// The crate's, which lists the function in its `Cargo.toml`.
+    Crate,
+    /// inlean's: the declaration is an operation of a collection of its library.
+    Library,
+}
+
+/// The function of the runtime's `collections` module that runs for an operation of inlean's
+/// library, by the name of the operation's model. This list and the library's own are the two
+/// halves of what inlean trusts about its collections, and each entry has a test against Lean.
+fn library_function(model: &str) -> Option<&'static str> {
+    Some(match model.strip_prefix("Inlean.")? {
+        "Vec.Model.empty" => "vec::empty",
+        "Vec.Model.push" => "vec::push",
+        "Vec.Model.pop" => "vec::pop",
+        "Vec.Model.back?" => "vec::back",
+        "Vec.Model.size" => "vec::size",
+        "Vec.Model.get?" => "vec::get",
+        "Vec.Model.get" => "vec::index",
+        "Vec.Model.getD" => "vec::get_or",
+        "Vec.Model.set" => "vec::set",
+        "Vec.Model.truncate" => "vec::truncate",
+        "Vec.Model.append" => "vec::append",
+        "Vec.Model.reverse" => "vec::reverse",
+        "Vec.Model.toArray" => "vec::to_array",
+        "Vec.Model.ofArray" => "vec::of_array",
+        "VecDeque.Model.empty" => "vec_deque::empty",
+        "VecDeque.Model.pushBack" => "vec_deque::push_back",
+        "VecDeque.Model.pushFront" => "vec_deque::push_front",
+        "VecDeque.Model.popBack" => "vec_deque::pop_back",
+        "VecDeque.Model.popFront" => "vec_deque::pop_front",
+        "VecDeque.Model.front?" => "vec_deque::front",
+        "VecDeque.Model.back?" => "vec_deque::back",
+        "VecDeque.Model.size" => "vec_deque::size",
+        "VecDeque.Model.get?" => "vec_deque::get",
+        "VecDeque.Model.getD" => "vec_deque::get_or",
+        "VecDeque.Model.toArray" => "vec_deque::to_array",
+        "VecDeque.Model.ofArray" => "vec_deque::of_array",
+        "HashMap.Model.empty" => "hash_map::empty",
+        "HashMap.Model.insert" => "hash_map::insert",
+        "HashMap.Model.erase" => "hash_map::erase",
+        "HashMap.Model.get?" => "hash_map::get",
+        "HashMap.Model.getD" => "hash_map::get_or",
+        "HashMap.Model.contains" => "hash_map::contains",
+        "HashMap.Model.size" => "hash_map::size",
+        "HashMap.Model.toArray" => "hash_map::to_array",
+        "HashMap.Model.keys" => "hash_map::keys",
+        "HashMap.Model.values" => "hash_map::values",
+        "HashSet.Model.empty" => "hash_set::empty",
+        "HashSet.Model.insert" => "hash_set::insert",
+        "HashSet.Model.erase" => "hash_set::erase",
+        "HashSet.Model.contains" => "hash_set::contains",
+        "HashSet.Model.size" => "hash_set::size",
+        "HashSet.Model.toArray" => "hash_set::to_array",
+        _ => return None,
+    })
+}
+
 /// The name of the function that stands between the snippet's code and the Rust function
 /// behind `decl`. It carries the name of the snippet's module, which is unique to the block.
 fn shim_name(module_name: &str, decl: &Decl) -> String {
@@ -204,7 +270,7 @@ fn shim_name(module_name: &str, decl: &Decl) -> String {
 /// This is an export read in the other direction, with the same codecs. An argument Lean
 /// gives up arrives as the Rust value. One it only lends, written `@&` in Lean, arrives as a
 /// reference, and where the Lean object holds the Rust value that reference points into it.
-fn shim(module: &Module, decl: &Decl, path: &str, module_name: &str, runtime: &str) -> Result<String, String> {
+fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &str, runtime: &str) -> Result<String, String> {
     let bound = module.bound.iter().find(|b| b.sym == decl.sym).ok_or("is bound to a Rust function, but Lean did not report its signature")?;
     if bound.params.len() != decl.params.len() {
         return Err("does not take its arguments the way its type says; write every argument before the colon".to_owned());
@@ -282,9 +348,13 @@ fn shim(module: &Module, decl: &Decl, path: &str, module_name: &str, runtime: &s
     // Lean keeps the value of a closed term for every thread. A value the function returns
     // can be part of one, so the Rust values it holds must be `Sync`.
     let mut held = Vec::new();
-    boundary::held_types(&bound.ret, module, &mut Vec::new(), &mut held);
+    boundary::held_types(&bound.ret, runtime, module, module_name, &mut Vec::new(), &mut held);
     let mut out = String::new();
-    let _ = writeln!(out, "#[doc = {:?}]", format!(" `{}`, which runs `{path}`: trusted, not checked.", decl.name));
+    let whose = match trust {
+        Trust::Crate => "trusted, not checked",
+        Trust::Library => "an operation of inlean's library",
+    };
+    let _ = writeln!(out, "#[doc = {:?}]", format!(" `{}`, which runs `{path}`: {whose}.", decl.name));
     let _ = writeln!(out, "#[doc(hidden)]");
     let _ = writeln!(out, "#[allow(dead_code, non_snake_case, unused_parens, unused_unsafe, unused_variables, clippy::all)]");
     let qualifier = if objects { "unsafe " } else { "" };
@@ -331,6 +401,8 @@ fn trusted_reached<'a>(module: &'a Module, root: &'a str) -> Vec<(&'a str, &'a s
         let Some(decl) = module.decl(sym) else { continue };
         match &decl.kind {
             DeclKind::Fn(body) => callees(body, &mut todo),
+            // An operation of the library runs inlean's function, whatever the crate lists.
+            DeclKind::Extern(_) if module.operation(&decl.name).is_some() => {}
             DeclKind::Extern(_) => found.extend(module.trusted_path(&decl.name).map(|path| (decl.name.as_str(), path))),
         }
     }
@@ -429,9 +501,11 @@ impl<'a> FnEmitter<'a> {
         }
     }
 
-    /// Whether `callee` is a declaration that the crate binds to a Rust function.
+    /// Whether `callee` is a declaration that a Rust function runs for: one the crate binds
+    /// to a function of its own, or an operation of a collection of inlean's library.
     fn is_bound(&self, callee: &Decl) -> bool {
-        matches!(callee.kind, DeclKind::Extern(_)) && self.module.trusted_path(&callee.name).is_some()
+        let listed = self.module.trusted_path(&callee.name).is_some() || self.module.operation(&callee.name).is_some();
+        matches!(callee.kind, DeclKind::Extern(_)) && listed
     }
 
     /// The Rust type of a variable of IR type `ty`.

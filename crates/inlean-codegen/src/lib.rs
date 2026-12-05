@@ -205,6 +205,23 @@ impl Options {
     }
 }
 
+/// What to add to an error of Lean's that says a collection of inlean's library has no
+/// operations at some element types: the line that gives it them.
+fn instantiation_hint(message: &str) -> Option<String> {
+    if !message.starts_with("failed to synthesize") {
+        return None;
+    }
+    let class = message.lines().nth(1)?.trim();
+    let class = class.strip_prefix("Inlean.").unwrap_or(class);
+    let (collection, types) = class.split_once(".Ops ")?;
+    matches!(collection, "Vec" | "VecDeque" | "HashMap" | "HashSet").then(|| {
+        format!(
+            "a `{collection}` is used at element types it has no operations for; \
+             add `instantiate {collection} {types}` to the block, once for each collection of each element type"
+        )
+    })
+}
+
 fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
     match kind {
         "sorry" => format!("`{decl}` depends on `sorry`"),
@@ -220,6 +237,12 @@ fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
         "axiom" => format!("`{decl}` depends on the axiom `{detail}`; only `propext`, `Classical.choice` and `Quot.sound` are accepted"),
         "unsafe" => format!("`{decl}` is `unsafe`"),
         "implemented_by" => format!("`{decl}` is `@[implemented_by {detail}]`: what would run is not what the proofs are about"),
+        // It names an operation of inlean's library and is not that operation.
+        "extern" if !detail.is_empty() => format!(
+            "`{decl}` is bound to `{detail}` of inlean's library, but it is not that function applied to its own \
+             parameters in order, so the Rust function would not compute what `{decl}` says; `instantiate` \
+             writes the operations of a collection"
+        ),
         "extern" => format!(
             "`{decl}` is `@[extern]`: there is no Lean code to translate. To have a Rust function run in its place, \
              name the function in Cargo.toml, as `\"{decl}\" = \"crate::...\"` under `[package.metadata.inlean.trusted]`; \
@@ -241,8 +264,15 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     for m in &report.messages {
-        let diagnostic = Diagnostic { severity: m.severity, line: m.line, col: m.col, end: m.end, message: m.text.clone() };
+        let message = match instantiation_hint(&m.text) {
+            Some(hint) => format!("{}\n\n{hint}", m.text.trim_end()),
+            None => m.text.clone(),
+        };
+        let diagnostic = Diagnostic { severity: m.severity, line: m.line, col: m.col, end: m.end, message };
         match m.severity {
+            // A command that writes many declarations, as `instantiate` does, gets the same
+            // error from Lean for each of them. It is one mistake, at one place.
+            Severity::Error if errors.iter().any(|e: &Diagnostic| (e.line, e.col, &e.message) == (m.line, m.col, &diagnostic.message)) => {}
             Severity::Error => errors.push(diagnostic),
             // Reported below as an error, at the declaration, with the other policy violations.
             Severity::Warning if m.kind == "hasSorry" => {}
@@ -258,6 +288,7 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options
         return Err(Failure::Rejected(errors));
     }
     let field = |v: &json::Json, key: &str| v.get(key).and_then(json::Json::as_str).unwrap_or_default().to_owned();
+    let mut seen = Vec::new();
     for v in result.get("violations").and_then(json::Json::as_arr).unwrap_or_default() {
         let number = |key: &str| v.get(key).and_then(json::Json::as_u32).unwrap_or(0);
         let decl = field(v, "decl");
@@ -277,6 +308,13 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options
         if errors.iter().any(|e: &Diagnostic| e.message == message) {
             continue;
         }
+        // A command that writes many declarations puts them all at its own place. What is
+        // wrong with one of them for a reason is wrong with the rest for the same reason.
+        let cause = (number("line"), number("col"), field(v, "kind"), field(v, "detail"));
+        if seen.contains(&cause) {
+            continue;
+        }
+        seen.push(cause);
         errors.push(Diagnostic {
             severity: Severity::Error,
             line: number("line"),

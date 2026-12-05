@@ -14,6 +14,7 @@
 pub mod array;
 mod bignum;
 pub mod codec;
+pub mod collections;
 pub mod int;
 pub mod math;
 pub mod misc;

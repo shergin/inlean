@@ -10,11 +10,14 @@ Lean model it is tested against, is trusted in the same way Lean's own `Array` i
 user proves is still about their own definitions, stated in terms of the model. The line
 is at building blocks with well-understood behaviour: maps, sets, arrays, strings,
 numbers. inlean never trusts the user's logic on its own; what a crate may choose to trust
-is the next entry. No such type ships at the moment: the first two, `Inlean.Map` and
-`Inlean.UInt`, were removed on 2026-12-04, and the foreign types they waited for now exist.
-The model of `Inlean.Map` kept insertion order so that the model and the Rust map agreed on
-every operation, iteration included; a trusted type whose model the implementation cannot
-match exactly is not acceptable.
+is the next entry. Four such types ship since 2026-12-05: `Vec`, `VecDeque`, `HashMap` and
+`HashSet` of Rust's standard library, in the `Inlean` module. A trusted type whose model the
+implementation cannot match exactly is not acceptable, and there are two ways to meet that.
+The first map of this kind, `Inlean.Map`, removed on 2026-12-04, kept insertion order so
+that the model and the Rust map agreed on every operation, iteration included. `HashMap`
+is Rust's map as it is, whose order depends on its hash keys and its history, so its model
+leaves the order open: a listing is some order of what the map holds. The model is matched
+exactly because it claims nothing the map does not keep to.
 
 **Rust code that exists against proofs about all that runs (1 and 3).** A program has Rust
 that its Lean code needs: a hash from a library, a type that is already written, an

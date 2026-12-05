@@ -39,11 +39,18 @@ same kind of trust Lean asks for itself: Lean's kernel is the only thing that ch
 proofs, and its compiler, its runtime and its built-in data structures are trusted to
 behave as their definitions say.
 
-inlean adds to the trusted part its translator, its runtime, and any standard data
-structure it implements with a Rust type, of which there is none at the moment. That is
-acceptable for building blocks whose behaviour is well understood and can be tested
-exhaustively against Lean's definition. It is not acceptable for the user's own logic.
-Every trusted piece is listed under *Spelled today*, and each has an oracle test.
+inlean adds to the trusted part its translator, its runtime, and the standard collections
+it implements with Rust's own: `Vec`, `VecDeque`, `HashMap` and `HashSet`, each defined by a
+model in Lean that the Rust collection is trusted to match. That is acceptable for building
+blocks whose behaviour is well understood and can be tested exhaustively against Lean's
+definition. It is not acceptable for the user's own logic. Every trusted piece is listed
+under *Spelled today*, and each has an oracle test.
+
+A model says no more than the Rust collection keeps to. A hash map lists its entries in an
+order that depends on more than the entries, so its model does not give the order: it says
+that a listing is some order of what the map holds, and that two maps are the same value
+only if they were made the same way. A theorem about such a map is then true of every order
+the Rust map can produce.
 
 A crate can add to the trusted part for itself, and only for itself. A declaration marked
 `@[extern]` has no code for Lean to compile. When the crate's `Cargo.toml` names a Rust
@@ -96,18 +103,29 @@ live object behind. The runtime's own tests that need no Lean also run under Mir
 which checks its `unsafe` code for undefined behaviour and leaked memory. The tests in
 `tests/foreign/tests/` compare each trusted function of their blocks with its model, and
 `crates/inlean-codegen/tests/foreign.rs` holds every rejection around trusted functions and
-foreign types.
+foreign types. The tests in `tests/collections/tests/` run each operation of the collections
+of `import Inlean` against Rust's own collection and against Lean's,
+`crates/inlean-codegen/tests/collections.rs` holds every rejection around them, and
+`crates/inlean-runtime/tests/collections.rs` holds the properties of the standard library
+that the model of a hash map rests on.
 
 ## Spelled today
 
 Trusted, beyond Lean itself: the IR-to-Rust translator (`inlean-codegen`), the runtime
 (`inlean-runtime`: objects, `Nat`, `Int`, strings, arrays, closures), and the conversions at
-the boundary. No standard data structure is implemented with a Rust type at the moment: the
-first two, `Inlean.Map` and `Inlean.UInt`, were removed on 2026-12-04, and none has been
-rebuilt on the foreign types that exist since 2026-12-05. `Std.HashMap` is Lean's own
-verified code, translated like any other. Opaque types add nothing to the trusted part: Lean
-code cannot look inside or make a value of a type declared `opaque Name : Type`, so a
-theorem about it holds for every Rust value that stands for it. What a crate trusts for
+the boundary. The collections of the `Inlean` module are Rust's `Vec`, `VecDeque`, `HashMap`
+and `HashSet`, since 2026-12-05. Each operation is a model function in `Inlean.lean` and a
+Rust function in the runtime's `collections` module, paired by one list in the generator
+(`library_function`). A block uses them through declarations that `instantiate` writes, and
+Lean's driver takes a declaration for such an operation only if its body is exactly the
+model function, applied to the declaration's own parameters (`modelOf?`), so that a block
+cannot bind inlean's function to a model of its own. The model functions are
+`noncomputable`, and compiled code that looks inside a collection's model is rejected like
+code that looks inside a foreign type. The first two types of this kind, `Inlean.Map` and
+`Inlean.UInt`, were removed on 2026-12-04, before foreign types existed. `Std.HashMap` is
+Lean's own verified code, translated like any other. Opaque types add nothing to the trusted
+part: Lean code cannot look inside or make a value of a type declared `opaque Name : Type`,
+so a theorem about it holds for every Rust value that stands for it. What a crate trusts for
 itself is in its `Cargo.toml`: each entry under `[package.metadata.inlean.trusted]` names an
 `@[extern]` declaration and the Rust function that runs for it. An entry under
 `[package.metadata.inlean.foreign]` names a structure or inductive type of a block and the
