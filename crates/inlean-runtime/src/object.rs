@@ -40,6 +40,8 @@ pub struct Header {
 
 const WORD: usize = size_of::<usize>();
 const HEADER: usize = size_of::<Header>();
+/// The alignment of every block an object is made in.
+const BLOCK_ALIGN: usize = if WORD > 8 { WORD } else { 8 };
 
 /// A Lean value that is not an unboxed scalar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -205,7 +207,7 @@ impl Drop for PoolGuard {
                 while !block.is_null() {
                     unsafe {
                         let next = block.cast::<*mut u8>().read();
-                        dealloc(block, Layout::from_size_align_unchecked((class + 1) * GRAIN, WORD.max(8)));
+                        dealloc(block, Layout::from_size_align_unchecked((class + 1) * GRAIN, BLOCK_ALIGN));
                         block = next;
                     }
                 }
@@ -226,7 +228,7 @@ thread_local! {
 #[inline(always)]
 fn block(size: usize) -> (Layout, Option<usize>) {
     let size = size.next_multiple_of(GRAIN).max(GRAIN);
-    let layout = unsafe { Layout::from_size_align_unchecked(size, WORD.max(8)) };
+    let layout = unsafe { Layout::from_size_align_unchecked(size, BLOCK_ALIGN) };
     (layout, (size <= POOLED).then(|| size / GRAIN - 1))
 }
 
@@ -279,6 +281,79 @@ pub(crate) unsafe fn deallocate(header: *mut Header, size: usize) {
     if !pooled {
         dealloc(memory, layout);
     }
+}
+
+// Held values: a Rust value inside a Lean object. A string is a `String` in an object, an
+// array a `Vec` of objects, and so on; what differs between them is only the value.
+
+/// A Rust value that a Lean object can hold. Lean shares objects freely, so a holder that
+/// wants a value of its own, to change it or to take it away, may have to copy it.
+pub(crate) trait Hold: Sized {
+    /// The kind of the objects that hold a value of this type.
+    const TAG: u8;
+    /// The kind-specific byte of their headers.
+    const OTHER: u8 = 0;
+
+    /// A value equal to this one, for another holder. A value that refers to Lean objects
+    /// takes a reference to each of them.
+    unsafe fn copy(&self) -> Self;
+}
+
+/// A value in a Lean object: what every object starts with, then the value. The order of
+/// the fields is fixed so that a pointer to the object is a pointer to its header.
+#[repr(C)]
+struct Held<T> {
+    header: Header,
+    value: T,
+}
+
+/// A new object that holds `value`.
+pub(crate) fn hold<T: Hold>(value: T) -> Obj {
+    const { assert!(align_of::<Held<T>>() <= BLOCK_ALIGN) };
+    unsafe {
+        let held = allocate(size_of::<Held<T>>()).cast::<Held<T>>();
+        held.write(Held { header: new_header(T::TAG, T::OTHER, 0), value });
+        Obj(held.cast())
+    }
+}
+
+/// The value an object holds.
+#[inline(always)]
+pub(crate) unsafe fn held<'a, T: Hold>(o: Obj) -> &'a T {
+    &(*o.0.cast::<Held<T>>()).value
+}
+
+/// The value out of an object nothing else refers to. Gives up the object, and leaves what
+/// the value refers to with the value.
+pub(crate) unsafe fn take_held<T: Hold>(o: Obj) -> T {
+    let held = o.0.cast::<Held<T>>();
+    let value = std::ptr::addr_of!((*held).value).read();
+    deallocate(o.0, size_of::<Held<T>>());
+    value
+}
+
+/// The value of an object the caller owns, for changing in place: `o` itself if nothing
+/// else refers to it, and otherwise a copy, with the reference to `o` given up.
+pub(crate) unsafe fn held_mut<'a, T: Hold>(o: Obj) -> (Obj, &'a mut T) {
+    let o = if is_exclusive(o) {
+        o
+    } else {
+        let copy = hold(held::<T>(o).copy());
+        dec_ref(o);
+        copy
+    };
+    (o, &mut (*o.0.cast::<Held<T>>()).value)
+}
+
+/// The value an object holds, giving up one reference to the object: the value itself if
+/// nothing else refers to the object, and a copy otherwise.
+pub(crate) unsafe fn into_held<T: Hold>(o: Obj) -> T {
+    if is_exclusive(o) {
+        return take_held(o);
+    }
+    let copy = held::<T>(o).copy();
+    dec_ref(o);
+    copy
 }
 
 /// The objects an object refers to, in up to two runs.

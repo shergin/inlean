@@ -5,18 +5,21 @@
 //! any position and behave as Lean's definitions say for invalid ones. As in `lean.h`,
 //! arguments are borrowed unless noted and results are owned.
 
-use crate::object::{box_, box_uint32, count_object, dec, dec_ref, is_exclusive, is_scalar, new_header, unbox, unbox_uint32};
-use crate::object::{alloc_ctor, ctor_get, ctor_set, Header, Obj, TAG_STRING};
+use crate::object::{alloc_ctor, ctor_get, ctor_set, Obj, TAG_STRING};
+use crate::object::{box_, box_uint32, dec, is_scalar, unbox, unbox_uint32};
+use crate::object::{held, held_mut, hold, into_held, take_held, Hold};
 
-#[repr(C)]
-struct Str {
-    header: Header,
-    text: String,
+/// A string object holds a Rust `String`.
+impl Hold for String {
+    const TAG: u8 = TAG_STRING;
+
+    unsafe fn copy(&self) -> String {
+        self.clone()
+    }
 }
 
 pub(crate) unsafe fn free(o: Obj) {
-    count_object(-1);
-    drop(Box::from_raw(o.header().cast::<Str>()));
+    drop(take_held::<String>(o));
 }
 
 /// A new string object.
@@ -26,39 +29,24 @@ pub fn mk_string(text: &str) -> Obj {
 
 /// A new string object that takes over the buffer of `text`.
 pub fn from_string(text: String) -> Obj {
-    count_object(1);
-    let string = Box::new(Str { header: new_header(TAG_STRING, 0, 0), text });
-    Obj::from_header(Box::into_raw(string).cast())
+    hold(text)
 }
 
 /// The text of a string object, giving up one reference to it. Takes the buffer without
 /// copying when nothing else refers to the object.
 pub unsafe fn into_string(s: Obj) -> String {
-    if is_exclusive(s) {
-        count_object(-1);
-        return Box::from_raw(s.header().cast::<Str>()).text;
-    }
-    let copy = text(s).to_owned();
-    dec_ref(s);
-    copy
+    into_held(s)
 }
 
 /// The text of a string object.
 pub unsafe fn text<'a>(s: Obj) -> &'a str {
-    &(*s.header().cast::<Str>()).text
+    held::<String>(s)
 }
 
 /// The text of a string the caller owns, for changing in place: `s` itself if nothing else
 /// refers to it, and otherwise a copy, with the reference to `s` given up.
 unsafe fn exclusive<'a>(s: Obj) -> (Obj, &'a mut String) {
-    let s = if is_exclusive(s) {
-        s
-    } else {
-        let copy = mk_string(text(s));
-        dec_ref(s);
-        copy
-    };
-    (s, &mut (*s.header().cast::<Str>()).text)
+    held_mut(s)
 }
 
 /// A byte position as an index, if it is small enough to be one.

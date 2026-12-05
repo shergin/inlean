@@ -5,54 +5,47 @@
 //! arrays that are only read are borrowed, stored values are consumed, and results are owned
 //! unless the function's name ends in `borrowed`.
 
-use crate::object::{box_, count_object, dec, dec_ref, inc, is_exclusive, is_scalar, new_header, unbox};
-use crate::object::{alloc_ctor, ctor_get, ctor_set, Header, Obj, TAG_ARRAY};
+use crate::object::{alloc_ctor, ctor_get, ctor_set, Obj, TAG_ARRAY};
+use crate::object::{box_, dec, inc, is_scalar, unbox};
+use crate::object::{held, held_mut, hold, take_held, Hold};
 
-#[repr(C)]
-struct Array {
-    header: Header,
-    items: Vec<Obj>,
+/// An array object holds a `Vec` of its elements, with a reference to each.
+impl Hold for Vec<Obj> {
+    const TAG: u8 = TAG_ARRAY;
+
+    unsafe fn copy(&self) -> Vec<Obj> {
+        for &item in self {
+            inc(item);
+        }
+        self.clone()
+    }
 }
 
 /// Frees the array itself, not its elements.
 pub(crate) unsafe fn free(o: Obj) {
-    count_object(-1);
-    drop(Box::from_raw(o.header().cast::<Array>()));
+    drop(take_held::<Vec<Obj>>(o));
 }
 
 /// A new array that owns `items`.
 pub fn from_vec(items: Vec<Obj>) -> Obj {
-    count_object(1);
-    let array = Box::new(Array { header: new_header(TAG_ARRAY, 0, 0), items });
-    Obj::from_header(Box::into_raw(array).cast())
+    hold(items)
 }
 
 /// The elements of an array nothing else refers to, with the references it held. Gives up
 /// the array.
 pub unsafe fn into_vec(a: Obj) -> Vec<Obj> {
-    count_object(-1);
-    Box::from_raw(a.header().cast::<Array>()).items
+    take_held(a)
 }
 
 /// The elements of an array.
 pub unsafe fn elements<'a>(a: Obj) -> &'a [Obj] {
-    &(*a.header().cast::<Array>()).items
+    held::<Vec<Obj>>(a)
 }
 
 /// The elements of an array the caller owns, for changing in place: `a` itself if nothing
 /// else refers to it, and otherwise a copy, with the reference to `a` given up.
 unsafe fn exclusive<'a>(a: Obj) -> (Obj, &'a mut Vec<Obj>) {
-    let a = if is_exclusive(a) {
-        a
-    } else {
-        let items = elements(a).to_vec();
-        for &item in &items {
-            inc(item);
-        }
-        dec_ref(a);
-        from_vec(items)
-    };
-    (a, &mut (*a.header().cast::<Array>()).items)
+    held_mut(a)
 }
 
 /// An index given as a `Nat`, if it is inside an array of `len` elements.

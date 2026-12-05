@@ -4,12 +4,27 @@
 //! moves in and out without conversion. As in `lean.h`: an array a function changes is
 //! consumed, arrays and indexes that are only read are borrowed, results are owned.
 
-use crate::object::{box_, count_object, dec, dec_ref, is_exclusive, is_scalar, new_header, unbox, Header, Obj, TAG_SARRAY};
+use crate::object::{box_, dec, is_scalar, unbox, Obj, TAG_SARRAY};
+use crate::object::{held, held_mut, hold, into_held, take_held, Hold};
 
-#[repr(C)]
-struct Scalars<T> {
-    header: Header,
-    items: Vec<T>,
+/// A byte array object holds a `Vec<u8>`, and a float array object a `Vec<f64>`. The size of
+/// an element is in the header, so that the object can be freed without knowing its type.
+impl Hold for Vec<u8> {
+    const TAG: u8 = TAG_SARRAY;
+    const OTHER: u8 = 1;
+
+    unsafe fn copy(&self) -> Vec<u8> {
+        self.clone()
+    }
+}
+
+impl Hold for Vec<f64> {
+    const TAG: u8 = TAG_SARRAY;
+    const OTHER: u8 = 8;
+
+    unsafe fn copy(&self) -> Vec<f64> {
+        self.clone()
+    }
 }
 
 /// The size in bytes of the elements of a scalar array, kept in its header so that the
@@ -19,46 +34,42 @@ unsafe fn element_size(o: Obj) -> u8 {
 }
 
 pub(crate) unsafe fn free(o: Obj) {
-    count_object(-1);
     match element_size(o) {
-        1 => drop(Box::from_raw(o.header().cast::<Scalars<u8>>())),
-        _ => drop(Box::from_raw(o.header().cast::<Scalars<f64>>())),
+        1 => drop(take_held::<Vec<u8>>(o)),
+        _ => drop(take_held::<Vec<f64>>(o)),
     }
 }
 
-fn from_vec<T>(items: Vec<T>) -> Obj {
-    count_object(1);
-    let array = Box::new(Scalars { header: new_header(TAG_SARRAY, size_of::<T>() as u8, 0), items });
-    Obj::from_header(Box::into_raw(array).cast())
+fn from_vec<T>(items: Vec<T>) -> Obj
+where
+    Vec<T>: Hold,
+{
+    hold(items)
 }
 
-unsafe fn items<'a, T>(a: Obj) -> &'a Vec<T> {
-    &(*a.header().cast::<Scalars<T>>()).items
+unsafe fn items<'a, T: 'a>(a: Obj) -> &'a Vec<T>
+where
+    Vec<T>: Hold,
+{
+    held(a)
 }
 
 /// The elements of an array the caller owns, for changing in place: `a` itself if nothing
 /// else refers to it, and otherwise a copy, with the reference to `a` given up.
-unsafe fn exclusive<'a, T: Clone>(a: Obj) -> (Obj, &'a mut Vec<T>) {
-    let a = if is_exclusive(a) {
-        a
-    } else {
-        let copy = from_vec(items::<T>(a).clone());
-        dec_ref(a);
-        copy
-    };
-    (a, &mut (*a.header().cast::<Scalars<T>>()).items)
+unsafe fn exclusive<'a, T: 'a>(a: Obj) -> (Obj, &'a mut Vec<T>)
+where
+    Vec<T>: Hold,
+{
+    held_mut(a)
 }
 
 /// The elements, giving up one reference. Takes the buffer without copying when nothing
 /// else refers to the array.
-unsafe fn into_vec<T: Clone>(a: Obj) -> Vec<T> {
-    if is_exclusive(a) {
-        count_object(-1);
-        return Box::from_raw(a.header().cast::<Scalars<T>>()).items;
-    }
-    let copy = items::<T>(a).clone();
-    dec_ref(a);
-    copy
+unsafe fn into_vec<T>(a: Obj) -> Vec<T>
+where
+    Vec<T>: Hold,
+{
+    into_held(a)
 }
 
 /// An index given as a `Nat`, if it is inside an array of `len` elements.

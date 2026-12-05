@@ -9,13 +9,14 @@
 //! what it means in the model. A lawful hash (`a == b → hash a = hash b`, which the Lean
 //! side requires) guarantees that a key is always found in its own bucket.
 
-use crate::object::{apply, box_, count_object, dec, dec_ref, inc, is_exclusive, new_header, unbox, unbox_uint64};
-use crate::object::{alloc_ctor, ctor_set, Header, Obj, TAG_MAP};
+use crate::object::{alloc_ctor, ctor_set, Obj, TAG_MAP};
+use crate::object::{apply, box_, dec, inc, unbox, unbox_uint64};
+use crate::object::{held, held_mut, hold, take_held, Hold};
 use std::collections::HashMap;
 
-#[repr(C)]
+/// What a map object holds.
+#[derive(Default)]
 struct Map {
-    header: Header,
     /// Keys and values by slot, in insertion order. An erased slot holds `box_(0)` twice.
     keys: Vec<Obj>,
     values: Vec<Obj>,
@@ -28,59 +29,48 @@ struct Map {
     index: HashMap<u64, Vec<u32>>,
 }
 
+impl Hold for Map {
+    const TAG: u8 = TAG_MAP;
+
+    unsafe fn copy(&self) -> Map {
+        for slot in 0..self.keys.len() {
+            inc(self.keys[slot]);
+            inc(self.values[slot]);
+        }
+        Map {
+            keys: self.keys.clone(),
+            values: self.values.clone(),
+            occupied: self.occupied.clone(),
+            hashes: self.hashes.clone(),
+            len: self.len,
+            index: self.index.clone(),
+        }
+    }
+}
+
 /// Frees the map itself, not its keys and values.
 pub(crate) unsafe fn free(o: Obj) {
-    count_object(-1);
-    drop(Box::from_raw(o.header().cast::<Map>()));
+    drop(take_held::<Map>(o));
 }
 
 /// The objects a map refers to. Erased slots contribute scalars, which are not counted.
 pub(crate) unsafe fn children<'a>(o: Obj) -> [&'a [Obj]; 2] {
-    let map = &*o.header().cast::<Map>();
+    let map = get(o);
     [&map.keys, &map.values]
 }
 
 fn new() -> Obj {
-    count_object(1);
-    let map = Box::new(Map {
-        header: new_header(TAG_MAP, 0, 0),
-        keys: Vec::new(),
-        values: Vec::new(),
-        occupied: Vec::new(),
-        hashes: Vec::new(),
-        len: 0,
-        index: HashMap::new(),
-    });
-    Obj::from_header(Box::into_raw(map).cast())
+    hold(Map::default())
 }
 
 unsafe fn get<'a>(m: Obj) -> &'a Map {
-    &*m.header().cast::<Map>()
+    held(m)
 }
 
 /// The map the caller owns, for changing in place: `m` itself if nothing else refers to
 /// it, and otherwise a copy, with the reference to `m` given up.
 unsafe fn exclusive<'a>(m: Obj) -> (Obj, &'a mut Map) {
-    let m = if is_exclusive(m) {
-        m
-    } else {
-        let old = get(m);
-        let copy = new();
-        let new = &mut *copy.header().cast::<Map>();
-        for slot in 0..old.keys.len() {
-            inc(old.keys[slot]);
-            inc(old.values[slot]);
-        }
-        new.keys = old.keys.clone();
-        new.values = old.values.clone();
-        new.occupied = old.occupied.clone();
-        new.hashes = old.hashes.clone();
-        new.len = old.len;
-        new.index = old.index.clone();
-        dec_ref(m);
-        copy
-    };
-    (m, &mut *m.header().cast::<Map>())
+    held_mut(m)
 }
 
 /// Lean's hash of a key: the `Hashable` instance applied to it.
@@ -243,26 +233,27 @@ pub unsafe fn filter(keep: Obj, m: Obj) -> Obj {
 /// both arguments.
 pub unsafe fn map_values(f: Obj, m: Obj) -> Obj {
     let old = get(m);
-    let copy = new();
-    let new = &mut *copy.header().cast::<Map>();
-    new.values = Vec::with_capacity(old.values.len());
+    let mut values = Vec::with_capacity(old.values.len());
     for slot in 0..old.keys.len() {
         if !old.occupied[slot] {
-            new.values.push(box_(0));
+            values.push(box_(0));
             continue;
         }
+        // The key is counted twice: for the call, and for the new map.
         inc(f);
         inc(old.keys[slot]);
         inc(old.keys[slot]);
         inc(old.values[slot]);
-        new.values.push(apply(f, &[old.keys[slot], old.values[slot]]));
+        values.push(apply(f, &[old.keys[slot], old.values[slot]]));
     }
-    new.keys = old.keys.clone();
-    new.occupied = old.occupied.clone();
-    new.hashes = old.hashes.clone();
-    new.len = old.len;
-    new.index = old.index.clone();
-    copy
+    hold(Map {
+        keys: old.keys.clone(),
+        values,
+        occupied: old.occupied.clone(),
+        hashes: old.hashes.clone(),
+        len: old.len,
+        index: old.index.clone(),
+    })
 }
 
 /// The number of entries, as a `Nat`.
