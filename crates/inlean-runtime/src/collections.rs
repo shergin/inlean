@@ -11,11 +11,62 @@
 //! or an index that Lean lends arrives as a reference. An element that Lean lends arrives as
 //! `impl Borrow<T>`: a reference where the element is an object, and the value itself where
 //! it is a number, which Lean never lends.
+//!
+//! What a Lean object holds for a collection is the collection, or an `Arc` of it where the
+//! block says `instantiate ... as Arc`. Each function takes either, as a [`Slot`].
 
 use crate::Nat;
 use std::borrow::Borrow;
 use std::collections::hash_map::RandomState;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+/// What holds a collection of type `T` in a Lean object: the collection itself, or an `Arc`
+/// of it. An `Arc` is shared by a pointer, so that a collection kept in two places, or read
+/// out of another collection, is not copied; one of two holders that changes it gets a copy
+/// of its own first, which is what Lean does with a value it holds twice.
+pub trait Slot<T>: Sized {
+    fn of(collection: T) -> Self;
+    fn inner(&self) -> &T;
+    /// The collection for changing, which is this holder's alone afterwards.
+    fn inner_mut(&mut self) -> &mut T;
+    fn into_inner(self) -> T;
+}
+
+impl<T> Slot<T> for T {
+    fn of(collection: T) -> T {
+        collection
+    }
+
+    fn inner(&self) -> &T {
+        self
+    }
+
+    fn inner_mut(&mut self) -> &mut T {
+        self
+    }
+
+    fn into_inner(self) -> T {
+        self
+    }
+}
+
+impl<T: Clone> Slot<T> for Arc<T> {
+    fn of(collection: T) -> Arc<T> {
+        Arc::new(collection)
+    }
+
+    fn inner(&self) -> &T {
+        self
+    }
+
+    fn inner_mut(&mut self) -> &mut T {
+        Arc::make_mut(self)
+    }
+
+    fn into_inner(self) -> T {
+        Arc::unwrap_or_clone(self)
+    }
+}
 
 /// The place that `index` names in a collection, if a collection can have one.
 fn place(index: &Nat) -> Option<usize> {
@@ -42,141 +93,153 @@ fn hash_keys() -> RandomState {
 
 /// `Vec<T>`, whose model is the array of its elements.
 pub mod vec {
-    use super::{count, place, Borrow, Nat};
+    use super::{count, place, Borrow, Nat, Slot};
 
-    pub fn empty<T>() -> Vec<T> {
-        Vec::new()
+    pub fn empty<S: Slot<Vec<T>>, T>() -> S {
+        S::of(Vec::new())
     }
 
-    pub fn push<T>(mut vec: Vec<T>, element: T) -> Vec<T> {
-        vec.push(element);
+    pub fn push<S: Slot<Vec<T>>, T>(mut vec: S, element: T) -> S {
+        vec.inner_mut().push(element);
         vec
     }
 
-    pub fn pop<T>(mut vec: Vec<T>) -> Vec<T> {
-        vec.pop();
+    pub fn pop<S: Slot<Vec<T>>, T>(mut vec: S) -> S {
+        if !vec.inner().is_empty() {
+            vec.inner_mut().pop();
+        }
         vec
     }
 
-    pub fn back<T: Clone>(vec: &Vec<T>) -> Option<T> {
-        vec.last().cloned()
+    pub fn back<S: Slot<Vec<T>>, T: Clone>(vec: &S) -> Option<T> {
+        vec.inner().last().cloned()
     }
 
-    pub fn size<T>(vec: &Vec<T>) -> Nat {
-        count(vec.len())
+    pub fn size<S: Slot<Vec<T>>, T>(vec: &S) -> Nat {
+        count(vec.inner().len())
     }
 
-    pub fn get<T: Clone>(vec: &Vec<T>, index: &Nat) -> Option<T> {
-        vec.get(place(index)?).cloned()
+    pub fn get<S: Slot<Vec<T>>, T: Clone>(vec: &S, index: &Nat) -> Option<T> {
+        vec.inner().get(place(index)?).cloned()
     }
 
     /// The element at `index`, or `fallback`, which is copied only if it is the answer.
-    pub fn get_or<T: Clone>(vec: &Vec<T>, index: &Nat, fallback: impl Borrow<T>) -> T {
-        match place(index).and_then(|index| vec.get(index)) {
+    pub fn get_or<S: Slot<Vec<T>>, T: Clone>(vec: &S, index: &Nat, fallback: impl Borrow<T>) -> T {
+        match place(index).and_then(|index| vec.inner().get(index)) {
             Some(element) => element.clone(),
             None => fallback.borrow().clone(),
         }
     }
 
     /// The element at `index`, which Lean has a proof is there.
-    pub fn index<T: Clone>(vec: &Vec<T>, index: &Nat) -> T {
-        place(index).and_then(|index| vec.get(index)).expect("inlean: an index Lean proved to be in range is not").clone()
+    pub fn index<S: Slot<Vec<T>>, T: Clone>(vec: &S, index: &Nat) -> T {
+        let element = place(index).and_then(|index| vec.inner().get(index));
+        element.expect("inlean: an index Lean proved to be in range is not").clone()
     }
 
-    pub fn set<T>(mut vec: Vec<T>, index: &Nat, element: T) -> Vec<T> {
-        if let Some(slot) = place(index).and_then(|index| vec.get_mut(index)) {
-            *slot = element;
+    pub fn set<S: Slot<Vec<T>>, T>(mut vec: S, index: &Nat, element: T) -> S {
+        // A place that is not there is found before the collection is made this holder's own.
+        if place(index).is_some_and(|index| index < vec.inner().len()) {
+            if let Some(slot) = place(index).and_then(|index| vec.inner_mut().get_mut(index)) {
+                *slot = element;
+            }
         }
         vec
     }
 
-    pub fn truncate<T>(mut vec: Vec<T>, length: &Nat) -> Vec<T> {
+    pub fn truncate<S: Slot<Vec<T>>, T>(mut vec: S, length: &Nat) -> S {
         // A length that is not a `usize` is more than any `Vec` holds.
-        if let Some(length) = place(length) {
-            vec.truncate(length);
+        if let Some(length) = place(length).filter(|&length| length < vec.inner().len()) {
+            vec.inner_mut().truncate(length);
         }
         vec
     }
 
-    pub fn append<T: Clone>(mut vec: Vec<T>, other: &Vec<T>) -> Vec<T> {
-        vec.extend_from_slice(other);
+    pub fn append<S: Slot<Vec<T>>, T: Clone>(mut vec: S, other: &S) -> S {
+        if !other.inner().is_empty() {
+            vec.inner_mut().extend_from_slice(other.inner());
+        }
         vec
     }
 
-    pub fn reverse<T>(mut vec: Vec<T>) -> Vec<T> {
-        vec.reverse();
+    pub fn reverse<S: Slot<Vec<T>>, T>(mut vec: S) -> S {
+        vec.inner_mut().reverse();
         vec
     }
 
     /// A Lean array crosses as a `Vec`, so both directions are the value itself: what
     /// converts each element is the conversion of the array.
-    pub fn to_array<T>(vec: Vec<T>) -> Vec<T> {
-        vec
+    pub fn to_array<S: Slot<Vec<T>>, T>(vec: S) -> Vec<T> {
+        vec.into_inner()
     }
 
-    pub fn of_array<T>(array: Vec<T>) -> Vec<T> {
-        array
+    pub fn of_array<S: Slot<Vec<T>>, T>(array: Vec<T>) -> S {
+        S::of(array)
     }
 }
 
 /// `VecDeque<T>`, whose model is the array of its elements from front to back.
 pub mod vec_deque {
-    use super::{count, place, Borrow, Nat};
+    use super::{count, place, Borrow, Nat, Slot};
     use std::collections::VecDeque;
 
-    pub fn empty<T>() -> VecDeque<T> {
-        VecDeque::new()
+    pub fn empty<S: Slot<VecDeque<T>>, T>() -> S {
+        S::of(VecDeque::new())
     }
 
-    pub fn push_back<T>(mut deque: VecDeque<T>, element: T) -> VecDeque<T> {
-        deque.push_back(element);
+    pub fn push_back<S: Slot<VecDeque<T>>, T>(mut deque: S, element: T) -> S {
+        deque.inner_mut().push_back(element);
         deque
     }
 
-    pub fn push_front<T>(mut deque: VecDeque<T>, element: T) -> VecDeque<T> {
-        deque.push_front(element);
+    pub fn push_front<S: Slot<VecDeque<T>>, T>(mut deque: S, element: T) -> S {
+        deque.inner_mut().push_front(element);
         deque
     }
 
-    pub fn pop_back<T>(mut deque: VecDeque<T>) -> VecDeque<T> {
-        deque.pop_back();
+    pub fn pop_back<S: Slot<VecDeque<T>>, T>(mut deque: S) -> S {
+        if !deque.inner().is_empty() {
+            deque.inner_mut().pop_back();
+        }
         deque
     }
 
-    pub fn pop_front<T>(mut deque: VecDeque<T>) -> VecDeque<T> {
-        deque.pop_front();
+    pub fn pop_front<S: Slot<VecDeque<T>>, T>(mut deque: S) -> S {
+        if !deque.inner().is_empty() {
+            deque.inner_mut().pop_front();
+        }
         deque
     }
 
-    pub fn front<T: Clone>(deque: &VecDeque<T>) -> Option<T> {
-        deque.front().cloned()
+    pub fn front<S: Slot<VecDeque<T>>, T: Clone>(deque: &S) -> Option<T> {
+        deque.inner().front().cloned()
     }
 
-    pub fn back<T: Clone>(deque: &VecDeque<T>) -> Option<T> {
-        deque.back().cloned()
+    pub fn back<S: Slot<VecDeque<T>>, T: Clone>(deque: &S) -> Option<T> {
+        deque.inner().back().cloned()
     }
 
-    pub fn size<T>(deque: &VecDeque<T>) -> Nat {
-        count(deque.len())
+    pub fn size<S: Slot<VecDeque<T>>, T>(deque: &S) -> Nat {
+        count(deque.inner().len())
     }
 
-    pub fn get<T: Clone>(deque: &VecDeque<T>, index: &Nat) -> Option<T> {
-        deque.get(place(index)?).cloned()
+    pub fn get<S: Slot<VecDeque<T>>, T: Clone>(deque: &S, index: &Nat) -> Option<T> {
+        deque.inner().get(place(index)?).cloned()
     }
 
-    pub fn get_or<T: Clone>(deque: &VecDeque<T>, index: &Nat, fallback: impl Borrow<T>) -> T {
-        match place(index).and_then(|index| deque.get(index)) {
+    pub fn get_or<S: Slot<VecDeque<T>>, T: Clone>(deque: &S, index: &Nat, fallback: impl Borrow<T>) -> T {
+        match place(index).and_then(|index| deque.inner().get(index)) {
             Some(element) => element.clone(),
             None => fallback.borrow().clone(),
         }
     }
 
-    pub fn to_array<T>(deque: VecDeque<T>) -> Vec<T> {
-        deque.into()
+    pub fn to_array<S: Slot<VecDeque<T>>, T>(deque: S) -> Vec<T> {
+        deque.into_inner().into()
     }
 
-    pub fn of_array<T>(array: Vec<T>) -> VecDeque<T> {
-        array.into()
+    pub fn of_array<S: Slot<VecDeque<T>>, T>(array: Vec<T>) -> S {
+        S::of(array.into())
     }
 }
 
@@ -184,95 +247,101 @@ pub mod vec_deque {
 ///
 /// Nothing here may let two maps that Lean takes for one value behave differently. So every
 /// empty map has the same hash keys, and `to_array`, `keys` and `values` list in the one
-/// order the map has, which a clone keeps.
+/// order the map has, which a clone keeps. An operation that changes nothing, such as
+/// erasing a key that is not there, is still done on a map of the holder's own: what the
+/// order of later listings depends on can change even then.
 pub mod hash_map {
-    use super::{count, hash_keys, Borrow, Nat};
+    use super::{count, hash_keys, Borrow, Nat, Slot};
     use std::collections::HashMap;
     use std::hash::Hash;
 
-    pub fn empty<K, V>() -> HashMap<K, V> {
-        HashMap::with_hasher(hash_keys())
+    pub fn empty<S: Slot<HashMap<K, V>>, K, V>() -> S {
+        S::of(HashMap::with_hasher(hash_keys()))
     }
 
-    pub fn insert<K: Eq + Hash, V>(mut map: HashMap<K, V>, key: K, value: V) -> HashMap<K, V> {
-        map.insert(key, value);
+    pub fn insert<S: Slot<HashMap<K, V>>, K: Eq + Hash, V>(mut map: S, key: K, value: V) -> S {
+        map.inner_mut().insert(key, value);
         map
     }
 
-    pub fn erase<K: Eq + Hash, V>(mut map: HashMap<K, V>, key: impl Borrow<K>) -> HashMap<K, V> {
+    pub fn erase<S: Slot<HashMap<K, V>>, K: Eq + Hash, V>(mut map: S, key: impl Borrow<K>) -> S {
         let key: &K = key.borrow();
-        map.remove(key);
+        map.inner_mut().remove(key);
         map
     }
 
-    pub fn get<K: Eq + Hash, V: Clone>(map: &HashMap<K, V>, key: impl Borrow<K>) -> Option<V> {
+    pub fn get<S: Slot<HashMap<K, V>>, K: Eq + Hash, V: Clone>(map: &S, key: impl Borrow<K>) -> Option<V> {
         let key: &K = key.borrow();
-        map.get(key).cloned()
+        map.inner().get(key).cloned()
     }
 
     /// What `key` is mapped to, or `fallback`, which is copied only if it is the answer.
-    pub fn get_or<K: Eq + Hash, V: Clone>(map: &HashMap<K, V>, key: impl Borrow<K>, fallback: impl Borrow<V>) -> V {
+    pub fn get_or<S: Slot<HashMap<K, V>>, K: Eq + Hash, V: Clone>(
+        map: &S,
+        key: impl Borrow<K>,
+        fallback: impl Borrow<V>,
+    ) -> V {
         let key: &K = key.borrow();
-        match map.get(key) {
+        match map.inner().get(key) {
             Some(value) => value.clone(),
             None => fallback.borrow().clone(),
         }
     }
 
-    pub fn contains<K: Eq + Hash, V>(map: &HashMap<K, V>, key: impl Borrow<K>) -> bool {
+    pub fn contains<S: Slot<HashMap<K, V>>, K: Eq + Hash, V>(map: &S, key: impl Borrow<K>) -> bool {
         let key: &K = key.borrow();
-        map.contains_key(key)
+        map.inner().contains_key(key)
     }
 
-    pub fn size<K, V>(map: &HashMap<K, V>) -> Nat {
-        count(map.len())
+    pub fn size<S: Slot<HashMap<K, V>>, K, V>(map: &S) -> Nat {
+        count(map.inner().len())
     }
 
-    pub fn to_array<K, V>(map: HashMap<K, V>) -> Vec<(K, V)> {
-        map.into_iter().collect()
+    pub fn to_array<S: Slot<HashMap<K, V>>, K, V>(map: S) -> Vec<(K, V)> {
+        map.into_inner().into_iter().collect()
     }
 
-    pub fn keys<K: Clone, V>(map: &HashMap<K, V>) -> Vec<K> {
-        map.keys().cloned().collect()
+    pub fn keys<S: Slot<HashMap<K, V>>, K: Clone, V>(map: &S) -> Vec<K> {
+        map.inner().keys().cloned().collect()
     }
 
-    pub fn values<K, V: Clone>(map: &HashMap<K, V>) -> Vec<V> {
-        map.values().cloned().collect()
+    pub fn values<S: Slot<HashMap<K, V>>, K, V: Clone>(map: &S) -> Vec<V> {
+        map.inner().values().cloned().collect()
     }
 }
 
 /// `HashSet<K>`, whose model is what it holds and the shape its order depends on. What
 /// [`hash_map`] says of maps holds here.
 pub mod hash_set {
-    use super::{count, hash_keys, Borrow, Nat};
+    use super::{count, hash_keys, Borrow, Nat, Slot};
     use std::collections::HashSet;
     use std::hash::Hash;
 
-    pub fn empty<K>() -> HashSet<K> {
-        HashSet::with_hasher(hash_keys())
+    pub fn empty<S: Slot<HashSet<K>>, K>() -> S {
+        S::of(HashSet::with_hasher(hash_keys()))
     }
 
-    pub fn insert<K: Eq + Hash>(mut set: HashSet<K>, key: K) -> HashSet<K> {
-        set.insert(key);
+    pub fn insert<S: Slot<HashSet<K>>, K: Eq + Hash>(mut set: S, key: K) -> S {
+        set.inner_mut().insert(key);
         set
     }
 
-    pub fn erase<K: Eq + Hash>(mut set: HashSet<K>, key: impl Borrow<K>) -> HashSet<K> {
+    pub fn erase<S: Slot<HashSet<K>>, K: Eq + Hash>(mut set: S, key: impl Borrow<K>) -> S {
         let key: &K = key.borrow();
-        set.remove(key);
+        set.inner_mut().remove(key);
         set
     }
 
-    pub fn contains<K: Eq + Hash>(set: &HashSet<K>, key: impl Borrow<K>) -> bool {
+    pub fn contains<S: Slot<HashSet<K>>, K: Eq + Hash>(set: &S, key: impl Borrow<K>) -> bool {
         let key: &K = key.borrow();
-        set.contains(key)
+        set.inner().contains(key)
     }
 
-    pub fn size<K>(set: &HashSet<K>) -> Nat {
-        count(set.len())
+    pub fn size<S: Slot<HashSet<K>>, K>(set: &S) -> Nat {
+        count(set.inner().len())
     }
 
-    pub fn to_array<K>(set: HashSet<K>) -> Vec<K> {
-        set.into_iter().collect()
+    pub fn to_array<S: Slot<HashSet<K>>, K>(set: S) -> Vec<K> {
+        set.into_inner().into_iter().collect()
     }
 }

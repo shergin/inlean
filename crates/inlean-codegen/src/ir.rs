@@ -327,6 +327,9 @@ pub struct Module {
     /// the name of the Lean type and the path of the Rust type. Not from Lean; empty until
     /// the caller sets it.
     pub foreign_types: Vec<(String, String)>,
+    /// The collection types of the library that the snippet has held in something other than
+    /// themselves, each with the name of its holder, such as `Arc`.
+    pub held_in: Vec<(LeanTy, String)>,
     /// The Rust functions the crate trusts to stand behind `@[extern]` declarations: the
     /// name of the Lean declaration and the path of the function. Not from Lean; empty until
     /// the caller sets it.
@@ -350,6 +353,13 @@ impl Module {
     }
 
     pub fn from_json(json: &Json) -> Result<Module, String> {
+        let held_in = match json.get("held") {
+            Some(held) => arr(held)?
+                .iter()
+                .map(|entry| Ok((parse_lean_ty(field(entry, "type")?)?, string(field(entry, "holder")?)?)))
+                .collect::<Result<_, String>>()?,
+            None => Vec::new(),
+        };
         let exports = arr(field(json, "exports")?)?.iter().map(parse_export).collect::<Result<_, _>>()?;
         let decls = arr(field(json, "decls")?)?.iter().map(parse_decl).collect::<Result<_, _>>()?;
         let types = match json.get("types") {
@@ -402,6 +412,7 @@ impl Module {
             primitives: Vec::new(),
             opaque_types: Vec::new(),
             foreign_types: Vec::new(),
+            held_in,
             trusted: Vec::new(),
         })
     }

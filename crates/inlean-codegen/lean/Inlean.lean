@@ -506,6 +506,25 @@ theorem toArray_perm (s : HashSet K) : s.toArray.toList.Perm s.content.toList :=
 
 end HashSet
 
+/-! ## Holders -/
+
+/-- What holds a collection in a block, when it is not the collection itself. -/
+inductive Holder where
+  /--
+  Rust's `Arc`. The collection is shared by a pointer: one kept in two places, read out of
+  another collection, or passed to Rust and back is not copied. One of two holders that
+  changes it gets a copy of its own first, which is what Lean does with a value held twice.
+  -/
+  | arc
+
+/--
+The mark that `instantiate ... as Arc` leaves in a block: the Rust value that stands for the
+collection type `C` is held in `holder`. Nothing in Lean changes with it: the type, its model
+and every theorem are the same. inlean reads it to know the Rust type of `C`.
+-/
+structure HeldIn (C : Type) where
+  holder : Holder
+
 /-! ## Instantiation -/
 
 /-- The text of `stx` as it is written in the source, with single spaces. -/
@@ -529,8 +548,11 @@ that runs for it. This command writes them, named after the type as it is writte
 the instance of the collection's class that the functions of the collection use. Each
 declaration is its model by definition, which is what inlean checks before it lets the Rust
 function run for it.
+
+`instantiate HashMap K V as Arc` does the same, and has the collection held in Rust's `Arc`:
+the Rust type of `HashMap K V` in the block is then `Arc<HashMap<K, V>>`. See `Holder.arc`.
 -/
-syntax (name := instantiate) "instantiate " ident (ppSpace colGt term:max)* : command
+syntax (name := instantiate) "instantiate " ident (ppSpace colGt term:max)* (" as " ident)? : command
 
 open Lean in
 /-- The names of the declarations of one instantiation: under the collection and its types as written. -/
@@ -717,22 +739,35 @@ def instantiateHashSet (κ : TSyntax `term) (n : String → Ident) : MacroM (TSy
 
 open Lean in
 macro_rules
-  | `(instantiate $collection:ident $types:term*) => do
+  | `(instantiate $collection:ident $types:term* $[as $holder:ident]?) => do
     let text := " ".intercalate (types.toList.map (written ·.raw))
-    let takes (kind expected : String) : MacroM (TSyntax `command) :=
+    let takes (kind expected : String) : MacroM (TSyntax `command × TSyntax `term) :=
       Macro.throwErrorAt collection s!"`instantiate {kind}` takes {expected}"
     let name := collection.getId.eraseMacroScopes
     let other := s!"`instantiate` is for `Vec`, `VecDeque`, `HashMap` and `HashSet`, not `{name}`"
-    let commands ← match name, types with
-      | `Vec, #[α] | `Inlean.Vec, #[α] => instantiateVec α (instanceName "Vec" text)
-      | `Vec, _ | `Inlean.Vec, _ => takes "Vec" "one type, the type of an element"
-      | `VecDeque, #[α] | `Inlean.VecDeque, #[α] => instantiateVecDeque α (instanceName "VecDeque" text)
-      | `VecDeque, _ | `Inlean.VecDeque, _ => takes "VecDeque" "one type, the type of an element"
-      | `HashMap, #[κ, α] | `Inlean.HashMap, #[κ, α] => instantiateHashMap κ α (instanceName "HashMap" text)
-      | `HashMap, _ | `Inlean.HashMap, _ => takes "HashMap" "two types, of a key and of a value"
-      | `HashSet, #[κ] | `Inlean.HashSet, #[κ] => instantiateHashSet κ (instanceName "HashSet" text)
-      | `HashSet, _ | `Inlean.HashSet, _ => takes "HashSet" "one type, the type of an element"
+    -- The declarations, with the name of the collection and its type at these element types.
+    let (commands, kind, type) ← match name, types with
+      | `Vec, #[α] | `Inlean.Vec, #[α] =>
+        pure (← instantiateVec α (instanceName "Vec" text), "Vec", ← `(Inlean.Vec $α))
+      | `Vec, _ | `Inlean.Vec, _ =>
+        let (c, t) ← takes "Vec" "one type, the type of an element"; pure (c, "", t)
+      | `VecDeque, #[α] | `Inlean.VecDeque, #[α] =>
+        pure (← instantiateVecDeque α (instanceName "VecDeque" text), "VecDeque", ← `(Inlean.VecDeque $α))
+      | `VecDeque, _ | `Inlean.VecDeque, _ =>
+        let (c, t) ← takes "VecDeque" "one type, the type of an element"; pure (c, "", t)
+      | `HashMap, #[κ, α] | `Inlean.HashMap, #[κ, α] =>
+        pure (← instantiateHashMap κ α (instanceName "HashMap" text), "HashMap", ← `(Inlean.HashMap $κ $α))
+      | `HashMap, _ | `Inlean.HashMap, _ =>
+        let (c, t) ← takes "HashMap" "two types, of a key and of a value"; pure (c, "", t)
+      | `HashSet, #[κ] | `Inlean.HashSet, #[κ] =>
+        pure (← instantiateHashSet κ (instanceName "HashSet" text), "HashSet", ← `(Inlean.HashSet $κ))
+      | `HashSet, _ | `Inlean.HashSet, _ =>
+        let (c, t) ← takes "HashSet" "one type, the type of an element"; pure (c, "", t)
       | _, _ => Macro.throwErrorAt collection other
-    return commands
+    let some holder := holder | return commands
+    unless holder.getId.eraseMacroScopes == `Arc do
+      Macro.throwErrorAt holder s!"a collection is held `as Arc` or as itself, not as `{holder.getId.eraseMacroScopes}`"
+    let mark ← `(def $(instanceName kind text "held") : Inlean.HeldIn $type := ⟨Inlean.Holder.arc⟩)
+    return mkNullNode #[commands, mark]
 
 end Inlean

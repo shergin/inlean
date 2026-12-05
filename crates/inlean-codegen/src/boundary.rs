@@ -422,7 +422,13 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
             // library over the Rust types of its elements.
             let (path, elements) = collection(name)?;
             let items = (0..elements).map(|i| nested(i, true)).collect::<Option<Vec<_>>>()?;
-            let rust = format!("{path}<{}>", items.iter().map(|m| m.rust.as_str()).collect::<Vec<_>>().join(", "));
+            let mut rust = format!("{path}<{}>", items.iter().map(|m| m.rust.as_str()).collect::<Vec<_>>().join(", "));
+            // Where the block says so, what is held is an `Arc` of the collection.
+            match cx.module.held_in.iter().find(|(held, _)| held == ty).map(|(_, holder)| holder.as_str()) {
+                Some("Arc") => rust = format!("::std::sync::Arc<{rust}>"),
+                Some(_) => return None,
+                None => {}
+            }
             Some(Mapping { codec: format!("{rt}::codec::Opaque<{rust}>"), rust })
         }
         (name, count) => {

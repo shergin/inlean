@@ -459,6 +459,26 @@ def modelOf? (env : Environment) (n : Name) : Option Name := do
   return model
 
 /--
+The collection types of the snippet that are held in something other than themselves, each
+with its holder: what `instantiate ... as Arc` marks with a declaration of type
+`Inlean.HeldIn C`. The choice changes the Rust type that stands for `C` and nothing in Lean,
+so there is nothing to check about it but that it is read as it was written.
+-/
+def heldIn (env : Environment) : MetaM (Array Json) := do
+  let names := env.constants.foldStage2 (fun acc n _ => acc.push n) (#[] : Array Name)
+  let mut out := #[]
+  for n in names.qsort (fun a b => a.toString < b.toString) do
+    let some info := env.find? n | continue
+    unless info.type.isAppOfArity `Inlean.HeldIn 1 do continue
+    let some value := info.value? | continue
+    unless value.isAppOf `Inlean.HeldIn.mk do continue
+    let holder := match value.appArg! with
+      | .const `Inlean.Holder.arc _ => "Arc"
+      | _ => ""
+    out := out.push <| Json.mkObj [("type", ← typeJson info.type.appArg!), ("holder", Json.str holder)]
+  return out
+
+/--
 The declarations of the snippet that are `@[extern]`: Lean compiles a call to them and not
 their bodies. The Rust side accepts one only if the crate names a Rust function for it, which
 is then trusted to compute what the declaration says.
@@ -627,8 +647,9 @@ unsafe def main (args : List String) : IO UInt32 := do
   let signed := exported.map (·.1) ++ bound
   let coreCtx : Core.Context := { fileName := path, fileMap := FileMap.ofString input }
   let coreState : Core.State := { env }
-  let ((exports, bounds, types, adapters, opaques, bad, env), _) ← (do
+  let ((exports, bounds, held, types, adapters, opaques, bad, env), _) ← (do
       let exports ← (exported.mapM fun (d, e) => exportJson d e).run'
+      let held ← (heldIn env).run'
       let bounds ← (bound.mapM fun d => exportJson d d.name (modelOf? env d.name)).run'
       let (types, adapters, opaques) ← (do
         let names ← signed.foldlM (fun acc d => signatureTypes d acc) #[]
@@ -638,13 +659,14 @@ unsafe def main (args : List String) : IO UInt32 := do
         return (← names.mapM typeDefJson, adapters, opaques) : MetaM _).run'
       -- Before the adapters' declarations exist: the policy is about what the user wrote.
       let bad ← violations
-      pure (exports, bounds, types, adapters, opaques, bad, ← getEnv) : CoreM _).toIO coreCtx coreState
+      pure (exports, bounds, held, types, adapters, opaques, bad, ← getEnv) : CoreM _).toIO coreCtx coreState
   let roots := exported.map (·.1.name) ++ adapters.flatMap (·.2)
   let (decls, missing) := closure env roots
   finish [
     ("ok", Json.bool true),
     ("exports", Json.arr exports),
     ("bound", Json.arr bounds),
+    ("held", Json.arr held),
     ("inspected", Json.arr (inspected env roots)),
     ("types", Json.arr types),
     ("adapters", Json.arr (adapters.map (·.1))),
