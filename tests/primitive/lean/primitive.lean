@@ -40,3 +40,44 @@ structure Account where
   { x := (a.x + b.x) / 2, y := (a.y + b.y) / 2 }
 @[export prim_path] def path (ps : Array Point) : Option Point × Nat :=
   (ps.back?, ps.foldl (fun acc p => acc + p.x.toNat + p.y.toNat) 0)
+
+/-- A structure the crate replaces with a type whose conversions panic on a marker value. -/
+structure Tag where
+  text : String
+
+structure Holder where
+  first : String
+  tag : Tag
+  last : ByteArray
+
+@[export prim_tag_pair] def tagPair (a b : Tag) : Nat := a.text.length + b.text.length
+@[export prim_tag_count] def tagCount (xs : Array Tag) : Nat := xs.size
+@[export prim_tag_list_count] def tagListCount (xs : List Tag) : Nat := xs.length
+/-- Tags `t0`, `t1`, ... with the marker in the middle. -/
+def tags (n : Nat) (marker : String) : List Tag :=
+  (List.range n).map (fun i => if i == n / 2 then ⟨marker⟩ else ⟨"t" ++ toString i⟩)
+@[export prim_tag_array] def tagArray (n : Nat) (marker : String) : Array Tag := (tags n marker).toArray
+@[export prim_tag_array_twice] def tagArrayTwice (n : Nat) (marker : String) : Array Tag × Array Tag :=
+  let xs := (tags n marker).toArray
+  (xs, xs)
+@[export prim_tag_list] def tagList (n : Nat) (marker : String) : List Tag := tags n marker
+@[export prim_holder] def holder (marker : String) : Holder := ⟨"first" ++ marker, ⟨marker⟩, ⟨#[1, 2, 3]⟩⟩
+@[export prim_holders] def holders (n : Nat) (marker : String) : Array Holder :=
+  (tags n marker).toArray.map (fun t => ⟨t.text ++ "!", t, ⟨#[t.text.length.toUInt8]⟩⟩)
+
+/-- A structure of one `UInt64` field, which the crate replaces with a type of its own. -/
+structure Ticket where
+  id : UInt64
+
+structure Booking where
+  ticket : Ticket
+  seat : String
+  previous : Option Ticket
+
+@[export prim_ticket_next] def ticketNext (t : Ticket) : Ticket := ⟨t.id + 1⟩
+@[export prim_ticket_of] def ticketOf (n : Nat) : Ticket := ⟨n.toUInt64 * 3⟩
+@[export prim_ticket_id] def ticketId (t : Ticket) (u : Ticket) : UInt64 := t.id * 1000 + u.id
+@[export prim_tickets] def tickets (ts : Array Ticket) : Array Ticket := ts.map (fun t => ⟨t.id * 2⟩) |>.push ⟨0⟩
+@[export prim_maybe_ticket] def maybeTicket (o : Option Ticket) : Option Ticket := o.map (fun t => ⟨t.id ^^^ 0xff⟩)
+@[export prim_rebook] def rebook (b : Booking) (seat : String) : Booking :=
+  { ticket := ⟨b.ticket.id + 100⟩, seat := seat, previous := some b.ticket }

@@ -603,9 +603,31 @@ fn moved_buffers_come_back_without_a_copy() {
     let back = bd_same_bytes(mine.as_slice());
     assert_ne!(back.as_ptr(), mine.as_ptr());
     // Held twice by the result: both fields are complete, and they are separate buffers.
-    let t = bd_twice(vec![9u8; 100], "s".repeat(50));
+    let (bytes, text) = (vec![9u8; 100], "s".repeat(50));
+    let (bytes_at, text_at) = (bytes.as_ptr(), text.as_ptr());
+    let t = bd_twice(bytes, text);
     assert_eq!(t.first, vec![9u8; 100]);
     assert_eq!(t.second, vec![9u8; 100]);
     assert_ne!(t.first.as_ptr(), t.second.as_ptr());
-    assert_eq!(t.text, t.again);
+    assert_eq!(t.text, "s".repeat(50));
+    assert_eq!(t.again, "s".repeat(50));
+    assert_ne!(t.text.as_ptr(), t.again.as_ptr());
+    // The first field read is copied while the second still refers to the buffer, and the
+    // second then takes the buffer itself: one of the two is the caller's.
+    assert!([t.first.as_ptr(), t.second.as_ptr()].contains(&bytes_at), "neither byte array is the moved buffer");
+    assert!([t.text.as_ptr(), t.again.as_ptr()].contains(&text_at), "neither string is the moved buffer");
+    // Passed by reference, both are copies, and the caller's value is intact.
+    let (bytes, text) = (vec![1u8, 2, 3], "kept".to_owned());
+    let t = bd_twice(&bytes, &text);
+    assert_eq!((&t.first, &t.second, &t.text, &t.again), (&bytes, &bytes, &text, &text));
+    for at in [t.first.as_ptr(), t.second.as_ptr()] {
+        assert_ne!(at, bytes.as_ptr());
+    }
+    for at in [t.text.as_ptr(), t.again.as_ptr()] {
+        assert_ne!(at, text.as_ptr());
+    }
+    assert_ne!(t.text.as_ptr(), t.again.as_ptr());
+    let start = inlean::__rt::live_objects();
+    drop((bd_twice(vec![1u8; 10], "x".repeat(10)), bd_twice(&bytes, &text)));
+    assert_eq!(inlean::__rt::live_objects(), start);
 }

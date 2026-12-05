@@ -71,6 +71,57 @@ impl inlean::Primitive for PointPrimitive {
     }
 }
 
+/// A label of the crate's own, in place of the generated `Tag`, whose conversions panic on
+/// the marker [`PANIC`]: a stand-in for a user's conversion that fails half way through a
+/// value, which must not leave Lean objects behind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label(pub String);
+
+/// The text on which every conversion of [`Label`] panics.
+pub const PANIC: &str = "PANIC";
+
+pub struct TagPrimitive;
+
+impl inlean::Primitive for TagPrimitive {
+    type Lean = lean::Tag;
+    type Rust = Label;
+
+    fn to_lean(value: &Label) -> lean::Tag {
+        assert_ne!(value.0, PANIC, "to_lean of the marker");
+        lean::Tag { text: value.0.clone() }
+    }
+
+    fn into_lean(value: Label) -> lean::Tag {
+        assert_ne!(value.0, PANIC, "into_lean of the marker");
+        lean::Tag { text: value.0 }
+    }
+
+    fn from_lean(value: lean::Tag) -> Label {
+        assert_ne!(value.text, PANIC, "from_lean of the marker");
+        Label(value.text)
+    }
+}
+
+/// A ticket number of the crate's own, in place of the generated `Ticket`, a structure of one
+/// `UInt64` field that Lean passes as that `UInt64`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TicketNo(pub u64);
+
+pub struct TicketPrimitive;
+
+impl inlean::Primitive for TicketPrimitive {
+    type Lean = lean::Ticket;
+    type Rust = TicketNo;
+
+    fn to_lean(value: &TicketNo) -> lean::Ticket {
+        lean::Ticket { id: value.0 }
+    }
+
+    fn from_lean(value: lean::Ticket) -> TicketNo {
+        TicketNo(value.id)
+    }
+}
+
 pub mod lean {
     inlean::lean_file!("lean/primitive.lean");
 }

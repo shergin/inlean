@@ -269,6 +269,17 @@ pub mod boundary {
     inlean::lean_file!("lean/boundary.lean");
 }
 
+/// Strings and byte arrays moving through Lean at every depth, and the forms of `Pass`,
+/// checked by `tests/moves.rs`.
+pub mod moves {
+    inlean::lean_file!("lean/moves.lean");
+}
+
+/// Enumerations and single-field types that cross as scalars, checked by `tests/scalars.rs`.
+pub mod scalars {
+    inlean::lean_file!("lean/scalars.lean");
+}
+
 /// Generated types as map and set keys, checked by `tests/keys.rs`.
 pub mod keys {
     inlean::lean_file!("lean/keys.lean");

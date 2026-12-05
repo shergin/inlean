@@ -11,6 +11,8 @@ publish = false
 "BitVec 256" = "crate::U256Primitive"
 "Nat" = "crate::BigPrimitive"
 "Point" = "::inlean_primitive::PointPrimitive"
+"Tag" = "crate::TagPrimitive"
+"Ticket" = "crate::TicketPrimitive"
 
 [dependencies]
 inlean = { path = "../../crates/inlean" }
