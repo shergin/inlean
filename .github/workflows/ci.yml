@@ -22,13 +22,13 @@ jobs:
   test:
     name: test (${{ matrix.os }}, ${{ matrix.rust }})
     # The four build hosts inlean supports: macOS and Linux, each on ARM64 and x86-64. macOS
-    # ARM64 and Linux x86-64 have been run here; Linux ARM64 and macOS x86-64 had not been run
-    # when they were added. `macos-26` is the ARM64 image that `macos-latest` points to,
-    # `ubuntu-24.04` is x86-64, `ubuntu-24.04-arm` is ARM64 and `macos-15-intel` is x86-64
-    # (labels as GitHub's page "GitHub-hosted runners" lists them for public repositories);
-    # every image is named explicitly so that it does not change under the workflow. The MSRV
-    # runs on the first two only: what it checks is mostly the language and library the code
-    # uses, which do not depend on the machine.
+    # ARM64 and Linux x86-64 ran here first; Linux ARM64 and macOS x86-64 were added later, and
+    # all four passed in run 47582534281. `macos-26` is the ARM64 image that `macos-latest`
+    # points to, `ubuntu-24.04` is x86-64, `ubuntu-24.04-arm` is ARM64 and `macos-15-intel` is
+    # x86-64 (labels as GitHub's page "GitHub-hosted runners" lists them for public
+    # repositories); every image is named explicitly so that it does not change under the
+    # workflow. The MSRV runs on the first two only: what it checks is mostly the language and
+    # library the code uses, which do not depend on the machine.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:

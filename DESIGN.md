@@ -44,10 +44,11 @@ Works today, end to end:
   crate as a dependency and no Lean installed built and ran the example on macOS ARM64 in 66 s,
   measured when a build script still did the download. On the Linux x86-64 CI runner the
   download and unpacking take about 30 s.
-- CI runs the full test suite on macOS ARM64 (macos-26) and Linux x86-64 (ubuntu-24.04), with
-  Rust stable and 1.88, and all of it passes. macOS x86-64 and Linux ARM64 have not been run.
-  The runtime's tests that need no Lean also run under Miri on Linux x86-64, which checks
-  the runtime's `unsafe` code for undefined behaviour and leaked memory.
+- CI runs the full test suite on macOS ARM64 (macos-26), Linux x86-64 (ubuntu-24.04), Linux
+  ARM64 (ubuntu-24.04-arm) and macOS x86-64 (macos-15-intel) with Rust stable, and on the first
+  two with Rust 1.88 as well, and all of it passes. The runtime's tests that need no Lean,
+  `collections` included, also run under Miri on Linux x86-64, which checks the runtime's
+  `unsafe` code for undefined behaviour and leaked memory.
 
 - Its own object runtime: reference-counted objects, structures and inductive types,
   closures, lazily initialized constants, arbitrary-precision `Nat` and `Int`, strings and
@@ -1478,7 +1479,7 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 2. Theorems checked, trust policy. **Done.**
 3. Toolchain download and pruning, done by the macro and only for a block that needs Lean.
    **Done** on macOS ARM64, where the download was run when a build script still did it, and on
-   Linux x86-64, where CI runs it. macOS x86-64 and Linux ARM64 have not been run. Then the
+   all four build hosts, where CI runs it. Then the
    `trust-compiler` opt-in, and warnings through rustc instead of stderr.
 4. Committed results: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI. **Done.**
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,

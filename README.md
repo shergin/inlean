@@ -321,8 +321,8 @@ thunks, and no type indexed by a value crosses the boundary. Each block is a Lea
 own, and blocks do not see each other's definitions. A missing runtime primitive or an
 unsupported boundary type fails the build and names what is missing.
 
-CI runs the full test suite on macOS ARM64 and Linux x86-64, with stable Rust and Rust 1.88;
-macOS x86-64 and Linux ARM64 have not been run, and Windows is not supported.
+CI runs the full test suite on macOS and Linux, each on ARM64 and x86-64, with stable Rust, and
+also with Rust 1.88 on macOS ARM64 and Linux x86-64. Windows is not supported.
 [Limits](https://github.com/shergin/inlean/blob/main/docs/guide/blocks.md#limits) and [known
 gaps](https://github.com/shergin/inlean/blob/main/DESIGN.md#known-gaps-in-what-is-built) say
 what else is missing.

@@ -37,7 +37,11 @@
   declaration is generic in.
 - The guide, under [`docs/guide/`](docs/guide/README.md), which holds the reference that was in
   the README.
-- CI runs the runtime's tests under Miri.
+- CI tests all four build hosts, macOS and Linux on ARM64 and x86-64, with stable Rust, and
+  macOS ARM64 and Linux x86-64 also with Rust 1.88. It runs the runtime's tests under Miri, the
+  collections tests included.
+- The test suite compiles and runs every Rust and Lean example of the README and the guide,
+  and checks that each matches its document and prints what its comments say.
 
 ### Changed
 
