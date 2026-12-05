@@ -28,7 +28,7 @@ const RUNTIME: &str = "::inlean::__rt";
 /// [rust-functions]: https://github.com/shergin/inlean/blob/main/docs/guide/rust-functions.md
 #[proc_macro]
 pub fn lean(input: TokenStream) -> TokenStream {
-    let token_key = input.to_string();
+    let token_key = token_key(input.clone());
     match source::from_macro_input(input) {
         Ok(source) => expand(&source, Some(&token_key)),
         Err(reason) => match cached_by_tokens(&token_key) {
@@ -50,9 +50,13 @@ pub fn lean_file(input: TokenStream) -> TokenStream {
     match source::from_file(input) {
         Ok((source, path)) => {
             let mut out = expand(&source, None);
-            // Makes the compiler rebuild the crate when the file changes.
-            let tracking = format!("const _: &[u8] = ::core::include_bytes!({path:?});");
-            out.extend(tracking.parse::<TokenStream>().expect("valid tokens"));
+            // Makes the compiler rebuild the crate when the file changes. An editor's macro
+            // server does not expand the block again for it, and rust-analyzer cannot give a
+            // type to what it puts in the place of `include_bytes!`.
+            if !in_editor() {
+                let tracking = format!("const _: &[u8] = ::core::include_bytes!({path:?});");
+                out.extend(tracking.parse::<TokenStream>().expect("valid tokens"));
+            }
             out
         }
         Err(reason) => compile_error(&reason, Span::call_site(), Span::call_site()),
@@ -72,6 +76,45 @@ fn crate_options() -> inlean_codegen::Options {
 
 fn in_editor() -> bool {
     std::env::var_os("RUST_ANALYZER_INTERNALS_DO_NOT_USE").is_some()
+}
+
+/// The tokens of a block as text that is the same whoever lexed the block: the compiler, or
+/// an editor's macro server. `TokenStream::to_string` is not: the two put spaces and line
+/// breaks between the same tokens differently, and an expansion that the compiler stored
+/// under the one text was never found under the other.
+fn token_key(stream: TokenStream) -> String {
+    let mut key = String::new();
+    write_token_key(stream, &mut key);
+    key
+}
+
+/// Writes each token of `stream` and a space, except after a punctuation character that is
+/// joined to the next one, as the `:` of `:=` is.
+fn write_token_key(stream: TokenStream, key: &mut String) {
+    for token in stream {
+        match token {
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => ("(", ")"),
+                    Delimiter::Brace => ("{", "}"),
+                    Delimiter::Bracket => ("[", "]"),
+                    Delimiter::None => ("", ""),
+                };
+                key.push_str(open);
+                key.push(' ');
+                write_token_key(group.stream(), key);
+                key.push_str(close);
+            }
+            TokenTree::Punct(punct) => {
+                key.push(punct.as_char());
+                if punct.spacing() == Spacing::Joint {
+                    continue;
+                }
+            }
+            other => key.push_str(&other.to_string()),
+        }
+        key.push(' ');
+    }
 }
 
 fn by_tokens_path(token_key: &str) -> Option<std::path::PathBuf> {
@@ -108,8 +151,10 @@ fn expand(source: &Source, token_key: Option<&str>) -> TokenStream {
             let mut code = format!("{}const _: ::core::option::Option<&str> = ::core::option_env!(\"INLEAN_VENDOR\");\n", expansion.code);
             // The options come from the manifest, and cargo does not rebuild a crate when
             // only its `[package.metadata]` changes. Including the file makes the compiler
-            // depend on it, so that turning an option off checks the blocks again.
-            if let Some(path) = manifest_path().filter(|path| path.exists()) {
+            // depend on it, so that turning an option off checks the blocks again. That is
+            // for the compiler: rust-analyzer cannot give a type to what it puts in the place
+            // of `include_bytes!`.
+            if let Some(path) = manifest_path().filter(|path| path.exists() && !in_editor()) {
                 code.push_str(&format!("const _: &[u8] = ::core::include_bytes!({:?});\n", path.display().to_string()));
             }
             code.parse().unwrap_or_else(|e| {
