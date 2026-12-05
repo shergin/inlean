@@ -299,7 +299,7 @@ impl Word for u128 {
 
 impl<const N: usize> Word for [u64; N] {
     fn to_nat(self) -> Obj {
-        crate::nat::of_limb_slice(&self)
+        crate::nat::of_limbs(&self)
     }
 
     unsafe fn of_nat(nat: Obj) -> [u64; N] {

@@ -177,7 +177,7 @@ pub fn live_objects() -> isize {
     LIVE.with(Cell::get)
 }
 
-unsafe fn allocate(size: usize) -> *mut Header {
+pub(crate) unsafe fn allocate(size: usize) -> *mut Header {
     count_object(1);
     let layout = Layout::from_size_align_unchecked(size, WORD.max(8));
     let memory = alloc(layout);
@@ -187,7 +187,7 @@ unsafe fn allocate(size: usize) -> *mut Header {
     memory.cast()
 }
 
-unsafe fn deallocate(header: *mut Header, size: usize) {
+pub(crate) unsafe fn deallocate(header: *mut Header, size: usize) {
     count_object(-1);
     dealloc(header.cast(), Layout::from_size_align_unchecked(size, WORD.max(8)));
 }

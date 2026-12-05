@@ -131,7 +131,7 @@ impl Nat {
     /// assert_eq!(Nat::from_limbs(&[0, 1]), Nat::from(1u128 << 64));
     /// ```
     pub fn from_limbs(limbs: &[u64]) -> Nat {
-        Nat(nat::of_limb_slice(limbs))
+        Nat(nat::of_limbs(limbs))
     }
 
     /// The 64-bit limbs of the number, least significant first, without leading zeros.

@@ -6,7 +6,124 @@
 
 use std::cmp::Ordering;
 
-fn trim(mut limbs: Vec<u64>) -> Vec<u64> {
+/// How many limbs a number holds without an allocation: enough for the product of two
+/// 256-bit numbers.
+const INLINE: usize = 8;
+
+/// The limbs of a number being computed: a vector that stays on the stack while it is short.
+pub struct Limbs {
+    inline: [u64; INLINE],
+    /// The length while the limbs are inline; `heap` holds them once they outgrow that.
+    len: usize,
+    spilled: bool,
+    heap: Vec<u64>,
+}
+
+impl Limbs {
+    pub fn new() -> Limbs {
+        Limbs { inline: [0; INLINE], len: 0, spilled: false, heap: Vec::new() }
+    }
+
+    pub fn zeros(len: usize) -> Limbs {
+        let mut limbs = Limbs::new();
+        limbs.resize(len, 0);
+        limbs
+    }
+
+    pub fn push(&mut self, limb: u64) {
+        if !self.spilled && self.len < INLINE {
+            self.inline[self.len] = limb;
+            self.len += 1;
+        } else {
+            self.spill(1).push(limb);
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<u64> {
+        if self.spilled {
+            return self.heap.pop();
+        }
+        self.len = self.len.checked_sub(1)?;
+        Some(self.inline[self.len])
+    }
+
+    pub fn truncate(&mut self, len: usize) {
+        match self.spilled {
+            true => self.heap.truncate(len),
+            false => self.len = self.len.min(len),
+        }
+    }
+
+    pub fn resize(&mut self, len: usize, limb: u64) {
+        if !self.spilled && len <= INLINE {
+            if len > self.len {
+                self.inline[self.len..len].fill(limb);
+            }
+            self.len = len;
+        } else {
+            self.spill(len).resize(len, limb);
+        }
+    }
+
+    pub fn extend_from_slice(&mut self, limbs: &[u64]) {
+        if !self.spilled && self.len + limbs.len() <= INLINE {
+            self.inline[self.len..self.len + limbs.len()].copy_from_slice(limbs);
+            self.len += limbs.len();
+        } else {
+            self.spill(limbs.len()).extend_from_slice(limbs);
+        }
+    }
+
+    /// Moves the limbs to the heap, with room for `more`.
+    fn spill(&mut self, more: usize) -> &mut Vec<u64> {
+        if !self.spilled {
+            self.heap = Vec::with_capacity(self.len + more);
+            self.heap.extend_from_slice(&self.inline[..self.len]);
+            self.spilled = true;
+        }
+        &mut self.heap
+    }
+}
+
+impl std::ops::Deref for Limbs {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        match self.spilled {
+            true => &self.heap,
+            false => &self.inline[..self.len],
+        }
+    }
+}
+
+impl std::ops::DerefMut for Limbs {
+    fn deref_mut(&mut self) -> &mut [u64] {
+        match self.spilled {
+            true => &mut self.heap,
+            false => &mut self.inline[..self.len],
+        }
+    }
+}
+
+impl From<&[u64]> for Limbs {
+    fn from(limbs: &[u64]) -> Limbs {
+        let mut out = Limbs::new();
+        out.extend_from_slice(limbs);
+        out
+    }
+}
+
+impl FromIterator<u64> for Limbs {
+    fn from_iter<I: IntoIterator<Item = u64>>(limbs: I) -> Limbs {
+        let mut out = Limbs::new();
+        for limb in limbs {
+            out.push(limb);
+        }
+        out
+    }
+}
+
+fn trim(mut limbs: Limbs) -> Limbs {
     while limbs.last() == Some(&0) {
         limbs.pop();
     }
@@ -17,9 +134,9 @@ pub fn compare(a: &[u64], b: &[u64]) -> Ordering {
     a.len().cmp(&b.len()).then_with(|| a.iter().rev().cmp(b.iter().rev()))
 }
 
-pub fn add(a: &[u64], b: &[u64]) -> Vec<u64> {
+pub fn add(a: &[u64], b: &[u64]) -> Limbs {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
-    let mut out = Vec::with_capacity(long.len() + 1);
+    let mut out = Limbs::new();
     let mut carry = false;
     for (i, &x) in long.iter().enumerate() {
         let (sum, c1) = x.overflowing_add(short.get(i).copied().unwrap_or(0));
@@ -34,8 +151,8 @@ pub fn add(a: &[u64], b: &[u64]) -> Vec<u64> {
 }
 
 /// `a - b`, for `a >= b`.
-pub fn sub(a: &[u64], b: &[u64]) -> Vec<u64> {
-    let mut out = Vec::with_capacity(a.len());
+pub fn sub(a: &[u64], b: &[u64]) -> Limbs {
+    let mut out = Limbs::new();
     let mut borrow = false;
     for (i, &x) in a.iter().enumerate() {
         let (diff, b1) = x.overflowing_sub(b.get(i).copied().unwrap_or(0));
@@ -46,11 +163,11 @@ pub fn sub(a: &[u64], b: &[u64]) -> Vec<u64> {
     trim(out)
 }
 
-pub fn mul(a: &[u64], b: &[u64]) -> Vec<u64> {
+pub fn mul(a: &[u64], b: &[u64]) -> Limbs {
     if a.is_empty() || b.is_empty() {
-        return Vec::new();
+        return Limbs::new();
     }
-    let mut out = vec![0u64; a.len() + b.len()];
+    let mut out = Limbs::zeros(a.len() + b.len());
     for (i, &x) in a.iter().enumerate() {
         let mut carry = 0u128;
         for (j, &y) in b.iter().enumerate() {
@@ -64,8 +181,8 @@ pub fn mul(a: &[u64], b: &[u64]) -> Vec<u64> {
 }
 
 /// Quotient and remainder by one nonzero limb.
-pub fn divrem_small(a: &[u64], b: u64) -> (Vec<u64>, u64) {
-    let mut quotient = vec![0u64; a.len()];
+pub fn divrem_small(a: &[u64], b: u64) -> (Limbs, u64) {
+    let mut quotient = Limbs::zeros(a.len());
     let mut remainder = 0u128;
     for i in (0..a.len()).rev() {
         let current = (remainder << 64) | a[i] as u128;
@@ -76,13 +193,13 @@ pub fn divrem_small(a: &[u64], b: u64) -> (Vec<u64>, u64) {
 }
 
 /// Quotient and remainder, for nonzero `b`. Knuth's algorithm D.
-pub fn divrem(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>) {
+pub fn divrem(a: &[u64], b: &[u64]) -> (Limbs, Limbs) {
     if compare(a, b) == Ordering::Less {
-        return (Vec::new(), a.to_vec());
+        return (Limbs::new(), Limbs::from(a));
     }
     if let [single] = b {
         let (quotient, remainder) = divrem_small(a, *single);
-        return (quotient, if remainder == 0 { Vec::new() } else { vec![remainder] });
+        return (quotient, if remainder == 0 { Limbs::new() } else { Limbs::from(&[remainder][..]) });
     }
     // Normalize so that the divisor's top bit is set; the quotient is unchanged.
     let shift = b[b.len() - 1].leading_zeros() as usize;
@@ -91,7 +208,7 @@ pub fn divrem(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>) {
     a.resize(a.len().max(b.len()) + 1, 0);
     let n = b.len();
     let m = a.len() - n - 1;
-    let mut quotient = vec![0u64; m + 1];
+    let mut quotient = Limbs::zeros(m + 1);
     for j in (0..=m).rev() {
         // Estimate the quotient digit from the top two limbs, then correct it.
         let top = ((a[j + n] as u128) << 64) | a[j + n - 1] as u128;
@@ -136,12 +253,12 @@ pub fn divrem(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>) {
     (trim(quotient), shr(&a, shift))
 }
 
-pub fn shl(a: &[u64], bits: usize) -> Vec<u64> {
+pub fn shl(a: &[u64], bits: usize) -> Limbs {
     if a.is_empty() {
-        return Vec::new();
+        return Limbs::new();
     }
     let (limbs, bits) = (bits / 64, bits % 64);
-    let mut out = vec![0u64; limbs];
+    let mut out = Limbs::zeros(limbs);
     if bits == 0 {
         out.extend_from_slice(a);
     } else {
@@ -155,16 +272,16 @@ pub fn shl(a: &[u64], bits: usize) -> Vec<u64> {
     trim(out)
 }
 
-pub fn shr(a: &[u64], bits: usize) -> Vec<u64> {
+pub fn shr(a: &[u64], bits: usize) -> Limbs {
     let (limbs, bits) = (bits / 64, bits % 64);
     if limbs >= a.len() {
-        return Vec::new();
+        return Limbs::new();
     }
     let a = &a[limbs..];
     if bits == 0 {
-        return trim(a.to_vec());
+        return trim(Limbs::from(a));
     }
-    let mut out = Vec::with_capacity(a.len());
+    let mut out = Limbs::new();
     for (i, &x) in a.iter().enumerate() {
         let high = a.get(i + 1).copied().unwrap_or(0);
         out.push((x >> bits) | (high << (64 - bits)));
@@ -172,7 +289,7 @@ pub fn shr(a: &[u64], bits: usize) -> Vec<u64> {
     trim(out)
 }
 
-pub fn bitwise(a: &[u64], b: &[u64], op: fn(u64, u64) -> u64) -> Vec<u64> {
+pub fn bitwise(a: &[u64], b: &[u64], op: fn(u64, u64) -> u64) -> Limbs {
     let len = a.len().max(b.len());
     trim((0..len).map(|i| op(a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0))).collect())
 }
@@ -192,20 +309,20 @@ pub fn power_of_two(a: &[u64]) -> Option<usize> {
 }
 
 /// `a` modulo 2^bits, for an `a` that has more bits than that.
-pub fn low_bits(a: &[u64], bits: usize) -> Vec<u64> {
-    let mut out = a[..bits.div_ceil(64)].to_vec();
+pub fn low_bits(a: &[u64], bits: usize) -> Limbs {
+    let mut out = Limbs::from(&a[..bits.div_ceil(64)]);
     if bits % 64 != 0 {
         *out.last_mut().unwrap() &= (1 << (bits % 64)) - 1;
     }
     trim(out)
 }
 
-pub fn pow(base: &[u64], mut exponent: usize) -> Vec<u64> {
+pub fn pow(base: &[u64], mut exponent: usize) -> Limbs {
     if base == [2] {
         return shl(&[1], exponent);
     }
-    let mut result = vec![1u64];
-    let mut square = base.to_vec();
+    let mut result = Limbs::from(&[1u64][..]);
+    let mut square = Limbs::from(base);
     while exponent != 0 {
         if exponent & 1 == 1 {
             result = mul(&result, &square);
@@ -218,8 +335,8 @@ pub fn pow(base: &[u64], mut exponent: usize) -> Vec<u64> {
     result
 }
 
-pub fn gcd(a: &[u64], b: &[u64]) -> Vec<u64> {
-    let (mut a, mut b) = (a.to_vec(), b.to_vec());
+pub fn gcd(a: &[u64], b: &[u64]) -> Limbs {
+    let (mut a, mut b) = (Limbs::from(a), Limbs::from(b));
     while !b.is_empty() {
         let (_, remainder) = divrem(&a, &b);
         a = b;
@@ -237,7 +354,7 @@ pub fn to_decimal(a: &[u64]) -> String {
         return "0".to_owned();
     }
     let mut chunks = Vec::new();
-    let mut rest = a.to_vec();
+    let mut rest = Limbs::from(a);
     while !rest.is_empty() {
         let (quotient, remainder) = divrem_small(&rest, CHUNK);
         chunks.push(remainder);
@@ -251,11 +368,11 @@ pub fn to_decimal(a: &[u64]) -> String {
 }
 
 /// Parses a nonempty string of decimal digits.
-pub fn from_decimal(digits: &str) -> Option<Vec<u64>> {
+pub fn from_decimal(digits: &str) -> Option<Limbs> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let mut out: Vec<u64> = Vec::new();
+    let mut out: Limbs = Limbs::new();
     let bytes = digits.as_bytes();
     let mut start = 0;
     while start < bytes.len() {

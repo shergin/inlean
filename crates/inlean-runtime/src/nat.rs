@@ -12,30 +12,34 @@ use std::cmp::Ordering;
 /// The largest number stored in the pointer bits.
 pub const MAX_SMALL: usize = usize::MAX >> 1;
 
-/// A number too large for the pointer bits. `Int` uses the same object, with a sign.
+/// A number too large for the pointer bits: this header, then the limbs, in one allocation.
+/// `Int` uses the same object, with a sign.
 #[repr(C)]
 struct Big {
     header: Header,
     negative: bool,
-    limbs: Vec<u64>,
+    len: usize,
 }
 
 /// A new big-number object. The caller keeps the invariants of `Nat` or `Int`.
-pub(crate) fn alloc_big(limbs: Vec<u64>, negative: bool) -> Obj {
-    crate::object::count_object(1);
-    let big = Box::new(Big { header: new_header(TAG_MPZ, 0, 0), negative, limbs });
-    Obj::from_header(Box::into_raw(big).cast())
+pub(crate) fn alloc_big(limbs: &[u64], negative: bool) -> Obj {
+    unsafe {
+        let big = crate::object::allocate(size_of::<Big>() + size_of_val(limbs)).cast::<Big>();
+        big.write(Big { header: new_header(TAG_MPZ, 0, 0), negative, len: limbs.len() });
+        std::ptr::copy_nonoverlapping(limbs.as_ptr(), big.add(1).cast::<u64>(), limbs.len());
+        Obj::from_header(big.cast())
+    }
 }
 
 /// The sign and the limbs of a big-number object.
 pub(crate) unsafe fn big_parts<'a>(o: Obj) -> (bool, &'a [u64]) {
-    let big = &*o.header().cast::<Big>();
-    (big.negative, &big.limbs)
+    let big = o.header().cast::<Big>();
+    ((*big).negative, std::slice::from_raw_parts(big.add(1).cast::<u64>(), (*big).len))
 }
 
 pub(crate) unsafe fn free_big(o: Obj) {
-    crate::object::count_object(-1);
-    drop(Box::from_raw(o.header().cast::<Big>()));
+    let big = o.header().cast::<Big>();
+    crate::object::deallocate(big.cast(), size_of::<Big>() + (*big).len * size_of::<u64>());
 }
 
 /// The limbs of a number. `small` is scratch space for a number stored in the pointer bits.
@@ -48,16 +52,17 @@ unsafe fn limbs<'a>(o: Obj, small: &'a mut [u64; 1]) -> &'a [u64] {
             small
         }
     } else {
-        &(*o.header().cast::<Big>()).limbs
+        big_parts(o).1
     }
 }
 
-fn from_limbs(mut limbs: Vec<u64>) -> Obj {
+/// The number with these limbs. Only a number of 2^63 or more allocates.
+fn from_limbs(mut limbs: &[u64]) -> Obj {
     // Equal numbers must have equal representations, whatever produced the limbs.
-    while limbs.last() == Some(&0) {
-        limbs.pop();
+    while let [rest @ .., 0] = limbs {
+        limbs = rest;
     }
-    match limbs.as_slice() {
+    match limbs {
         [] => box_(0),
         [single] if *single <= MAX_SMALL as u64 => box_(*single as usize),
         _ => alloc_big(limbs, false),
@@ -65,21 +70,17 @@ fn from_limbs(mut limbs: Vec<u64>) -> Obj {
 }
 
 fn from_u64(value: u64) -> Obj {
-    from_limbs(if value == 0 { Vec::new() } else { vec![value] })
+    from_limbs(&[value])
 }
 
 fn from_u128(value: u128) -> Obj {
-    let mut limbs = vec![value as u64, (value >> 64) as u64];
-    while limbs.last() == Some(&0) {
-        limbs.pop();
-    }
-    from_limbs(limbs)
+    from_limbs(&[value as u64, (value >> 64) as u64])
 }
 
 /// Applies `op` to the limbs of two numbers.
-unsafe fn binary(a: Obj, b: Obj, op: impl FnOnce(&[u64], &[u64]) -> Vec<u64>) -> Obj {
+unsafe fn binary(a: Obj, b: Obj, op: impl FnOnce(&[u64], &[u64]) -> bignum::Limbs) -> Obj {
     let (mut sa, mut sb) = ([0u64; 1], [0u64; 1]);
-    from_limbs(op(limbs(a, &mut sa), limbs(b, &mut sb)))
+    from_limbs(&op(limbs(a, &mut sa), limbs(b, &mut sb)))
 }
 
 unsafe fn compare(a: Obj, b: Obj) -> Ordering {
@@ -121,7 +122,7 @@ pub fn uint32_to_nat(n: u32) -> Obj {
 
 /// A literal too large for [`unsigned_to_nat`], from its decimal digits.
 pub fn cstr_to_nat(digits: &str) -> Obj {
-    from_limbs(bignum::from_decimal(digits).expect("inlean: malformed Nat literal"))
+    from_limbs(&bignum::from_decimal(digits).expect("inlean: malformed Nat literal"))
 }
 
 /// The lowest 64 bits of a number.
@@ -245,7 +246,7 @@ pub unsafe fn nat_mod(a: Obj, b: Obj) -> Obj {
         inc(a);
         return a;
     }
-    from_limbs(match bits {
+    from_limbs(&match bits {
         Some(bits) => bignum::low_bits(x, bits),
         None => bignum::divrem(x, y).1,
     })
@@ -325,7 +326,7 @@ pub unsafe fn nat_powmod(base: Obj, exponent: Obj, modulus: Obj) -> Obj {
             [single] if *single <= MAX_SMALL as u64 => *single as usize,
             _ => too_large("the exponent"),
         };
-        return from_limbs(bignum::pow(base, exponent));
+        return from_limbs(&bignum::pow(base, exponent));
     }
     let reduce = |x: &[u64]| bignum::divrem(x, modulus).1;
     let mut result = reduce(&[1]);
@@ -336,7 +337,7 @@ pub unsafe fn nat_powmod(base: Obj, exponent: Obj, modulus: Obj) -> Obj {
         }
         square = reduce(&bignum::mul(&square, &square));
     }
-    from_limbs(result)
+    from_limbs(&result)
 }
 
 /// The nearest `f64`.
@@ -352,7 +353,7 @@ pub unsafe fn float_of_nat(a: Obj) -> f64 {
             let bits = bignum::bit_length(limbs);
             let shift = bits - 64;
             let mut top = bignum::shr(limbs, shift)[0];
-            if bignum::shl(&[top], shift) != limbs {
+            if *bignum::shl(&[top], shift) != *limbs {
                 top |= 1;
             }
             (top as f64) * 2f64.powi(shift as i32)
@@ -387,21 +388,10 @@ pub unsafe fn ordering(a: Obj, b: Obj) -> Ordering {
 
 /// The functions of this module that generated code may call, named as in `lean.h` without
 /// the `lean_` prefix.
-pub(crate) fn of_limbs(limbs: Vec<u64>) -> Obj {
-    from_limbs(limbs)
-}
-
 /// The number with these limbs, least significant first. Only a number of 2^63 or more
 /// allocates.
-pub(crate) fn of_limb_slice(mut limbs: &[u64]) -> Obj {
-    while let [rest @ .., 0] = limbs {
-        limbs = rest;
-    }
-    match limbs {
-        [] => box_(0),
-        [single] if *single <= MAX_SMALL as u64 => box_(*single as usize),
-        _ => alloc_big(limbs.to_vec(), false),
-    }
+pub(crate) fn of_limbs(limbs: &[u64]) -> Obj {
+    from_limbs(limbs)
 }
 
 /// Calls `read` with the limbs of a number, least significant first and without leading zeros.

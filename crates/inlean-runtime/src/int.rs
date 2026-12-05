@@ -12,18 +12,23 @@ use std::cmp::Ordering;
 /// An integer as a sign and a magnitude. Zero is not negative.
 struct Signed {
     negative: bool,
-    magnitude: Vec<u64>,
+    magnitude: bignum::Limbs,
 }
 
 unsafe fn read(o: Obj) -> Signed {
     if is_scalar(o) {
         let value = unbox(o) as u32 as i32 as i64;
-        let magnitude = if value == 0 { Vec::new() } else { vec![value.unsigned_abs()] };
-        Signed { negative: value < 0, magnitude }
+        Signed { negative: value < 0, magnitude: magnitude_of(value.unsigned_abs() as u128) }
     } else {
         let (negative, limbs) = big_parts(o);
-        Signed { negative, magnitude: limbs.to_vec() }
+        Signed { negative, magnitude: limbs.into() }
     }
+}
+
+/// The limbs of a number that fits 128 bits.
+fn magnitude_of(value: u128) -> bignum::Limbs {
+    let limbs = [value as u64, (value >> 64) as u64];
+    limbs[..2 - (value.leading_zeros() / 64) as usize].into()
 }
 
 fn write(mut value: Signed) -> Obj {
@@ -31,18 +36,18 @@ fn write(mut value: Signed) -> Obj {
         value.magnitude.pop();
     }
     let negative = value.negative && !value.magnitude.is_empty();
-    if let [] | [_] = value.magnitude.as_slice() {
+    if let [] | [_] = &*value.magnitude {
         let magnitude = value.magnitude.first().copied().unwrap_or(0) as i128;
         let signed = if negative { -magnitude } else { magnitude };
         if let Ok(small) = i32::try_from(signed) {
             return box_(small as u32 as usize);
         }
     }
-    alloc_big(value.magnitude, negative)
+    alloc_big(&value.magnitude, negative)
 }
 
 fn from_i64(value: i64) -> Obj {
-    write(Signed { negative: value < 0, magnitude: if value == 0 { Vec::new() } else { vec![value.unsigned_abs()] } })
+    write(Signed { negative: value < 0, magnitude: magnitude_of(value.unsigned_abs() as u128) })
 }
 
 /// The value of an integer stored in the pointer bits.
@@ -67,7 +72,7 @@ fn negate(a: Signed) -> Signed {
 /// A `Nat` as an `Int`. Consumes `a`.
 pub unsafe fn nat_to_int(a: Obj) -> Obj {
     if is_scalar(a) && unbox(a) > i32::MAX as usize {
-        return alloc_big(vec![unbox(a) as u64], false);
+        return alloc_big(&[unbox(a) as u64], false);
     }
     a
 }
@@ -77,14 +82,14 @@ pub unsafe fn int_to_nat(a: Obj) -> Obj {
     if is_scalar(a) {
         return a;
     }
-    let result = crate::nat::of_limbs(big_parts(a).1.to_vec());
+    let result = crate::nat::of_limbs(big_parts(a).1);
     dec(a);
     result
 }
 
 /// The absolute value, as a `Nat`.
 pub unsafe fn nat_abs(a: Obj) -> Obj {
-    crate::nat::of_limbs(read(a).magnitude)
+    crate::nat::of_limbs(&read(a).magnitude)
 }
 
 pub unsafe fn int_neg(a: Obj) -> Obj {
@@ -132,7 +137,7 @@ fn divrem(a: &Signed, b: &Signed) -> (Signed, Signed) {
 }
 
 fn one() -> Signed {
-    Signed { negative: false, magnitude: vec![1] }
+    Signed { negative: false, magnitude: magnitude_of(1) }
 }
 
 /// Division rounding toward zero; zero when the divisor is zero.
@@ -319,12 +324,12 @@ pub(crate) unsafe fn to_decimal(a: Obj) -> String {
 
 pub(crate) fn of_i128(value: i128) -> Obj {
     let magnitude = value.unsigned_abs();
-    write(Signed { negative: value < 0, magnitude: vec![magnitude as u64, (magnitude >> 64) as u64] })
+    write(Signed { negative: value < 0, magnitude: magnitude_of(magnitude) })
 }
 
 pub(crate) unsafe fn to_i128(a: Obj) -> Option<i128> {
     let value = read(a);
-    let magnitude = match value.magnitude.as_slice() {
+    let magnitude = match &*value.magnitude {
         [] => 0u128,
         [low] => *low as u128,
         [low, high] => (*high as u128) << 64 | *low as u128,
