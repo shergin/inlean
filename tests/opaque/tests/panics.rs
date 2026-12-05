@@ -1,6 +1,7 @@
 //! A `Clone` that panics leaves no Lean object and no Rust value behind: `Fragile` panics when
-//! the marker `PANIC` is cloned, on the way into Lean (an argument passed by reference) and on
-//! the way out (a result that Lean holds twice, so that one of its values is cloned).
+//! the marker `PANIC` is cloned, which happens on the way out: for an argument passed by
+//! reference, which is lent and cloned only when it comes back out, and for a result that Lean
+//! holds twice, so that one of its values is cloned.
 
 use inlean_opaque::lean::*;
 use inlean_opaque::{counts, since, Fragile, PANIC};
@@ -37,13 +38,30 @@ fn the_functions_work_without_the_marker() {
     assert_eq!(c.creates, c.drops, "{c:?}");
 }
 
+/// An argument passed by reference is lent, not cloned on the way in, so its `Clone` runs
+/// only when the value comes back out. A lent marker that Lean drops is never cloned; one that
+/// Lean returns panics in the result's conversion, which gives up every Lean object it held.
 #[test]
 fn a_reference_argument_whose_clone_panics() {
-    // The first argument is already a Lean value when the second one's clone panics.
+    // Returned, so cloned on the way out, while the other argument's object is still alive.
     panics_without_leaks("second", || fragile_second(&Fragile::new("first"), &marker()));
-    panics_without_leaks("first", || fragile_second(&marker(), &Fragile::new("second")));
     panics_without_leaks("moved then borrowed", || fragile_second(Fragile::new("first"), &marker()));
+    // Returned twice: the first clone panics.
     panics_without_leaks("pair by reference", || fragile_twice(&marker()));
+    // Lent and dropped by Lean: never cloned, so no panic, and nothing left behind.
+    let start = counts();
+    let live = inlean::__rt::live_objects();
+    let m = marker();
+    assert_eq!(fragile_second(&m, &Fragile::new("second")), Fragile::new("second"));
+    assert_eq!(fragile_second(&m, Fragile::new("second")), Fragile::new("second"));
+    drop(m);
+    assert_eq!(inlean::__rt::live_objects(), live);
+    let c = since(start);
+    assert_eq!(c.creates, c.drops, "{c:?}");
+    // Later calls work.
+    let a = Fragile::new("a");
+    assert_eq!(fragile_twice(&a), (Fragile::new("a"), Fragile::new("a")));
+    assert_eq!(fragile_second(&a, &a), a);
 }
 
 #[test]

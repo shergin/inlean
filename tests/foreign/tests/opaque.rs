@@ -64,10 +64,18 @@ fn lent_and_owned_opaque_values() {
         // Lent to `Url::host`: no clone, and Lean drops the value it was given.
         let (_, c) = counting(|| url_host(Url::new("https://a.org")));
         assert_eq!(c, Counts { creates: 1, clones: 0, drops: 1 });
-        // The caller keeps it: the export makes the one clone.
+        // The caller keeps it: lent to the export and from there to `Url::host`, which only
+        // reads it. Nothing is cloned.
         let kept = Url::new("https://a.org");
-        let (_, c) = counting(|| url_host(&kept));
-        assert_eq!(c, Counts { creates: 1, clones: 1, drops: 1 });
+        let (host, c) = counting(|| url_host(&kept));
+        assert_eq!(host, "a.org");
+        assert_eq!(c, Counts::default());
+        // Lent and kept for the result: cloned once, on the way out.
+        let (pair, c) = counting(|| url_keep_host(&kept));
+        assert_eq!(pair, (Url::new("https://a.org"), "a.org".to_owned()));
+        drop(pair);
+        assert_eq!(c, Counts { creates: 1, clones: 1, drops: 0 });
+        assert_eq!(kept.text, "https://a.org");
         // Given up to `Url::into_text`, which takes the text out of the moved value.
         let u = Url::new(&"long".repeat(20));
         let p = u.text.as_ptr();

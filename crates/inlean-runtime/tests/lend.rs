@@ -4,7 +4,9 @@
 //! The codecs whose objects hold the Rust value lend it without a copy; the default copies.
 
 use inlean_runtime::codec::{self, Array, ByteArray, FloatArray, Opaque};
-use inlean_runtime::{inc, is_exclusive, live_objects, Codec, Int, Nat, Value};
+use inlean_runtime::array::{array_push, mk_empty_array_with_capacity};
+use inlean_runtime::nat::usize_to_nat;
+use inlean_runtime::{alloc_ctor, ctor_set, inc, is_exclusive, live_objects, Codec, Int, Nat, Value};
 use std::cell::Cell;
 
 /// Runs `f` and checks that it leaves the number of live objects unchanged.
@@ -238,4 +240,155 @@ fn returned_by_a_trusted_function_compiles_for_sync_types() {
     codec::returned_by_a_trusted_function::<String>();
     codec::returned_by_a_trusted_function::<std::sync::Arc<Vec<u8>>>();
     codec::returned_by_a_trusted_function::<Held>();
+}
+
+// `Codec::lent`: the Lean value of a Rust value that the caller of an exported function lends
+// for the call. For a codec whose object holds the Rust value, the object stands for the
+// caller's value without holding it; any other codec converts, as `to_lean` does.
+
+/// The lent object stands for the caller's value: `Codec::lend` gives the caller's own address,
+/// and freeing the object leaves the value alone.
+#[test]
+fn a_lent_opaque_value_is_the_callers() {
+    balanced(|| {
+        let start = counts();
+        let held = Held("lent".repeat(10));
+        let value = unsafe { Opaque::<Held>::lent(&held) };
+        let seen = Opaque::<Held>::lend(&value, |h: &Held| std::ptr::from_ref(h));
+        assert_eq!(seen, std::ptr::from_ref(&held), "the caller's own value");
+        assert!(unsafe { is_exclusive(value.as_raw()) });
+        drop(value);
+        assert_eq!(since(start), Counts::default(), "neither cloned nor dropped");
+        assert_eq!(held.0, "lent".repeat(10));
+        drop(held);
+        assert_eq!(since(start), Counts { clones: 0, drops: 1 });
+    });
+}
+
+/// `from_lean` on a lent object, even one nothing else refers to, clones: the value is not
+/// the object's to give.
+#[test]
+fn taking_a_lent_value_out_clones_it() {
+    balanced(|| {
+        let start = counts();
+        let held = Held("caller".to_owned());
+        let p = held.0.as_ptr();
+        let value = unsafe { Opaque::<Held>::lent(&held) };
+        assert!(unsafe { is_exclusive(value.as_raw()) });
+        let taken = Opaque::<Held>::from_lean(value);
+        assert_eq!(taken, held);
+        assert_ne!(taken.0.as_ptr(), p, "a clone");
+        assert_eq!(since(start), Counts { clones: 1, drops: 0 });
+        drop(taken);
+        assert_eq!(held.0.as_ptr(), p, "the caller's value is untouched");
+        assert_eq!(since(start), Counts { clones: 1, drops: 1 });
+    });
+}
+
+/// A lent object that Lean shares: every reference reads the caller's value, a value taken out
+/// is a clone, and when the last reference goes the object is freed and the caller's value is
+/// not dropped.
+#[test]
+fn a_shared_lent_object() {
+    balanced(|| {
+        let start = counts();
+        let held = Held("shared".to_owned());
+        let value = unsafe { Opaque::<Held>::lent(&held) };
+        let other = value.retain();
+        let third = value.retain();
+        assert!(!unsafe { is_exclusive(value.as_raw()) });
+        for v in [&value, &other, &third] {
+            assert_eq!(Opaque::<Held>::lend(v, |h: &Held| std::ptr::from_ref(h)), std::ptr::from_ref(&held));
+        }
+        let taken = Opaque::<Held>::from_lean(other);
+        assert_eq!(taken.0, "shared");
+        drop(value);
+        drop(third);
+        assert_eq!(since(start), Counts { clones: 1, drops: 0 }, "the clone taken out, nothing dropped");
+        drop(taken);
+        assert_eq!(held.0, "shared");
+        assert_eq!(since(start), Counts { clones: 1, drops: 1 });
+    });
+}
+
+/// Lent objects inside an array, an option and a pair built by hand, as Lean would build them:
+/// converting the whole clones each lent element once, and frees every object.
+#[test]
+fn lent_values_inside_what_is_returned() {
+    balanced(|| {
+        let start = counts();
+        let a = Held("a".to_owned());
+        let b = Held("b".to_owned());
+        unsafe {
+            // `#[a, b, a]`
+            let mut array = mk_empty_array_with_capacity(usize_to_nat(3));
+            for h in [&a, &b, &a] {
+                array = array_push(array, Opaque::<Held>::lent(h).into_raw());
+            }
+            let got = Array::<Opaque<Held>>::from_lean(Value::from_raw(array));
+            assert_eq!(got, vec![Held("a".to_owned()), Held("b".to_owned()), Held("a".to_owned())]);
+            assert_eq!(since(start).clones, 3);
+            drop(got);
+            // `some a`
+            let some = alloc_ctor(1, 1, 0, 0);
+            ctor_set(some, 0, Opaque::<Held>::lent(&a).into_raw());
+            let got = codec::Option::<Opaque<Held>>::from_lean(Value::from_raw(some));
+            assert_eq!(got, Some(Held("a".to_owned())));
+            drop(got);
+            // `(a, a)`, both fields the same object.
+            let lent = Opaque::<Held>::lent(&a);
+            let shared = lent.retain();
+            let pair = alloc_ctor(0, 2, 0, 0);
+            ctor_set(pair, 0, lent.into_raw());
+            ctor_set(pair, 1, shared.into_raw());
+            let got = codec::Prod::<Opaque<Held>, Opaque<Held>>::from_lean(Value::from_raw(pair));
+            assert_eq!(got, (Held("a".to_owned()), Held("a".to_owned())));
+            drop(got);
+        }
+        // Three, one and two clones, and the eight `Held` the comparisons made; each dropped.
+        let c = since(start);
+        assert_eq!(c.clones, 6, "{c:?}");
+        assert_eq!(c.drops, 6 + 6, "{c:?}");
+        assert_eq!((a.0.as_str(), b.0.as_str()), ("a", "b"));
+    });
+}
+
+/// A codec that converts lends as `to_lean` does: a `String` is copied into an object of its
+/// own, a `Nat` is shared with a reference of its own, and the caller's value is untouched.
+#[test]
+fn a_converting_codec_lends_a_copy() {
+    balanced(|| {
+        let text = "converted".to_owned();
+        let value = unsafe { codec::String::lent(&text) };
+        assert_eq!(codec::String::lend(&value, |s: &String| s.as_ptr() == text.as_ptr()), false);
+        assert_eq!(codec::String::from_lean(value), text);
+        let big = Nat::from_limbs(&[1, 2, 3]);
+        let value = unsafe { codec::Nat::lent(&big) };
+        // A `Nat` is a Lean object already: `to_lean` shares it, with a reference of its own.
+        assert_eq!(value.as_raw(), big.as_raw());
+        assert!(!unsafe { is_exclusive(big.as_raw()) });
+        assert_eq!(codec::Nat::from_lean(value), big);
+        assert_eq!(big.to_limbs(), [1, 2, 3]);
+        let small = Nat::from(5u8);
+        let value = unsafe { codec::Nat::lent(&small) };
+        assert_eq!(codec::Nat::from_lean(value), small);
+        // Through `Pass::lend`, as an exported function calls it.
+        let value: Value<codec::String> = unsafe { inlean_runtime::Pass::lend::<codec::String>(&text) };
+        assert_eq!(codec::String::from_lean(value), "converted");
+        let held = Held("p".to_owned());
+        let value: Value<Opaque<Held>> = unsafe { inlean_runtime::Pass::lend::<Opaque<Held>>(&held) };
+        assert_eq!(Opaque::<Held>::lend(&value, |h: &Held| std::ptr::from_ref(h)), std::ptr::from_ref(&held));
+        drop(value);
+        let boxed = Box::new(Held("q".to_owned()));
+        let value: Value<Opaque<Held>> = unsafe { inlean_runtime::Pass::lend::<Opaque<Held>>(&boxed) };
+        assert_eq!(Opaque::<Held>::lend(&value, |h: &Held| std::ptr::from_ref(h)), std::ptr::from_ref(&*boxed));
+        drop(value);
+        let rc = std::rc::Rc::new(Held("r".to_owned()));
+        let value: Value<Opaque<Held>> = unsafe { inlean_runtime::Pass::lend::<Opaque<Held>>(&rc) };
+        assert_eq!(Opaque::<Held>::from_lean(value), Held("r".to_owned()));
+        assert_eq!(std::rc::Rc::strong_count(&rc), 1);
+        let arc = std::sync::Arc::new(Held("s".to_owned()));
+        let value: Value<Opaque<Held>> = unsafe { inlean_runtime::Pass::lend::<Opaque<Held>>(&arc) };
+        assert_eq!(Opaque::<Held>::lend(&value, |h: &Held| h.0.clone()), "s");
+    });
 }

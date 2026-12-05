@@ -211,6 +211,12 @@ pub struct Url {
 counted!(Url { text });
 
 impl Url {
+    /// Where this value lives: a Rust function bound to a lent parameter sees the caller's own
+    /// value when the caller lent it.
+    pub fn address(&self) -> u64 {
+        std::ptr::from_ref(self) as usize as u64
+    }
+
     pub fn new(text: &str) -> Url {
         created();
         Url { text: text.to_owned() }
@@ -288,6 +294,11 @@ pub struct Counter {
 counted!(Counter { n });
 
 impl Counter {
+    /// Where this value lives, as [`Url::address`] says.
+    pub fn address(&self) -> u64 {
+        std::ptr::from_ref(self) as usize as u64
+    }
+
     pub fn new(n: u64) -> Counter {
         created();
         Counter { n }

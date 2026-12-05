@@ -287,3 +287,22 @@ theorem Name.ofString_length (s : String) : (Name.ofString s).length = s.length 
 @[export name_greet] def nameGreet (n : Name) : String := n.greet
 @[export name_greet_all] def nameGreetAll (ss : Array String) : Array String :=
   ss.map fun s => (Name.ofString s).greet
+
+/-! Values the caller lends: an argument passed by reference stands for the caller's own value
+until Lean needs one of its own. `address` tells where the value a Rust function is given
+lives, so that the tests can check it is the caller's. -/
+
+@[extern "url_address"] opaque Url.address (u : @& Url) : UInt64
+@[extern "counter_address"] opaque Counter.address (c : @& Counter) : UInt64
+
+@[export url_address] def urlAddress (u : Url) : UInt64 := u.address
+@[export counter_address] def counterAddress (c : Counter) : UInt64 := c.address
+@[export counter_addresses] def counterAddresses (a b : Counter) : UInt64 × UInt64 := (a.address, b.address)
+@[export counter_some] def counterSome (c : Counter) : Option Counter := some c
+@[export counter_in_array] def counterInArray (c : Counter) : Array Counter := #[c]
+@[export counter_ignored] def counterIgnored (_c : Counter) (k : UInt8) : UInt8 := k + 1
+@[export tally_of] def Tally.of (c : Counter) : Tally := { label := "lent", counter := c }
+/-- `c.value` added up `times` times, by recursion over the lent value. -/
+@[export counter_value_times] def valueTimes (c : Counter) : Nat → Nat
+  | 0 => 0
+  | n + 1 => c.value + valueTimes c n

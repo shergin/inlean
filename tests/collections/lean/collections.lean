@@ -50,6 +50,7 @@ instantiate HashSet UInt64
 instantiate HashSet String
 instantiate HashSet Point
 instantiate HashSet (Option String)
+instantiate Vec (Vec Url)
 
 structure Inventory where
   name : String
@@ -495,3 +496,30 @@ theorem inventoryAdd_count (inv : Inventory) (item : String) (n : UInt64) :
 
 theorem setPoints_contains (s : HashSet Point) (p : Point) : (setPoints s p).1.contains p := by
   simp [setPoints]
+
+/-! Collections the caller lends: an argument passed by reference stands for the caller's own
+collection until Lean needs one of its own. -/
+
+@[extern "urls_address"] opaque urlsAddress (v : @& Vec Url) : UInt64
+@[extern "map_address"] opaque mapAddress (m : @& HashMap String UInt64) : UInt64
+
+@[export urls_address] def urlsAddressOf (v : Vec Url) : UInt64 := urlsAddress v
+@[export map_address] def mapAddressOf (m : HashMap String UInt64) : UInt64 := mapAddress m
+@[export urls_same_size] def urlsSameSize (a b : Vec Url) : Bool := a.size == b.size
+@[export urls_appended_size] def urlsAppendedSize (a b : Vec Url) : UInt64 := (a ++ b).size.toUInt64
+@[export urls_some] def urlsSome (v : Vec Url) : Option (Vec Url) := some v
+@[export urls_with_size] def urlsWithSize (v : Vec Url) : Vec Url × UInt64 := (v, v.size.toUInt64)
+@[export urls_in_array] def urlsInArray (v : Vec Url) : Array (Vec Url) := #[v]
+@[export urls_nested] def urlsNested (v : Vec Url) : Vec (Vec Url) := ({} : Vec (Vec Url)).push v
+@[export inventory_of] def inventoryOf (items : Vec String) (stock : HashMap String UInt64) : Inventory :=
+  ⟨"lent", items, stock⟩
+/-- `v.size` added up `times` times, by recursion over the lent collection. -/
+@[export urls_size_times] def urlsSizeTimes (v : Vec Url) : Nat → UInt64
+  | 0 => 0
+  | n + 1 => v.size.toUInt64 + urlsSizeTimes v n
+/-- Whether every key of `ks` is in `m`, by recursion over the lent map. -/
+def allIn (m : HashMap String UInt64) (ks : List String) : Bool :=
+  match ks with
+  | [] => true
+  | k :: rest => m.contains k && allIn m rest
+@[export map_all_in] def mapAllIn (m : HashMap String UInt64) (ks : Array String) : Bool := allIn m ks.toList

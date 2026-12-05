@@ -71,16 +71,33 @@ fn elements_moved_in_and_out_are_not_cloned() {
     assert_eq!(c, Counts { creates: 3, clones: 0, drops: 3 });
 }
 
+/// A collection passed by reference is lent: a read clones nothing, and the collection is
+/// cloned once only when it comes back out, or when an operation that owns it changes it.
 #[test]
-fn a_collection_passed_by_reference_is_cloned_once() {
+fn a_collection_passed_by_reference_is_lent() {
     let v = urls(3);
+    let buffer = v.as_ptr();
+    let c = counted(|| assert_eq!(urls_size(&v), 3));
+    assert_eq!(c, Counts::default(), "read only: nothing cloned");
+    // Returned unchanged: cloned on the way out, one clone per element.
     let c = counted(|| {
         let copy = urls_keep(&v);
         assert_eq!(copy, v);
+        assert_ne!(copy.as_ptr(), buffer);
     });
     assert_eq!(c, Counts { creates: 3, clones: 3, drops: 3 });
-    let c = counted(|| assert_eq!(urls_size(&v), 3));
-    assert_eq!(c, Counts { creates: 3, clones: 3, drops: 3 });
+    // Changed by an owning operation: `push` needs a `Vec` of its own.
+    let c = counted(|| assert_eq!(urls_push(&v, Url::new("https://new.example")).len(), 4));
+    assert_eq!(c, Counts { creates: 4, clones: 3, drops: 4 });
+    // Kept and changed: `(v, v.push u)` clones it twice.
+    let c = counted(|| {
+        let (kept, pushed) = urls_twice(&v, Url::new("https://new.example"));
+        assert_eq!((kept.len(), pushed.len()), (3, 4));
+    });
+    assert_eq!(c, Counts { creates: 7, clones: 6, drops: 7 });
+    // The caller's value is untouched.
+    assert_eq!(v.as_ptr(), buffer);
+    assert_eq!(v, (0..3).map(|i| Url::new(&format!("https://{i}.example"))).collect::<Vec<_>>());
 }
 
 #[test]

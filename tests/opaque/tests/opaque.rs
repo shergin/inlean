@@ -1,6 +1,6 @@
 //! Opaque types at the boundary: Rust values that Lean carries without converting them. A value
 //! that moves into Lean and back is the same value (its buffer stays where it was), a value the
-//! caller keeps is cloned once, a value Lean holds twice comes out once moved and once cloned,
+//! caller keeps is lent and cloned only when it comes back out, a value Lean holds twice comes out once moved and once cloned,
 //! and every value is dropped exactly once, by Rust or by Lean when it gives up the last
 //! reference. Each case also checks that no Lean object is left.
 
@@ -71,21 +71,30 @@ fn an_argument_lean_discards_is_dropped_once_in_the_call() {
 }
 
 #[test]
-fn a_reference_is_cloned_once_and_the_caller_keeps_its_value() {
+fn a_reference_is_lent_and_the_caller_keeps_its_value() {
     scenario("by reference", || {
         let kept = long('k');
         let p = kept.0.as_ptr();
+        // Lent, and returned unchanged: the one clone is made on the way out.
         let (got, c) = counting(|| url_keep(&kept));
         assert_eq!(c, Counts { creates: 1, clones: 1, drops: 0 });
         assert_eq!(got, kept);
         assert_ne!(got.0.as_ptr(), p, "the result is the clone");
         assert_eq!(kept.0.as_ptr(), p);
         assert_eq!(kept.0, "k".repeat(40));
-        // Both arguments cloned; Lean drops the clone it does not return.
+        // Both lent: only the one Lean returns is cloned, and the other is never copied.
         let other = long('o');
         let (got, c) = counting(|| url_pick(&kept, &other, true));
-        assert_eq!(c, Counts { creates: 2, clones: 2, drops: 1 });
+        assert_eq!(c, Counts { creates: 1, clones: 1, drops: 0 });
         assert_eq!(got, kept);
+        let (got, c) = counting(|| url_pick(&kept, &other, false));
+        assert_eq!(c, Counts { creates: 1, clones: 1, drops: 0 });
+        assert_eq!(got, other);
+        // Lent and dropped by Lean without being used: nothing cloned or dropped.
+        let (n, c) = counting(|| url_discard(&kept, 1u8));
+        assert_eq!(n, Nat::from(2u8));
+        assert_eq!(c, Counts::default());
+        assert_eq!((kept.0.as_ptr(), other.0.as_str()), (p, "o".repeat(40).as_str()));
     });
 }
 
@@ -353,7 +362,7 @@ fn every_way_to_pass_an_opaque_argument() {
         let p = u.0.as_ptr();
         let (got, c) = counting(|| url_keep(u));
         assert_eq!((got.0.as_ptr(), c.clones), (p, 0), "value");
-        // A reference: cloned once.
+        // A reference: lent, and cloned once on the way out.
         let (got2, c) = counting(|| url_keep(&got));
         assert_eq!((got2 == got, c.clones), (true, 1), "&");
         // A box: the value moves out of it.
@@ -361,7 +370,8 @@ fn every_way_to_pass_an_opaque_argument() {
         let p = boxed.0.as_ptr();
         let (got, c) = counting(|| url_keep(boxed));
         assert_eq!((got.0.as_ptr(), c.clones), (p, 0), "Box");
-        // A reference to a box, an `Rc` and an `Arc`: cloned once, the owner keeps its value.
+        // A reference to a box, an `Rc` and an `Arc`: lent, and cloned once on the way out; the
+        // owner keeps its value.
         let boxed = Box::new(long('c'));
         let (got, c) = counting(|| url_keep(&boxed));
         assert_eq!((&got == &*boxed, c.clones), (true, 1), "&Box");

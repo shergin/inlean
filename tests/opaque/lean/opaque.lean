@@ -81,3 +81,10 @@ inductive Link where
 /-- An opaque type that the crate also maps to a primitive type of its own. -/
 @[export token_keep] def tokenKeep (t : Token) : Token := t
 @[export token_twice] def tokenTwice (t : Token) : Array Token := #[t, t]
+
+/-- Values a caller lends, kept in what is returned. -/
+@[export url_some] def urlSome (u : Url) : Option Url := some u
+@[export url_in_array] def urlInArray (u : Url) : Array Url := #[u, u]
+@[export url_count_down] def countDown (u : Url) : Nat → Nat
+  | 0 => 0
+  | n + 1 => countDown u n + 1

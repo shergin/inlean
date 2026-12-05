@@ -178,11 +178,12 @@ fn lent_values_are_not_cloned_and_owned_ones_are_moved() {
         let (v, c) = counting(|| counter_value(Counter::new(5)));
         assert_eq!(v, n(5));
         assert_eq!(c, Counts { creates: 1, clones: 0, drops: 1 });
-        // The caller keeps it: the export clones it once; the lend clones nothing.
+        // The caller keeps it: lent to the export, and from there to `Counter.value`, which
+        // only reads it. Nothing is cloned.
         let kept = Counter::new(5);
         let (v, c) = counting(|| counter_value(&kept));
         assert_eq!(v, n(5));
-        assert_eq!(c, Counts { creates: 1, clones: 1, drops: 1 });
+        assert_eq!(c, Counts::default());
         // Moved in, moved out of the object into `Counter::incr`, which changes it in place,
         // and moved back.
         let given = Counter::new(5);
@@ -193,10 +194,12 @@ fn lent_values_are_not_cloned_and_owned_ones_are_moved() {
         let (got, c) = counting(|| counter_bump(got, n(10)));
         assert_eq!(got, Counter::new(16));
         assert_eq!(c, Counts::default());
-        // Kept by the caller: one clone, made by the export, and moved from there on.
+        // Kept by the caller and lent: `Counter::incr` takes the value owned, so it gets the
+        // one clone, which is moved from there on. The caller's value is untouched.
         let (got, c) = counting(|| counter_incr(&kept));
         assert_eq!(got, Counter::new(6));
         assert_eq!(c, Counts { creates: 1, clones: 1, drops: 0 });
+        assert_eq!(kept, Counter::new(5));
         // Both lent: neither cloned.
         let (same, c) = counting(|| counter_same(Counter::new(1), Counter::new(1)));
         assert!(same);

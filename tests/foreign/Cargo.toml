@@ -84,6 +84,8 @@ publish = false
 "Index.empty" = "crate::Index::empty"
 "Index.bump" = "crate::Index::bump"
 "Index.get" = "crate::Index::get"
+"Url.address" = "crate::Url::address"
+"Counter.address" = "crate::Counter::address"
 # No block of this crate declares it: an entry that no export reaches is ignored.
 "unused" = "crate::does_not_exist"
 

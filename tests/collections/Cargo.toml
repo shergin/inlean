@@ -10,5 +10,11 @@ publish = false
 [package.metadata.inlean.opaque]
 "Url" = "crate::Url"
 
+# Rust functions of this crate over collections, which tell where the collection they are given
+# lives.
+[package.metadata.inlean.trusted]
+"urlsAddress" = "crate::urls_address"
+"mapAddress" = "crate::map_address"
+
 [dependencies]
 inlean = { path = "../../crates/inlean" }

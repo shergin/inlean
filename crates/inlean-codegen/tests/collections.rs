@@ -92,7 +92,10 @@ fn the_rust_signatures_and_the_codec() {
     assert!(code.contains("pub fn has(s: impl ::inlean_runtime::Pass<::std::collections::HashSet<u32>>, k: u32) -> bool {"), "{code}");
     assert!(code.contains("pub fn count(s: impl ::inlean_runtime::Pass<::std::collections::HashSet<u32>>) -> ::inlean_runtime::Nat {"), "{code}");
     // The collection crosses as the Rust value an object holds.
-    assert!(code.contains(&format!("::inlean_runtime::Pass::pass::<::inlean_runtime::codec::Opaque<{MAP}>>(m)")), "{code}");
+    // A reference is lent for the call, not cloned.
+    assert!(code.contains(&format!("let lean_0 = unsafe {{ ::inlean_runtime::Pass::lend::<::inlean_runtime::codec::Opaque<{MAP}>>(m) }};")), "{code}");
+    // The key, a `String`, is converted as before.
+    assert!(code.contains("let lean_1 = ::inlean_runtime::Pass::pass::<::inlean_runtime::codec::String>(k);"), "{code}");
     assert!(code.contains(&format!("<::inlean_runtime::codec::Opaque<{MAP}> as ::inlean_runtime::Codec>::from_lean(result)")), "{code}");
     // The Lean signature names the library's type.
     assert!(code.contains("#[doc = \" Lean: `price (m : Inlean.HashMap String UInt64) (k : String) : UInt64`\"]"), "{code}");
@@ -488,4 +491,34 @@ fn the_policy_still_holds_with_collections() {
     for (rest, expected) in cases {
         rejected_with(&format!("{head}{rest}"), &Options::default(), &[expected]);
     }
+}
+
+/// Only a held value is lent: a block over scalars, strings, arrays and structures of the block
+/// passes every argument as before, with no `unsafe` claim for it.
+#[test]
+fn only_held_values_are_lent() {
+    let snippet = "structure Point where\n  x : UInt32\n  y : String\n\
+                   @[export add] def add (a b : UInt64) : UInt64 := a + b\n\
+                   @[export shout] def shout (s : String) : String := s ++ \"!\"\n\
+                   @[export total] def total (xs : Array UInt64) : UInt64 := xs.foldl (· + ·) 0\n\
+                   @[export name] def name (p : Point) : String := p.y";
+    let code = code(snippet, &Options::default());
+    assert!(!code.contains("Pass::lend"), "{code}");
+    assert!(code.contains("let lean_0 = ::inlean_runtime::Pass::pass::<::inlean_runtime::codec::String>(s);"), "{code}");
+    assert!(code.contains("let lean_0 = ::inlean_runtime::Pass::pass::<__PointCodec>(p);"), "{code}");
+    let wrapper = &code[code.find("pub fn shout(").unwrap()..];
+    let wrapper = &wrapper[..wrapper.find("\n}\n").unwrap()];
+    assert!(!wrapper.contains("unsafe { ::inlean_runtime::Pass"), "{wrapper}");
+    // A collection and a String side by side: only the collection is lent.
+    let code = code_of_mixed();
+    assert_eq!(code.matches("Pass::lend::<").count(), 1, "{code}");
+    assert!(code.contains("::inlean_runtime::Pass::pass::<::inlean_runtime::codec::String>(k)"), "{code}");
+}
+
+fn code_of_mixed() -> String {
+    code(
+        "import Inlean\nopen Inlean\ninstantiate HashMap String UInt64\n\
+         @[export price] def price (m : HashMap String UInt64) (k : String) : UInt64 := m.getD k 0",
+        &Options::default(),
+    )
 }

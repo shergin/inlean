@@ -69,6 +69,17 @@ impl Drop for Url {
     }
 }
 
+/// Where the buffer of the `Vec` a Rust function is given lives: the caller's own buffer when
+/// the caller lent it.
+pub fn urls_address(urls: &Vec<Url>) -> u64 {
+    urls.as_ptr() as usize as u64
+}
+
+/// Where the map a Rust function is given lives.
+pub fn map_address(map: &std::collections::HashMap<String, u64>) -> u64 {
+    std::ptr::from_ref(map) as usize as u64
+}
+
 pub mod lean {
     inlean::lean_file!("lean/collections.lean");
 }
