@@ -177,10 +177,63 @@ pub fn live_objects() -> isize {
     LIVE.with(Cell::get)
 }
 
+/// Objects of up to this many bytes are recycled through [`Pool`].
+const POOLED: usize = 128;
+const GRAIN: usize = 8;
+
+/// The freed small objects of this thread, by size, each list threaded through the first
+/// word of its blocks. Lean code allocates and frees small objects at a high rate, and a
+/// list makes both a few instructions. Objects stay on the thread that made them, so no
+/// lock is needed; at the end of the thread the blocks return to the system.
+struct Pool {
+    free: [Cell<*mut u8>; POOLED / GRAIN],
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        for (class, list) in self.free.iter().enumerate() {
+            let mut block = list.get();
+            while !block.is_null() {
+                unsafe {
+                    let next = block.cast::<*mut u8>().read();
+                    dealloc(block, Layout::from_size_align_unchecked((class + 1) * GRAIN, WORD.max(8)));
+                    block = next;
+                }
+            }
+        }
+    }
+}
+
+thread_local! {
+    static POOL: Pool = const { Pool { free: [const { Cell::new(std::ptr::null_mut()) }; POOLED / GRAIN] } };
+}
+
+/// The layout of a block for an object of `size` bytes, and its list in the pool if it is
+/// small enough for one.
+fn block(size: usize) -> (Layout, Option<usize>) {
+    let size = size.next_multiple_of(GRAIN).max(GRAIN);
+    let layout = unsafe { Layout::from_size_align_unchecked(size, WORD.max(8)) };
+    (layout, (size <= POOLED).then(|| size / GRAIN - 1))
+}
+
 pub(crate) unsafe fn allocate(size: usize) -> *mut Header {
     count_object(1);
-    let layout = Layout::from_size_align_unchecked(size, WORD.max(8));
-    let memory = alloc(layout);
+    let (layout, class) = block(size);
+    // A thread that is ending has no pool any more.
+    let recycled = class.and_then(|class| {
+        POOL.try_with(|pool| {
+            let block = pool.free[class].get();
+            if !block.is_null() {
+                pool.free[class].set(block.cast::<*mut u8>().read());
+            }
+            block
+        })
+        .ok()
+    });
+    let memory = match recycled {
+        Some(block) if !block.is_null() => block,
+        _ => alloc(layout),
+    };
     if memory.is_null() {
         handle_alloc_error(layout);
     }
@@ -189,7 +242,18 @@ pub(crate) unsafe fn allocate(size: usize) -> *mut Header {
 
 pub(crate) unsafe fn deallocate(header: *mut Header, size: usize) {
     count_object(-1);
-    dealloc(header.cast(), Layout::from_size_align_unchecked(size, WORD.max(8)));
+    let (layout, class) = block(size);
+    let memory = header.cast::<u8>();
+    let pooled = class.is_some_and(|class| {
+        POOL.try_with(|pool| {
+            memory.cast::<*mut u8>().write(pool.free[class].get());
+            pool.free[class].set(memory);
+        })
+        .is_ok()
+    });
+    if !pooled {
+        dealloc(memory, layout);
+    }
 }
 
 /// The objects an object refers to, in up to two runs.
