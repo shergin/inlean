@@ -3,13 +3,13 @@ resolver = "2"
 members = ["crates/inlean", "crates/inlean-macros", "crates/inlean-codegen", "crates/inlean-runtime", "examples/demo", "tests/e2e", "tests/primitive", "tests/opaque", "tests/foreign", "tests/collections", "benches/crossing"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/shergin/inlean"
 
 [workspace.dependencies]
-inlean-runtime = { path = "crates/inlean-runtime", version = "=0.1.0" }
-inlean-codegen = { path = "crates/inlean-codegen", version = "=0.1.0" }
-inlean-macros = { path = "crates/inlean-macros", version = "=0.1.0" }
+inlean-runtime = { path = "crates/inlean-runtime", version = "=0.2.0" }
+inlean-codegen = { path = "crates/inlean-codegen", version = "=0.2.0" }
+inlean-macros = { path = "crates/inlean-macros", version = "=0.2.0" }

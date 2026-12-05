@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "inlean"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "inlean-macros",
  "inlean-runtime",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "inlean-codegen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "inlean-runtime",
 ]
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "inlean-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "inlean-codegen",
 ]
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "inlean-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "inlean-codegen",
 ]
