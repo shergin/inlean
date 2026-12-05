@@ -250,3 +250,137 @@ impl<E: Codec, A: Codec> Codec for Except<E, A> {
         }
     }
 }
+
+/// `limbs` padded with zeros to `N` limbs, or `None` when there are more.
+pub(crate) fn fixed_limbs<const N: usize>(limbs: &[u64]) -> ::core::option::Option<[u64; N]> {
+    let mut out = [0u64; N];
+    out.get_mut(..limbs.len())?.copy_from_slice(limbs);
+    Some(out)
+}
+
+/// A Rust type that holds exactly the values of a `BitVec w`: an unsigned integer of `w`
+/// bits, or `w / 64` limbs with the least significant first.
+pub trait Word: Copy {
+    #[doc(hidden)]
+    fn to_nat(self) -> Obj;
+
+    /// # Safety
+    /// `nat` must be a `Nat` of this runtime that is below 2^w.
+    #[doc(hidden)]
+    unsafe fn of_nat(nat: Obj) -> Self;
+}
+
+macro_rules! words {
+    ($($ty:ty),*) => {$(
+        impl Word for $ty {
+            fn to_nat(self) -> Obj {
+                crate::nat::uint64_to_nat(self as u64)
+            }
+
+            unsafe fn of_nat(nat: Obj) -> $ty {
+                crate::nat::with_limbs(nat, |limbs| limbs.first().copied().unwrap_or(0)) as $ty
+            }
+        }
+    )*};
+}
+
+words!(u8, u16, u32, u64);
+
+impl Word for u128 {
+    fn to_nat(self) -> Obj {
+        crate::nat::of_u128(self)
+    }
+
+    unsafe fn of_nat(nat: Obj) -> u128 {
+        let [low, high] = <[u64; 2]>::of_nat(nat);
+        (high as u128) << 64 | low as u128
+    }
+}
+
+impl<const N: usize> Word for [u64; N] {
+    fn to_nat(self) -> Obj {
+        crate::nat::of_limb_slice(&self)
+    }
+
+    unsafe fn of_nat(nat: Obj) -> [u64; N] {
+        match crate::nat::with_limbs(nat, fixed_limbs) {
+            Some(limbs) => limbs,
+            None => panic!("inlean: Lean returned a BitVec wider than its type"),
+        }
+    }
+}
+
+/// Lean's `BitVec w` as the unsigned integer or the limbs `W`. Lean keeps a bit vector as the
+/// natural number it encodes, so a value crosses with one copy of its limbs, and one that is
+/// below 2^63 without an allocation.
+pub struct BitVec<W>(PhantomData<W>);
+
+impl<W: Word> Codec for BitVec<W> {
+    type Rust = W;
+
+    fn to_lean(value: &W) -> Obj {
+        value.to_nat()
+    }
+
+    unsafe fn from_lean(object: Obj) -> W {
+        let value = W::of_nat(object);
+        dec(object);
+        value
+    }
+}
+
+/// A Rust type of your choice in place of the one inlean gives a Lean type.
+///
+/// Signatures and generated types then use [`Bridge::Rust`], with no conversion left to the
+/// caller. The trait is implemented for a marker type, so the Rust type can come from any
+/// crate. To have a 256-bit integer of a library stand for `BitVec 256`:
+///
+/// ```
+/// # #[derive(Clone, Copy)] pub struct U256([u64; 4]);
+/// pub struct U256Bridge;
+///
+/// impl inlean_runtime::Bridge for U256Bridge {
+///     type Lean = [u64; 4]; // what inlean uses for `BitVec 256`
+///     type Rust = U256;
+///
+///     fn to_lean(value: &U256) -> [u64; 4] {
+///         value.0
+///     }
+///
+///     fn from_lean(limbs: [u64; 4]) -> U256 {
+///         U256(limbs)
+///     }
+/// }
+/// ```
+///
+/// and name the marker in `Cargo.toml`, by a path that starts with `crate::` or `::`:
+///
+/// ```toml
+/// [package.metadata.inlean.types]
+/// "BitVec 256" = "crate::U256Bridge"
+/// ```
+pub trait Bridge {
+    /// The Rust type inlean gives the Lean type by default.
+    type Lean;
+    /// The type to use instead.
+    type Rust;
+
+    fn to_lean(value: &Self::Rust) -> Self::Lean;
+
+    fn from_lean(value: Self::Lean) -> Self::Rust;
+}
+
+/// The Lean type of codec `C` as the Rust type the bridge `B` chose.
+pub struct Via<C, B>(PhantomData<(C, B)>);
+
+impl<C: Codec, B: Bridge<Lean = C::Rust>> Codec for Via<C, B> {
+    type Rust = B::Rust;
+
+    fn to_lean(value: &B::Rust) -> Obj {
+        C::to_lean(&B::to_lean(value))
+    }
+
+    unsafe fn from_lean(object: Obj) -> B::Rust {
+        B::from_lean(C::from_lean(object))
+    }
+}

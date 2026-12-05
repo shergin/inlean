@@ -375,6 +375,25 @@ pub(crate) fn of_limbs(limbs: Vec<u64>) -> Obj {
     from_limbs(limbs)
 }
 
+/// The number with these limbs, least significant first. Only a number of 2^63 or more
+/// allocates.
+pub(crate) fn of_limb_slice(mut limbs: &[u64]) -> Obj {
+    while let [rest @ .., 0] = limbs {
+        limbs = rest;
+    }
+    match limbs {
+        [] => box_(0),
+        [single] if *single <= MAX_SMALL as u64 => box_(*single as usize),
+        _ => alloc_big(limbs.to_vec(), false),
+    }
+}
+
+/// Calls `read` with the limbs of a number, least significant first and without leading zeros.
+pub(crate) unsafe fn with_limbs<R>(a: Obj, read: impl FnOnce(&[u64]) -> R) -> R {
+    let mut scratch = [0u64; 1];
+    read(limbs(a, &mut scratch))
+}
+
 pub(crate) const OPS: &[&str] = &[
     "usize_to_nat", "uint64_to_nat", "uint8_to_nat", "uint16_to_nat", "uint32_to_nat",
     "uint8_of_nat", "uint16_of_nat", "uint32_of_nat", "uint64_of_nat", "usize_of_nat",

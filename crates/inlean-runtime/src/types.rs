@@ -122,6 +122,48 @@ impl TryFrom<Nat> for u128 {
     }
 }
 
+impl Nat {
+    /// The number with these 64-bit limbs, least significant first: the form in which
+    /// fixed-width integer libraries hold their words.
+    ///
+    /// ```
+    /// use inlean_runtime::Nat;
+    /// assert_eq!(Nat::from_limbs(&[0, 1]), Nat::from(1u128 << 64));
+    /// ```
+    pub fn from_limbs(limbs: &[u64]) -> Nat {
+        Nat(nat::of_limb_slice(limbs))
+    }
+
+    /// The 64-bit limbs of the number, least significant first, without leading zeros.
+    pub fn to_limbs(&self) -> Vec<u64> {
+        unsafe { nat::with_limbs(self.0, <[u64]>::to_vec) }
+    }
+}
+
+impl<const N: usize> From<[u64; N]> for Nat {
+    /// The number with these limbs, least significant first.
+    fn from(limbs: [u64; N]) -> Nat {
+        Nat::from_limbs(&limbs)
+    }
+}
+
+impl<const N: usize> TryFrom<&Nat> for [u64; N] {
+    type Error = TooLarge;
+
+    /// The limbs of the number, least significant first, when it is below 2^(64·N).
+    fn try_from(value: &Nat) -> Result<[u64; N], TooLarge> {
+        unsafe { nat::with_limbs(value.0, crate::codec::fixed_limbs) }.ok_or(TooLarge)
+    }
+}
+
+impl<const N: usize> TryFrom<Nat> for [u64; N] {
+    type Error = TooLarge;
+
+    fn try_from(value: Nat) -> Result<[u64; N], TooLarge> {
+        <[u64; N]>::try_from(&value)
+    }
+}
+
 /// A [`Nat`] does not fit the integer type it was converted to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooLarge;
