@@ -297,6 +297,10 @@ pub mod vec_deque {
         }
         deque
     }
+
+    pub fn find<S: Slot<VecDeque<T>>, T: Clone>(deque: &S, mut test: impl FnMut(&T) -> bool) -> Option<T> {
+        deque.inner().iter().find(|element| test(element)).cloned()
+    }
 }
 
 /// `HashMap<K, V>`, whose model is what it holds and the shape its order depends on.

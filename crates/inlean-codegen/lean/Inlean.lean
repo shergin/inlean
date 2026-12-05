@@ -218,6 +218,7 @@ noncomputable def any (d : VecDeque α) (p : α → Bool) : Bool := d.items.any 
 noncomputable def all (d : VecDeque α) (p : α → Bool) : Bool := d.items.all p
 noncomputable def filter (d : VecDeque α) (p : α → Bool) : VecDeque α := ⟨d.items.filter p⟩
 noncomputable def map (d : VecDeque α) (f : α → α) : VecDeque α := ⟨d.items.map f⟩
+noncomputable def find? (d : VecDeque α) (p : α → Bool) : Option α := d.items.find? p
 end VecDeque.Model
 
 /-- The operations of a `VecDeque α`, for one `α`. `instantiate VecDeque α` makes the instance. -/
@@ -239,6 +240,7 @@ class VecDeque.Ops (α : Type) where
   all : VecDeque α → (α → Bool) → Bool
   filter : VecDeque α → (α → Bool) → VecDeque α
   map : VecDeque α → (α → α) → VecDeque α
+  find? : VecDeque α → (α → Bool) → Option α
   empty_eq : empty = VecDeque.Model.empty
   pushBack_eq : ∀ d a, pushBack d a = VecDeque.Model.pushBack d a
   pushFront_eq : ∀ d a, pushFront d a = VecDeque.Model.pushFront d a
@@ -256,6 +258,7 @@ class VecDeque.Ops (α : Type) where
   all_eq : ∀ d p, all d p = VecDeque.Model.all d p
   filter_eq : ∀ d p, filter d p = VecDeque.Model.filter d p
   map_eq : ∀ d f, map d f = VecDeque.Model.map d f
+  find?_eq : ∀ d p, find? d p = VecDeque.Model.find? d p
 
 namespace VecDeque
 variable {α : Type}
@@ -300,6 +303,8 @@ variable [Ops α]
 @[inline] def filter (d : VecDeque α) (p : α → Bool) : VecDeque α := Ops.filter d p
 /-- `d` with each element replaced by what `f` gives for it. The elements keep their type. -/
 @[inline] def map (d : VecDeque α) (f : α → α) : VecDeque α := Ops.map d f
+/-- The first element that `p` holds for, from the front. -/
+@[inline] def find? (d : VecDeque α) (p : α → Bool) : Option α := Ops.find? d p
 
 instance : EmptyCollection (VecDeque α) := ⟨empty⟩
 instance : Inhabited (VecDeque α) := ⟨empty⟩
@@ -335,6 +340,8 @@ instance {m : Type u → Type v} [Monad m] : ForIn m (VecDeque α) α := ⟨fun 
   simp [filter, Ops.filter_eq, Model.filter]
 @[simp] theorem items_map (d : VecDeque α) (f : α → α) : (d.map f).items = d.items.map f := by
   simp [map, Ops.map_eq, Model.map]
+@[simp] theorem find?_eq (d : VecDeque α) (p : α → Bool) : d.find? p = d.items.find? p := by
+  simp [find?, Ops.find?_eq, Model.find?]
 
 end VecDeque
 
@@ -814,6 +821,8 @@ def instantiateVecDeque (α : TSyntax `term) (n : String → Ident) : MacroM (TS
         Inlean.VecDeque $α := Inlean.VecDeque.Model.filter d p
     @[extern "Inlean.VecDeque.Model.map"] def $(n "map") (d : Inlean.VecDeque $α) (f : @& ($α → $α)) :
         Inlean.VecDeque $α := Inlean.VecDeque.Model.map d f
+    @[extern "Inlean.VecDeque.Model.find?"] def $(n "find?") (d : @& Inlean.VecDeque $α) (p : @& ($α → Bool)) :
+        Option $α := Inlean.VecDeque.Model.find? d p
     instance $(n "ops"):ident : Inlean.VecDeque.Ops $α where
       empty := $(n "empty")
       pushBack := $(n "pushBack")
@@ -832,6 +841,7 @@ def instantiateVecDeque (α : TSyntax `term) (n : String → Ident) : MacroM (TS
       all := $(n "all")
       filter := $(n "filter")
       map := $(n "map")
+      find? := $(n "find?")
       empty_eq := rfl
       pushBack_eq := fun _ _ => rfl
       pushFront_eq := fun _ _ => rfl
@@ -848,7 +858,8 @@ def instantiateVecDeque (α : TSyntax `term) (n : String → Ident) : MacroM (TS
       any_eq := fun _ _ => rfl
       all_eq := fun _ _ => rfl
       filter_eq := fun _ _ => rfl
-      map_eq := fun _ _ => rfl)
+      map_eq := fun _ _ => rfl
+      find?_eq := fun _ _ => rfl)
 
 open Lean in
 def instantiateHashMap (κ α : TSyntax `term) (n : String → Ident) : MacroM (TSyntax `command) :=

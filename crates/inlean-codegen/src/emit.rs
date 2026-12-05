@@ -248,6 +248,7 @@ fn library_function(model: &str) -> Option<&'static str> {
         "VecDeque.Model.all" => "vec_deque::all",
         "VecDeque.Model.filter" => "vec_deque::filter",
         "VecDeque.Model.map" => "vec_deque::map",
+        "VecDeque.Model.find?" => "vec_deque::find",
         "HashMap.Model.empty" => "hash_map::empty",
         "HashMap.Model.insert" => "hash_map::insert",
         "HashMap.Model.erase" => "hash_map::erase",
