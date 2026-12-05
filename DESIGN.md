@@ -336,11 +336,11 @@ The key is the Lean type as written after abbreviations are unfolded; an `abbrev
 BitVec 256` is matched by `"BitVec 256"`. `Inlean.UInt 256` is a different type with the
 same default Rust type, and is bridged under its own key, `"Inlean.UInt 256"`, which is also
 what `UInt256` unfolds to. A crate that uses both declares both. The path must start with
-`crate::` or `::`, since the expansion is used in modules the manifest knows nothing about. Generated code names
-`<Path as Bridge>::Rust` as the type and `codec::Via<C, Path>` as the codec, where `C` is the
-default codec; `Via` converts through `C` and then the bridge. A parameter is
-`impl Borrow<T>`, so the caller passes the value or a reference. A result and a field are `T`.
-A generated struct or enum with a bridged field derives `Clone`, `Debug` and `PartialEq` only:
+`crate::` or `::`, since the expansion is used in modules the manifest knows nothing about.
+Generated code names `<Path as Bridge>::Rust` as the type and `codec::Via<C, Path>` as the
+codec, where `C` is the default codec; `Via` converts through `C` and then the bridge. A
+parameter is `impl Borrow<T>`, so the caller passes the value or a reference. A result and a
+field are `T`. A generated struct or enum with a bridged field derives `Clone`, `Debug` and `PartialEq` only:
 nothing is known about the foreign type, so `Eq` and `Hash` are not assumed.
 
 Why a trait on a marker type, named once in `Cargo.toml`, and not a conversion at each call:
