@@ -580,12 +580,13 @@ fn bound_declarations_that_are_rejected() {
         &["`q` reaches `quote`, which is listed under `[package.metadata.inlean.trusted]` in Cargo.toml, \
            but it is not `@[extern]` in this block, so no Rust function would run for it"],
     );
-    // Polymorphic.
-    rejected_with(
+    // A declaration generic in a type is accepted, and the Rust function is generic in it too;
+    // `functions.rs` holds what is rejected around one.
+    let generic = code(
         "@[extern \"i\"] def ident {α : Type} (a : α) : α := a\n@[export k] def k (n : Nat) : Nat := ident n",
         &options(&[], &[("ident", "crate::ident")]),
-        &["is polymorphic (`α : Type`); a declaration bound to a Rust function has concrete types"],
     );
+    assert!(generic.contains("crate::ident(a1)"), "{generic}");
     // Listed, and reached by no export: ignored, as is an entry for a name no block declares.
     let snippet = "def quote (x : UInt64) : UInt64 := x\n@[extern \"s\"] def shout (s : String) : String := s\n\
                    @[export k] def k (x : UInt64) : UInt64 := x + 1";

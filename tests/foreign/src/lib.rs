@@ -542,6 +542,73 @@ pub mod lean {
     inlean::lean_file!("lean/foreign.lean");
 }
 
+/// Bound declarations that take Lean functions: the block of `lean/functions.lean`.
+pub mod functions {
+    inlean::lean_file!("lean/functions.lean");
+}
+
+thread_local! {
+    static CALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the Rust functions below called the Lean function they were given, on this
+/// thread.
+pub fn callbacks() -> usize {
+    CALLBACKS.with(std::cell::Cell::get)
+}
+
+fn callback() {
+    CALLBACKS.with(|c| c.set(c.get() + 1));
+}
+
+/// The Rust function behind `applyTwice`.
+pub fn apply_twice(mut f: impl FnMut(&u64) -> u64, x: u64) -> u64 {
+    callback();
+    let y = f(&x);
+    callback();
+    f(&y)
+}
+
+/// The Rust function behind `countWhere`, which Lean lends the function and the array.
+pub fn count_where(mut p: impl FnMut(&String) -> bool, xs: &Vec<String>) -> Nat {
+    Nat::from(xs.iter().filter(|x| {
+        callback();
+        p(x)
+    }).count() as u64)
+}
+
+/// The Rust function behind `iterate`, generic in what it accumulates as the declaration is.
+pub fn iterate<B>(mut f: impl FnMut(B, &Nat) -> B, init: B, n: &Nat) -> B {
+    let n = u64::try_from(n).expect("a count below 2^64");
+    (0..n).fold(init, |acc, i| {
+        callback();
+        f(acc, &Nat::from(i))
+    })
+}
+
+/// The Rust function behind `both`.
+pub fn both(mut f: impl FnMut(&Nat) -> String, p: (Nat, Nat)) -> (String, String) {
+    callback();
+    let a = f(&p.0);
+    callback();
+    (a, f(&p.1))
+}
+
+/// The Rust function behind `tryAll`: the first error ends it, as `Array.mapM` in `Except` does.
+pub fn try_all(mut f: impl FnMut(&u64) -> Result<u64, String>, xs: Vec<u64>) -> Result<Vec<u64>, String> {
+    xs.iter()
+        .map(|x| {
+            callback();
+            f(x)
+        })
+        .collect()
+}
+
+/// The Rust function behind `swap`, generic in both types.
+pub fn swap<A, B>(p: (A, B)) -> (B, A) {
+    (p.1, p.0)
+}
+
 /// Exports that read a constant Lean keeps for every thread, which holds a Rust value.
 pub mod threads {
     inlean::lean!(r#"

@@ -618,3 +618,161 @@ fn an_arc_of_elements_that_are_not_sync_fails_in_rustc() {
     assert!(errors.contains("KeptByLeanForAllThreads"), "{errors}");
     assert!(errors.contains("cannot be sent between threads safely") || errors.contains("cannot be shared between threads safely"), "{errors}");
 }
+
+/// The operations that take a function, over each collection.
+const FUNCTIONS: &str = r#"import Inlean
+open Inlean
+instantiate Vec String
+instantiate VecDeque UInt64
+instantiate HashMap String UInt64
+instantiate HashSet UInt64
+@[export lengths] def lengths (v : Vec String) (n : Nat) : Nat := v.foldl (fun acc s => acc + s.length + n) 0
+@[export loud] def loud (v : Vec String) : Vec String := (v.filter (·.length > 1)).map (· ++ "!")
+@[export first_long] def firstLong (v : Vec String) : Option String := v.find? (·.length > 1)
+@[export some_long] def someLong (v : Vec String) : Bool := v.any (·.length > 1) && !v.all (·.length > 1)
+@[export bumped] def bumped (d : VecDeque UInt64) (k : UInt64) : VecDeque UInt64 := (d.map (· + k)).filter (· > 3)
+@[export deque_sum] def dequeSum (d : VecDeque UInt64) : UInt64 := d.foldl (· + ·) 0
+@[export deque_tests] def dequeTests (d : VecDeque UInt64) : Bool × Bool := (d.any (· > 3), d.all (· > 3))
+@[export total] def total (m : HashMap String UInt64) : UInt64 := m.fold (fun acc _ x => acc + x) 0
+@[export short] def short (m : HashMap String UInt64) : HashMap String UInt64 := m.filter (fun k _ => k.length < 3)
+@[export map_tests] def mapTests (m : HashMap String UInt64) : Bool × Bool := (m.any (fun _ v => v > 3), m.all (fun _ v => v > 3))
+@[export set_sum] def setSum (s : HashSet UInt64) : UInt64 := s.fold (· + ·) 0
+@[export odd] def odd (s : HashSet UInt64) : HashSet UInt64 := s.filter (· % 2 == 1)
+@[export set_tests] def setTests (s : HashSet UInt64) : Bool × Bool := (s.any (· > 3), s.all (· > 3))
+"#;
+
+/// A fold is generic in its accumulator and lends the collection and the function; `filter`
+/// and `map` take the collection, whose result may be kept for all threads. Each function is
+/// lent.
+#[test]
+fn the_shims_of_operations_that_take_a_function() {
+    let code = code(FUNCTIONS, &Options::default());
+    let foldl = shim(&code, "Inlean.Instances.«Vec String».foldl");
+    assert!(foldl.contains("which runs `::inlean_runtime::collections::vec::foldl`: an operation of inlean's library."), "{foldl}");
+    assert!(foldl.contains("unsafe fn m_l_Inlean_Instances_Vec_x20String_foldl<'a>(x_1: ::inlean_runtime::Obj, x_2: ::inlean_runtime::Obj, x_3: ::inlean_runtime::Obj)"), "{foldl}");
+    assert!(foldl.contains("let f1 = ::core::mem::ManuallyDrop::new(::inlean_runtime::Function::from_raw(x_1));"), "{foldl}");
+    assert!(foldl.contains("::inlean_runtime::collections::vec::foldl(|p0: ::inlean_runtime::Generic<'a>, p1: &::std::string::String| -> ::inlean_runtime::Generic<'a> {"), "{foldl}");
+    assert!(!foldl.contains("returned_by_a_trusted_function"), "{foldl}");
+    let filter = shim(&code, "Inlean.Instances.«Vec String».filter");
+    assert!(filter.contains("returned_by_a_trusted_function::<::std::vec::Vec<::std::string::String>>();"), "{filter}");
+    assert!(filter.contains("::inlean_runtime::collections::vec::filter(a0, |p0: &::std::string::String| -> bool {"), "{filter}");
+    assert!(shim(&code, "Inlean.Instances.«Vec String».map").contains("::inlean_runtime::collections::vec::map(a0, |p0: &::std::string::String| -> ::std::string::String {"));
+    assert!(shim(&code, "Inlean.Instances.«Vec String».find?").contains("::inlean_runtime::collections::vec::find(a0, "));
+    for (decl, function) in [
+        ("Inlean.Instances.«Vec String».any", "vec::any"),
+        ("Inlean.Instances.«Vec String».all", "vec::all"),
+        ("Inlean.Instances.«VecDeque UInt64».foldl", "vec_deque::foldl"),
+        ("Inlean.Instances.«VecDeque UInt64».any", "vec_deque::any"),
+        ("Inlean.Instances.«VecDeque UInt64».all", "vec_deque::all"),
+        ("Inlean.Instances.«VecDeque UInt64».filter", "vec_deque::filter"),
+        ("Inlean.Instances.«VecDeque UInt64».map", "vec_deque::map"),
+        ("Inlean.Instances.«HashMap String UInt64».fold", "hash_map::fold"),
+        ("Inlean.Instances.«HashMap String UInt64».any", "hash_map::any"),
+        ("Inlean.Instances.«HashMap String UInt64».all", "hash_map::all"),
+        ("Inlean.Instances.«HashMap String UInt64».filter", "hash_map::filter"),
+        ("Inlean.Instances.«HashSet UInt64».fold", "hash_set::fold"),
+        ("Inlean.Instances.«HashSet UInt64».any", "hash_set::any"),
+        ("Inlean.Instances.«HashSet UInt64».all", "hash_set::all"),
+        ("Inlean.Instances.«HashSet UInt64».filter", "hash_set::filter"),
+    ] {
+        assert!(shim(&code, decl).contains(&format!("which runs `::inlean_runtime::collections::{function}`")), "{decl}");
+    }
+    // A map's entry is two arguments.
+    let fold = shim(&code, "Inlean.Instances.«HashMap String UInt64».fold");
+    assert!(fold.contains("|p0: ::inlean_runtime::Generic<'a>, p1: &::std::string::String, p2: &u64| -> ::inlean_runtime::Generic<'a> {"), "{fold}");
+    // No export lists the collection: no `toArray`.
+    assert!(!code.contains("toArray`, which runs"), "{code}");
+}
+
+#[test]
+fn the_operations_that_take_a_function_run() {
+    let code = code(FUNCTIONS, &Options::default());
+    support::run(
+        &code,
+        r#"
+        use std::collections::{HashMap, HashSet, VecDeque};
+        let s = |x: &str| x.to_owned();
+        let round = || {
+            let words = vec![s("a"), s("bb"), s(""), s("日本語")];
+            assert_eq!(lengths(&words, 1u8), ::inlean_runtime::Nat::from(10u8));
+            assert_eq!(lengths(Vec::<String>::new(), 1u8), ::inlean_runtime::Nat::from(0u8));
+            assert_eq!(loud(words.clone()), vec![s("bb!"), s("日本語!")]);
+            assert_eq!(first_long(&words), Some(s("bb")));
+            assert_eq!(first_long(vec![s("a")]), None);
+            assert!(some_long(&words));
+            let d: VecDeque<u64> = [1, 2, 3, 4].into_iter().collect();
+            assert_eq!(bumped(d.clone(), 1), [4, 5].into_iter().collect::<VecDeque<_>>());
+            assert_eq!(deque_sum(&d), 10);
+            assert_eq!(deque_tests(&d), (true, false));
+            let m: HashMap<String, u64> = [(s("a"), 1), (s("bbb"), 5), (s("cc"), 7)].into_iter().collect();
+            assert_eq!(total(&m), 13);
+            assert_eq!(short(m.clone()), [(s("a"), 1), (s("cc"), 7)].into_iter().collect::<HashMap<_, _>>());
+            assert_eq!(map_tests(&m), (true, false));
+            let set: HashSet<u64> = (0..100).collect();
+            assert_eq!(set_sum(&set), 4950);
+            assert_eq!(odd(set.clone()), (0..100).filter(|x| x % 2 == 1).collect::<HashSet<_>>());
+            assert_eq!(set_tests(HashSet::new()), (false, true));
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}
+
+/// A declaration of a fold written by hand: generic in the accumulator, it is the operation;
+/// with the function or the order of the parameters fixed otherwise, it is not.
+#[test]
+fn a_fold_written_by_hand() {
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[extern \"Inlean.Vec.Model.foldl\"] def myFold {β : Type} (f : @& (β → String → β)) (init : β) (v : @& Vec String) : β :=\n  \
+                   Inlean.Vec.Model.foldl f init v\n\
+                   @[export k] def k (v : Vec String) : Nat := myFold (fun a s => a + s.length) 0 v";
+    let code = code(snippet, &Options::default());
+    assert!(shim(&code, "myFold").contains("::inlean_runtime::collections::vec::foldl("), "{code}");
+    support::run(&code, "assert_eq!(k(vec![\"ab\".to_owned(), \"c\".to_owned()]), ::inlean_runtime::Nat::from(3u8));");
+    // The function fixed.
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[extern \"Inlean.Vec.Model.foldl\"] def sumLen (init : Nat) (v : @& Vec String) : Nat :=\n  \
+                   Inlean.Vec.Model.foldl (fun a s => a + s.length) init v\n\
+                   @[export k] def k (v : Vec String) : Nat := sumLen 0 v";
+    rejected_exactly(snippet, &Options::default(), &forged("sumLen", "Inlean.Vec.Model.foldl"));
+    // The collection before the start.
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[extern \"Inlean.Vec.Model.foldl\"] def g {β : Type} (f : @& (β → String → β)) (v : @& Vec String) (init : β) : β :=\n  \
+                   Inlean.Vec.Model.foldl f init v\n\
+                   @[export k] def k (v : Vec String) : Nat := g (fun a s => a + s.length) v 0";
+    rejected_exactly(snippet, &Options::default(), &forged("g", "Inlean.Vec.Model.foldl"));
+}
+
+/// The same fold at a fixed accumulator, `Nat`: the declaration is that function applied to its
+/// parameters, and is accepted. It must then compile and run like the generic one. Today the
+/// shim gives the fold's step the accumulator by reference, where `vec::foldl` passes it by
+/// value, and rustc rejects the generated code.
+#[test]
+fn a_fold_written_by_hand_at_a_fixed_accumulator() {
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[extern \"Inlean.Vec.Model.foldl\"] def sumLen (f : @& (Nat → String → Nat)) (init : Nat) (v : @& Vec String) : Nat :=\n  \
+                   Inlean.Vec.Model.foldl f init v\n\
+                   @[export k] def k (v : Vec String) : Nat := sumLen (fun a s => a + s.length) 0 v";
+    let code = code(snippet, &Options::default());
+    support::run(&code, "assert_eq!(k(vec![\"ab\".to_owned(), \"c\".to_owned()]), ::inlean_runtime::Nat::from(3u8));");
+}
+
+/// The order in which a fold over a map or a set sees the entries is the order of `toArray`,
+/// which the model leaves open: a theorem that names it is not proved, by any tactic, while one
+/// that holds for every order is (see `fold_sum` in `tests/collections/lean/functions.lean`).
+#[test]
+fn the_order_of_a_fold_over_a_table_cannot_be_proved() {
+    let prefix = "import Inlean\nopen Inlean\ninstantiate HashSet UInt64\n\
+                  def two : HashSet UInt64 := (({} : HashSet UInt64).insert 1).insert 2\n\
+                  @[export k] def k (x : UInt64) : UInt64 := two.fold (· + ·) x\n";
+    for tactic in ["rfl", "decide", "simp [two]", "native_decide"] {
+        for claim in ["two.fold (fun acc k => acc.push k) #[] = #[1, 2]", "two.fold (fun acc k => acc.push k) #[] = #[2, 1]"] {
+            let snippet = format!("{prefix}theorem listed : {claim} := by {tactic}");
+            let messages = rejection(&snippet, &Options::default());
+            assert!(messages.iter().any(|(line, _)| *line == 6), "{tactic}: {claim}\n{messages:#?}");
+        }
+    }
+}

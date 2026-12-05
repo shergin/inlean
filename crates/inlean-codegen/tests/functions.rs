@@ -1,0 +1,387 @@
+//! Functions as arguments of declarations bound to Rust, through `inlean_codegen::expand` with
+//! real Lean: the closure a shim makes for a Lean function, declarations generic in a type,
+//! that the generated code compiles and runs with Rust functions of the test's own, what rustc
+//! keeps a Rust function from doing with what it is given, and every rejection with its
+//! message.
+
+use inlean_codegen::{expand, Failure, Options};
+
+mod support;
+
+const RT: &str = "::inlean_runtime";
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+fn trusted(list: &[(&str, &str)]) -> Options {
+    Options { trusted: pairs(list), ..Options::default() }
+}
+
+/// The generated code for `snippet`, which must be accepted.
+fn code(snippet: &str, options: &Options) -> String {
+    match expand(snippet, "m", RT, options) {
+        Ok(expansion) => expansion.code,
+        Err(Failure::Rejected(diagnostics)) => panic!("rejected: {diagnostics:#?}"),
+        Err(Failure::Unavailable(e)) => panic!("Lean is not available: {e}"),
+    }
+}
+
+/// Checks that some message for `snippet` is exactly `expected`, at line `line`.
+fn rejected_exactly(snippet: &str, options: &Options, line: u32, expected: &str) {
+    match expand(snippet, "m", RT, options) {
+        Ok(expansion) => panic!("accepted:\n{snippet}\n---\n{}", expansion.code),
+        Err(Failure::Rejected(diagnostics)) => assert!(
+            diagnostics.iter().any(|d| d.line == line && d.message == expected),
+            "{snippet}\nexpected at line {line}: {expected:?}\nin {:#?}",
+            diagnostics.iter().map(|d| (d.line, &d.message)).collect::<Vec<_>>()
+        ),
+        Err(Failure::Unavailable(e)) => panic!("Lean is not available: {e}"),
+    }
+}
+
+/// The text of the shim of `decl`: from its doc line to the end of the function.
+fn shim<'a>(code: &'a str, decl: &str) -> &'a str {
+    let start = code.find(&format!("#[doc = \" `{decl}`, which runs")).unwrap_or_else(|| panic!("no shim for {decl} in:\n{code}"));
+    let end = code[start..].find("\n}\n").unwrap() + start;
+    &code[start..end]
+}
+
+const SUPPORTED: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a \
+                         multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, \
+                         Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, the collections of `import \
+                         Inlean`, and Array, List, Option, Except and pairs of these";
+
+/// Bound declarations that take functions of several shapes, and some generic in a type.
+const SHAPES: &str = r#"
+structure Point where
+  x : UInt64
+  y : String
+
+@[extern "twice"] def twice (f : UInt64 → UInt64) (x : UInt64) : UInt64 := f (f x)
+@[extern "count"] def count (p : @& (String → Bool)) (xs : @& Array String) : Nat := (xs.filter p).size
+@[extern "join"] def join (f : String → Nat → String) (s : String) (n : Nat) : String := f s n
+@[extern "attempt"] def attempt (f : Nat → Except String Nat) (n : Nat) : Option Nat :=
+  match f n with
+  | .ok m => some m
+  | .error _ => none
+@[extern "halve"] def halve (f : Float → Float) (x : Float) : Float := f x / 2
+@[extern "move"] def move (f : Point → Point) (p : Point) : Point := f p
+@[extern "iterate"] def iterate {β : Type} (f : β → Nat → β) (init : β) (n : Nat) : β :=
+  (List.range n).foldl f init
+@[extern "same"] def same {α : Type} (a : @& α) : α := a
+@[extern "swap"] def swap {α β : Type} (p : α × β) : β × α := (p.2, p.1)
+@[extern "wrap"] def wrap {α : Type} (a : α) : Option (Array α) := some #[a, a]
+
+@[export k_twice] def kTwice (x k : UInt64) : UInt64 := twice (· + k) x
+@[export k_count] def kCount (xs : Array String) (n : Nat) : Nat := count (·.length == n) xs
+@[export k_join] def kJoin (s : String) (n : Nat) : String := join (fun s n => s ++ toString n) s n
+@[export k_attempt] def kAttempt (n limit : Nat) : Option Nat :=
+  attempt (fun m => if m < limit then .ok (m * 2) else .error s!"{m}") n
+@[export k_halve] def kHalve (x : Float) : Float := halve (· + 1) x
+@[export k_move] def kMove (p : Point) (d : UInt64) : Point := move (fun q => { q with x := q.x + d, y := q.y ++ "'" }) p
+@[export k_iterate] def kIterate (n : Nat) (sep : String) : String := iterate (fun s i => s ++ sep ++ toString i) "" n
+@[export k_iterate_nat] def kIterateNat (n : Nat) : Nat := iterate (fun acc i => acc * 1000000007 + i) 1 n
+@[export k_iterate_point] def kIterateNat_point (n : Nat) : Point := iterate (fun p i => { p with x := p.x + i.toUInt64 }) ⟨0, "p"⟩ n
+@[export k_same] def kSame (s : String) : String := same s
+@[export k_swap] def kSwap (n : UInt64) (s : String) : String × UInt64 := swap (n, s)
+@[export k_wrap] def kWrap (s : String) : Option (Array String) := wrap s
+"#;
+
+fn shapes_options() -> Options {
+    trusted(&[
+        ("twice", "crate::twice"),
+        ("count", "crate::count"),
+        ("join", "crate::join"),
+        ("attempt", "crate::attempt"),
+        ("halve", "crate::halve"),
+        ("move", "crate::move_point"),
+        ("iterate", "crate::iterate"),
+        ("same", "crate::same"),
+        ("swap", "crate::swap"),
+        ("wrap", "crate::wrap"),
+    ])
+}
+
+/// A function Lean gives up is released after the call; one it lends stays Lean's. The Rust
+/// function gets a closure that takes each argument by reference, except one of a type the
+/// declaration is generic in, which is the Lean value and moves. A declaration generic in a
+/// type has a lifetime for the values of it.
+#[test]
+fn the_shims_of_functions() {
+    let code = code(SHAPES, &shapes_options());
+    let twice = shim(&code, "twice");
+    assert!(twice.contains("unsafe fn m_l_twice(x_0: ::inlean_runtime::Obj, x_1: u64) -> u64 {"), "{twice}");
+    assert!(twice.contains("let f0 = ::inlean_runtime::Function::from_raw(x_0);"), "{twice}");
+    assert!(twice.contains("crate::twice(|p0: &u64| -> u64 {"), "{twice}");
+    assert!(twice.contains("f0.call(&[<::inlean_runtime::codec::UInt64 as ::inlean_runtime::Codec>::to_lean(p0).into_object()])"), "{twice}");
+    let count = shim(&code, "count");
+    assert!(count.contains("let f0 = ::core::mem::ManuallyDrop::new(::inlean_runtime::Function::from_raw(x_0));"), "{count}");
+    assert!(count.contains("|p0: &::std::string::String| -> bool {"), "{count}");
+    let join = shim(&code, "join");
+    assert!(join.contains("|p0: &::std::string::String, p1: &::inlean_runtime::Nat| -> ::std::string::String {"), "{join}");
+    let attempt = shim(&code, "attempt");
+    assert!(attempt.contains("-> ::core::result::Result<::inlean_runtime::Nat, ::std::string::String> {"), "{attempt}");
+    let iterate = shim(&code, "iterate");
+    assert!(iterate.contains("unsafe fn m_l_iterate<'a>("), "{iterate}");
+    assert!(
+        iterate.contains("|p0: ::inlean_runtime::Generic<'a>, p1: &::inlean_runtime::Nat| -> ::inlean_runtime::Generic<'a> {"),
+        "{iterate}"
+    );
+    assert!(iterate.contains("p0.into_raw()"), "{iterate}");
+    // No parameter for the type: Lean passes nothing for it.
+    assert!(!iterate.contains("x_0"), "{iterate}");
+    let swap = shim(&code, "swap");
+    assert!(swap.contains("::inlean_runtime::codec::Prod<::inlean_runtime::codec::Generic<'a>, ::inlean_runtime::codec::Generic<'a>>"), "{swap}");
+    let same = shim(&code, "same");
+    assert!(same.contains("::inlean_runtime::codec::Generic<'a> as ::inlean_runtime::Codec>::lend(&l1, |a1| crate::same(a1))"), "{same}");
+    // A declaration with no type parameter has no lifetime.
+    assert!(!shim(&code, "count").contains("<'a>"), "{code}");
+}
+
+const RUST: &str = r#"
+use ::inlean_runtime::{Generic, Nat};
+pub fn twice(mut f: impl FnMut(&u64) -> u64, x: u64) -> u64 { let y = f(&x); f(&y) }
+pub fn count(mut p: impl FnMut(&String) -> bool, xs: &Vec<String>) -> Nat { Nat::from(xs.iter().filter(|x| p(x)).count() as u64) }
+pub fn join(mut f: impl FnMut(&String, &Nat) -> String, s: String, n: Nat) -> String { f(&s, &n) }
+pub fn attempt(mut f: impl FnMut(&Nat) -> Result<Nat, String>, n: Nat) -> Option<Nat> { f(&n).ok() }
+pub fn halve(mut f: impl FnMut(&f64) -> f64, x: f64) -> f64 { f(&x) / 2.0 }
+pub fn move_point(mut f: impl FnMut(&Point) -> Point, p: Point) -> Point { f(&p) }
+pub fn iterate<B>(mut f: impl FnMut(B, &Nat) -> B, init: B, n: Nat) -> B {
+    let n = u64::try_from(&n).expect("small");
+    (0..n).fold(init, |acc, i| f(acc, &Nat::from(i)))
+}
+pub fn same<A: Clone>(a: &A) -> A { a.clone() }
+pub fn swap<A, B>(p: (A, B)) -> (B, A) { (p.1, p.0) }
+pub fn wrap<A: Clone>(a: A) -> Option<Vec<A>> { Some(vec![a.clone(), a]) }
+"#;
+
+/// The code compiles against the runtime and runs: a function called no times, once, twice and
+/// many times, one that captures arguments of the export, results of several types, and generic
+/// declarations at a string, a big number and a structure. Nothing is left behind.
+#[test]
+fn the_generated_code_runs() {
+    let code = code(SHAPES, &shapes_options());
+    let program = format!("{RUST}\n{code}");
+    support::run(
+        &program,
+        r#"
+        use ::inlean_runtime::Nat;
+        let round = || {
+        assert_eq!(k_twice(1, 20), 41);
+        assert_eq!(k_twice(u64::MAX, 1), 1);
+        let words: Vec<String> = ["a", "bb", "cc", "ddd", "日本"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(k_count(words.clone(), 2u8), Nat::from(3u8));
+        assert_eq!(k_count(Vec::<String>::new(), 2u8), Nat::from(0u8));
+        assert_eq!(k_join("x", Nat::from(u128::MAX)), "x340282366920938463463374607431768211455");
+        assert_eq!(k_attempt(5u8, 10u8), Some(Nat::from(10u8)));
+        assert_eq!(k_attempt(15u8, 10u8), None);
+        assert_eq!(k_halve(3.0), 2.0);
+        assert_eq!(k_move(Point { x: 1, y: "p".into() }, 4), Point { x: 5, y: "p'".into() });
+        assert_eq!(k_iterate(0u8, ","), "");
+        assert_eq!(k_iterate(3u8, ","), ",0,1,2");
+        let expected = (0..1000u64).fold(String::new(), |s, i| format!("{s};{i}"));
+        assert_eq!(k_iterate(1000u16, ";"), expected);
+        let p = 1_000_000_007u128;
+        assert_eq!(k_iterate_nat(3u8), Nat::from(((p + 0) * p + 1) * p + 2));
+        assert_eq!(k_iterate_point(4u8), Point { x: 6, y: "p".into() });
+        assert_eq!(k_same("same"), "same");
+        assert_eq!(k_swap(7, "s"), ("s".to_owned(), 7));
+        assert_eq!(k_wrap("w"), Some(vec!["w".to_owned(), "w".to_owned()]));
+        };
+        // The first round makes the constants that the block's closures are.
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}
+
+/// What a Rust function cannot do with what it is given: keep the closure past the call, send
+/// it to another thread, or keep a value of a type the declaration is generic in.
+#[test]
+fn what_a_rust_function_cannot_keep() {
+    let snippet = "@[extern \"f\"] def f (g : Nat → Nat) (n : Nat) : Nat := g n\n\
+                   @[extern \"h\"] def h {β : Type} (b : β) : β := b\n\
+                   @[export k] def k (n : Nat) : Nat := f (· + n) n + h n";
+    let generated = code(snippet, &trusted(&[("f", "crate::f"), ("h", "crate::h")]));
+    let h = "pub fn h<B>(b: B) -> B { b }\n";
+    let main = "let _ = k(1u8);";
+    let f_spawns = "pub fn f(mut g: impl FnMut(&Nat) -> Nat, n: Nat) -> Nat { \
+                    std::thread::scope(|s| s.spawn(move || g(&n)).join().unwrap()) }\n";
+    let errors = support::compile_errors(&format!("use ::inlean_runtime::Nat;\n{f_spawns}{h}{generated}"), main);
+    assert!(errors.contains("cannot be sent between threads safely") || errors.contains("cannot be shared between threads safely"), "{errors}");
+    let f_keeps = "pub fn f(g: impl FnMut(&Nat) -> Nat + 'static, n: Nat) -> Nat { \
+                   let mut g: Box<dyn FnMut(&Nat) -> Nat> = Box::new(g); g(&n) }\n";
+    let errors = support::compile_errors(&format!("use ::inlean_runtime::Nat;\n{f_keeps}{h}{generated}"), main);
+    assert!(errors.contains("closure may outlive the current function, but it borrows `f0`"), "{errors}");
+    let f = "pub fn f(mut g: impl FnMut(&Nat) -> Nat, n: Nat) -> Nat { g(&n) }\n";
+    let h_keeps = "pub fn h<B: 'static>(b: B) -> B { b }\n";
+    let errors = support::compile_errors(&format!("use ::inlean_runtime::Nat;\n{f}{h_keeps}{generated}"), main);
+    assert!(errors.contains("lifetime may not live long enough") || errors.contains("may not live long enough"), "{errors}");
+    let h_sends = "pub fn h<B: Send>(b: B) -> B { b }\n";
+    let errors = support::compile_errors(&format!("use ::inlean_runtime::Nat;\n{f}{h_sends}{generated}"), main);
+    assert!(errors.contains("cannot be sent between threads safely"), "{errors}");
+}
+
+/// Two type parameters are two Rust types: a Rust function that takes them as one type does
+/// not compile. Here `pick` returns its second argument, a `UInt64`, where Lean expects the
+/// first, a `String`.
+#[test]
+fn two_type_parameters_are_two_rust_types() {
+    let snippet = "@[extern \"pick\"] def pick {α β : Type} (a : α) (b : β) : α := a\n\
+                   @[export k] def k (s : String) (n : UInt64) : String := pick s n";
+    let generated = code(snippet, &trusted(&[("pick", "crate::pick")]));
+    let program = format!("pub fn pick<A>(_a: A, b: A) -> A {{ b }}\n{generated}");
+    let errors = support::compile_errors(&program, "assert_eq!(k(\"hello\", 7), \"hello\");");
+    assert!(errors.contains("mismatched types"), "{errors}");
+}
+
+/// A Rust value that a callback receives goes into Lean, which can keep it in a constant that
+/// every thread reads, as it can keep a value a trusted function returns. So its type must be
+/// `Sync` too. Here `c` is such a constant, and `Tok` holds an `Rc`.
+#[test]
+fn what_a_callback_receives_must_be_sync() {
+    let snippet = "opaque Tok : Type\n\
+                   @[extern \"f\"] def f {β : Type} (g : β → Tok → β) (b : β) : β := b\n\
+                   def c : Option Tok := f (fun _ t => some t) none\n\
+                   @[export k] def k (n : Nat) : Nat := if c.isSome then n else n + 1";
+    let options = Options { trusted: pairs(&[("f", "crate::f")]), opaque: pairs(&[("Tok", "crate::Tok")]), ..Options::default() };
+    let generated = code(snippet, &options);
+    let program = format!(
+        "#[derive(Clone)]\npub struct Tok(std::rc::Rc<u8>);\n\
+         pub fn f<B>(mut g: impl FnMut(B, &Tok) -> B, b: B) -> B {{ g(b, &Tok(std::rc::Rc::new(1))) }}\n{generated}"
+    );
+    let errors = support::compile_errors(&program, "let _ = k(1u8);");
+    assert!(errors.contains("`Rc<u8>` cannot be shared between threads safely"), "{errors}");
+}
+
+/// What is wrong with a function a bound declaration takes, or with a type it is generic in.
+#[test]
+fn functions_that_are_rejected() {
+    let options = trusted(&[("f", "crate::f")]);
+    let reaches = |what: &str| format!("`k` reaches `f`, which {what}");
+    let cases = [
+        (
+            "@[extern \"f\"] def f (g : (Nat → Nat) → Nat) : Nat := g id\n@[export k] def k (n : Nat) : Nat := f (fun h => h n)",
+            2,
+            reaches(&format!("takes `g : (Nat → Nat) → Nat`, a function over a type that cannot cross into Rust yet (supported: {SUPPORTED})")),
+        ),
+        (
+            "@[extern \"f\"] def f (g : Unit → Nat) : Nat := g ()\n@[export k] def k (n : Nat) : Nat := f (fun _ => n)",
+            2,
+            reaches(&format!("takes `g : Unit → Nat`, a function over a type that cannot cross into Rust yet (supported: {SUPPORTED})")),
+        ),
+        (
+            "@[extern \"f\"] def f (g : Nat → True → Nat) : Nat := g 1 trivial\n@[export k] def k (n : Nat) : Nat := f (fun m _ => m + n)",
+            2,
+            reaches(&format!("takes `g : Nat → True → Nat`, a function over a type that cannot cross into Rust yet (supported: {SUPPORTED})")),
+        ),
+        (
+            "@[extern \"f\"] def f (g : Nat → IO Unit) : Nat := 0\n@[export k] def k (n : Nat) : Nat := f (fun _ => pure ())",
+            2,
+            reaches(&format!("takes `g : Nat → IO Unit`, a function that returns a type that cannot cross into Rust yet (supported: {SUPPORTED})")),
+        ),
+        (
+            "@[extern \"f\"] def f (g : (n : Nat) → Fin (n+1)) : Nat := (g 3).val\n@[export k] def k (n : Nat) : Nat := f (fun m => ⟨0, by omega⟩)",
+            2,
+            reaches("takes `g : (n : Nat) → Fin (n + 1)`, a function whose type depends on its argument, which has no Rust type"),
+        ),
+        (
+            "@[extern \"f\"] def f (g : {γ : Type} → γ → γ) : Nat := g 1\n@[export k] def k (n : Nat) : Nat := f (fun x => x)",
+            2,
+            reaches("takes `g : {γ : Type} → γ → γ`, a function whose type depends on its argument, which has no Rust type"),
+        ),
+        (
+            "def Pred := Nat → Bool\n@[extern \"f\"] def f (g : Pred) : Bool := g 1\n@[export k] def k (n : Nat) : Bool := f (fun m => m == n)",
+            3,
+            reaches(&format!("takes `g : Pred`, a type that cannot cross into Rust yet (supported: {SUPPORTED})")),
+        ),
+        (
+            "@[extern \"f\"] def f {α : Type} [Inhabited α] (a : α) : α := a\n@[export k] def k (n : UInt64) : UInt64 := f n",
+            2,
+            reaches(&format!("takes `inst : Inhabited α`, a type that cannot cross into Rust yet (supported: {SUPPORTED})")),
+        ),
+    ];
+    for (snippet, line, expected) in cases {
+        rejected_exactly(snippet, &options, line, &expected);
+    }
+    // An exported function still takes no function: a Rust caller has no Lean function to pass.
+    rejected_exactly(
+        "@[export k] def k (g : Nat → Nat) : Nat := g 1",
+        &Options::default(),
+        1,
+        &format!("`k` takes `g : Nat → Nat`, a type that cannot cross into Rust yet (supported: {SUPPORTED})"),
+    );
+    // Nor is it generic.
+    rejected_exactly(
+        "@[export k] def k {α : Type} (a : α) : α := a",
+        &Options::default(),
+        1,
+        "`k` is polymorphic (`α : Type`); export it at concrete types",
+    );
+}
+
+/// A collection of a type the declaration is generic in has no Rust type, wherever it is.
+#[test]
+fn a_type_parameter_inside_a_collection_is_rejected() {
+    let options = trusted(&[("f", "crate::f")]);
+    let reason = "a `Vec` of a type the declaration is generic in has no Rust type; \
+                  a declaration bound to Rust takes a collection at the types it was instantiated at";
+    let prefix = "import Inlean\nopen Inlean\ninstantiate Vec UInt64\n";
+    let cases = [
+        (
+            "@[extern \"f\"] def f {α : Type} (v : @& Vec α) : Nat := v.items.size\n@[export k] def k (v : Vec UInt64) : Nat := f v",
+            format!("`k` reaches `f`, which takes `v : Inlean.Vec α`, but {reason}"),
+        ),
+        (
+            "@[extern \"f\"] def f {α : Type} (a : α) : Vec α := ⟨#[a]⟩\n@[export k] def k (n : UInt64) : Vec UInt64 := f n",
+            format!("`k` reaches `f`, which returns `Inlean.Vec α`, but {reason}"),
+        ),
+        (
+            "@[extern \"f\"] def f {α : Type} (g : Vec α → Nat) (a : α) : Nat := g ⟨#[a]⟩\n\
+             @[export k] def k (n : UInt64) : Nat := f (fun v => v.size) n",
+            format!("`k` reaches `f`, which takes `g : Inlean.Vec α → Nat`, a function whose argument is one that {reason}"),
+        ),
+        (
+            "@[extern \"f\"] def f {α : Type} (g : α → Vec α) (a : α) : Nat := (g a).items.size\n\
+             @[export k] def k (n : UInt64) : Nat := f (fun x => ({} : Vec UInt64).push x) n",
+            format!("`k` reaches `f`, which takes `g : α → Inlean.Vec α`, a function whose result is one that {reason}"),
+        ),
+    ];
+    for (snippet, expected) in cases {
+        rejected_exactly(&format!("{prefix}{snippet}"), &options, 5, &expected);
+    }
+    // A model function of the library at a type the declaration is generic in, likewise.
+    rejected_exactly(
+        &format!("{prefix}@[extern \"Inlean.Vec.Model.ofArray\"] def mk {{α : Type}} (a : Array α) : Vec α := Inlean.Vec.Model.ofArray a\n\
+                  @[export k] def k (n : UInt64) : Vec UInt64 := mk #[n]"),
+        &Options::default(),
+        5,
+        &format!("`k` reaches `mk`, which returns `Inlean.Vec α`, but {reason}"),
+    );
+}
+
+/// A type parameter written out, one of any universe, and one that may be a proposition: Lean
+/// passes nothing for any of them, and the value is the Lean object.
+#[test]
+fn type_parameters_of_every_kind() {
+    let snippet = "universe u\n\
+                   @[extern \"f\"] def f (α : Type) (a : α) : α := a\n\
+                   @[extern \"g\"] def g {α : Type u} (a : α) : α := a\n\
+                   @[extern \"h\"] def h {α : Sort u} (a : α) : α := a\n\
+                   @[export k] def k (n : UInt64) (s : String) : UInt64 × String := (f UInt64 n, g (h s))";
+    let generated = code(snippet, &trusted(&[("f", "crate::f"), ("g", "crate::f"), ("h", "crate::f")]));
+    for decl in ["f", "g", "h"] {
+        assert!(shim(&generated, decl).contains("<'a>"), "{generated}");
+    }
+    support::run(
+        &format!("pub fn f<A>(a: A) -> A {{ a }}\n{generated}"),
+        r#"
+        let live = ::inlean_runtime::live_objects();
+        assert_eq!(k(u64::MAX, "s"), (u64::MAX, "s".to_owned()));
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}

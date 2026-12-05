@@ -90,6 +90,12 @@ publish = false
 "BigCounter.zero" = "crate::BigCounter::zero"
 "BigCounter.add" = "crate::BigCounter::add"
 "BigCounter.value" = "crate::BigCounter::value"
+"applyTwice" = "crate::apply_twice"
+"countWhere" = "crate::count_where"
+"iterate" = "crate::iterate"
+"both" = "crate::both"
+"tryAll" = "crate::try_all"
+"swap" = "crate::swap"
 # No block of this crate declares it: an entry that no export reaches is ignored.
 "unused" = "crate::does_not_exist"
 

@@ -80,6 +80,20 @@ pub fn map_address(map: &std::collections::HashMap<String, u64>) -> u64 {
     std::ptr::from_ref(map) as usize as u64
 }
 
+/// The message `boom` panics with.
+pub const BOOM: &str = "boom at 13";
+
+/// The Rust function behind `boom`, whose model is `true`: it panics at 13.
+pub fn boom(x: u64) -> bool {
+    assert!(x != 13, "{BOOM}");
+    true
+}
+
+/// The operations that take a function: the block of `lean/functions.lean`.
+pub mod functions {
+    inlean::lean_file!("lean/functions.lean");
+}
+
 /// Collections held in `Arc`s: the blocks of `lean/arc.lean`.
 pub mod arc {
     inlean::lean_file!("lean/arc.lean");
