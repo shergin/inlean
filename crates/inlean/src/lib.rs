@@ -42,7 +42,7 @@
 //! [collections]: https://github.com/shergin/inlean/blob/main/docs/guide/collections.md
 
 pub use inlean_macros::{lean, lean_file};
-pub use inlean_runtime::{Int, Nat, ParseIntError, ParseNatError, Pass, Primitive, TooLarge};
+pub use inlean_runtime::{Generic, Int, Nat, ParseIntError, ParseNatError, Pass, Primitive, TooLarge};
 
 /// The runtime that generated code calls. Not a public API.
 #[doc(hidden)]
