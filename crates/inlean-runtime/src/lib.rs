@@ -24,6 +24,7 @@ pub mod sarray;
 pub mod scalar;
 pub mod string;
 mod types;
+pub mod uint;
 
 pub use object::*;
 pub use codec::{Bridge, Codec};
@@ -42,6 +43,10 @@ pub fn resolve(c_symbol: &str) -> Option<String> {
     }
     if let Some(name) = c_symbol.strip_prefix("inlean_map_") {
         return map::OPS.contains(&name).then(|| format!("map::{name}"));
+    }
+    if let Some(name) = c_symbol.strip_prefix("inlean_uint_") {
+        // `mod` is a keyword in Rust.
+        return uint::OPS.contains(&name).then(|| format!("uint::{}", if name == "mod" { "mod_" } else { name }));
     }
     let name = c_symbol.strip_prefix("lean_")?;
     [("nat", nat::OPS), ("string", string::OPS), ("array", array::OPS), ("misc", misc::OPS), ("int", int::OPS), ("sarray", sarray::OPS)]

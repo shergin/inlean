@@ -115,7 +115,7 @@ fn bridge<'a>(ty: &LeanTy, module: &'a Module) -> Option<&'a str> {
     module.bridges.iter().find(|(lean, _)| *lean == name).map(|(_, path)| path.as_str())
 }
 
-/// The Rust type of a `BitVec` of this width: an unsigned integer of the same size, or
+/// The Rust type of a `BitVec` or an `Inlean.UInt` of this width: an unsigned integer of the same size, or
 /// 64-bit limbs. Other widths would leave bits that no bit vector has.
 fn word(width: &LeanTy) -> Option<String> {
     match width {
@@ -177,7 +177,7 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
             })
         }
         ("Unit" | "PUnit", 0) => plain("()".to_owned()),
-        ("BitVec", 1) => {
+        ("BitVec" | "Inlean.UInt", 1) => {
             let word = word(args.first()?)?;
             Some(Mapping { codec: format!("{rt}::codec::BitVec<{word}>"), rust: word })
         }
@@ -292,7 +292,7 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
         }
         ("Std.HashMap", _) | ("Std.HashSet", _) => converted(format!("&{rust}"), Ty::Obj, by_codec("{}")),
         ("Inlean.Map", 2) => converted(format!("&{rust}"), Ty::TObj, by_codec("{}")),
-        ("BitVec", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
+        ("BitVec" | "Inlean.UInt", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
         ("Option", 1) => converted(rust.clone(), Ty::TObj, by_codec("&{}")),
         ("Prod", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
         ("Except", 2) => converted(rust.clone(), Ty::Obj, by_codec("&{}")),
@@ -305,7 +305,7 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these";
+                               BitVec and Inlean.UInt of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
