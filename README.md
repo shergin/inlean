@@ -32,8 +32,9 @@ user gets and decide trade-offs; the design, status and limits are described in 
 
 ## Using it and building
 
-The crate is not on crates.io. Depend on it from git or by path: `inlean = { git = "https://github.com/shergin/inlean" }`. It needs Rust 1.88 or later
-and a macOS or Linux build host, x86-64 or ARM64. Only macOS ARM64 has been run so far.
+Add it from crates.io with `cargo add inlean`, or with `inlean = "0.1"` under `[dependencies]`
+in `Cargo.toml`. It needs Rust 1.88 or later and a macOS or Linux build host, x86-64 or ARM64.
+CI tests it on macOS ARM64 and Linux x86-64; macOS x86-64 and Linux ARM64 have not been run.
 
 Lean is needed by the author of a block, not by everyone who builds it: a crate that commits
 its results (see [Committed results](#committed-results)) builds with no Lean at all. The

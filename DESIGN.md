@@ -1,9 +1,9 @@
 # inlean: inline Lean 4 in Rust, compiled to Rust
 
-The name is `inlean`, free on crates.io as of 2026-12-03. This document is the original brief
-reshaped by a research spike and a working prototype. Everything stated as fact here was checked
-against Lean 4.36.0 and rustc 1.88 / 1.100 on macOS ARM64; the section "Checked facts" lists the
-measurements.
+The crate is `inlean` on crates.io. This document is the original brief reshaped by a research
+spike and a working prototype. Everything stated as fact here was checked against Lean 4.36.0
+and rustc 1.88 / 1.100 on macOS ARM64 unless another platform is named; the section "Checked
+facts" lists the measurements.
 
 ```rust
 inlean::lean! {
@@ -40,9 +40,11 @@ Works today, end to end:
 
 - The toolchain is found (`INLEAN_LEAN_TOOLCHAIN`, elan) or downloaded, checksum-verified and
   pruned, by the macro and only when a block has to run Lean. A fresh project with only this
-  crate as a dependency and no Lean installed built and ran the example on macOS ARM64 in
-  66 s, measured when a build script still did the download. Linux and x86-64 use the same
-  code but have not been run.
+  crate as a dependency and no Lean installed built and ran the example on macOS ARM64 in 66 s,
+  measured when a build script still did the download. On the Linux x86-64 CI runner the
+  download and unpacking take about 30 s.
+- CI runs the full test suite on macOS ARM64 (macos-26) and Linux x86-64 (ubuntu-24.04), with
+  Rust stable and 1.88, and all of it passes. macOS x86-64 and Linux ARM64 have not been run.
 
 - Its own object runtime: reference-counted objects, structures and inductive types,
   closures, lazily initialized constants, arbitrary-precision `Nat` and `Int`, strings and
@@ -443,9 +445,9 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 1. Scalar functions end to end, error mapping, cache. **Done.**
 2. Theorems checked, trust policy. **Done.**
 3. Toolchain download and pruning, done by the macro and only for a block that needs Lean.
-   **Done on macOS ARM64**, where the download was run when a build script still did it; to run
-   on Linux and x86-64. Then the `trust-compiler` opt-in, and warnings through rustc instead of
-   stderr.
+   **Done** on macOS ARM64, where the download was run when a build script still did it, and on
+   Linux x86-64, where CI runs it. macOS x86-64 and Linux ARM64 have not been run. Then the
+   `trust-compiler` opt-in, and warnings through rustc instead of stderr.
 4. Committed results: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI. **Done.**
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
