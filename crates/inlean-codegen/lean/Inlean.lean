@@ -361,7 +361,12 @@ instance : Nonempty Shape := ShapePointed.property
 /-- The shape of a table that an instantiation's `empty` makes. -/
 noncomputable opaque Shape.initial : Shape
 
-/-- The shape of a table after a change to it, which `step` says all about. -/
+/--
+The shape of a table after a change to it, which `step` says all about. Each kind of table has
+a type of its own for its steps, so that two tables of different kinds never have one shape,
+whatever was done to them: a set of pairs hashes a pair where a map hashes its key, and lists
+the same entries in another order.
+-/
 noncomputable opaque Shape.next {α : Type} (shape : Shape) (step : α) : Shape
 
 instance {α : Type} (entries : List α) : Nonempty { listed : List α // listed.Perm entries } :=
@@ -383,13 +388,19 @@ structure HashMap (K V : Type) [BEq K] [Hashable K] where
   /-- What the order of `toArray`, `keys` and `values` depends on. -/
   shape : Shape
 
+/-- A change to a `HashMap K V`, as far as its shape goes. -/
+inductive HashMap.Step (K V : Type) where
+  | insert (k : K) (v : V)
+  | erase (k : K)
+  | filter (p : K → V → Bool)
+
 namespace HashMap.Model
 variable {K V : Type} [BEq K] [Hashable K]
 noncomputable def empty [LawfulBEq K] : HashMap K V := ⟨{}, Shape.initial⟩
 noncomputable def insert [LawfulBEq K] (m : HashMap K V) (k : K) (v : V) : HashMap K V :=
-  ⟨m.content.insert k v, m.shape.next (0, k, v)⟩
+  ⟨m.content.insert k v, m.shape.next (HashMap.Step.insert k v)⟩
 noncomputable def erase [LawfulBEq K] (m : HashMap K V) (k : K) : HashMap K V :=
-  ⟨m.content.erase k, m.shape.next (1, k)⟩
+  ⟨m.content.erase k, m.shape.next (HashMap.Step.erase k : HashMap.Step K V)⟩
 noncomputable def get? [LawfulBEq K] (m : HashMap K V) (k : K) : Option V := m.content[k]?
 noncomputable def getD [LawfulBEq K] (m : HashMap K V) (k : K) (fallback : V) : V := (m.content[k]?).getD fallback
 noncomputable def contains [LawfulBEq K] (m : HashMap K V) (k : K) : Bool := m.content.contains k
@@ -405,7 +416,7 @@ noncomputable def any [LawfulBEq K] (m : HashMap K V) (p : K → V → Bool) : B
 noncomputable def all [LawfulBEq K] (m : HashMap K V) (p : K → V → Bool) : Bool :=
   m.content.toList.all fun entry => p entry.1 entry.2
 noncomputable def filter [LawfulBEq K] (m : HashMap K V) (p : K → V → Bool) : HashMap K V :=
-  ⟨m.content.filter p, m.shape.next (2, p)⟩
+  ⟨m.content.filter p, m.shape.next (HashMap.Step.filter p)⟩
 end HashMap.Model
 
 /--
@@ -546,13 +557,19 @@ structure HashSet (K : Type) [BEq K] [Hashable K] where
   /-- What the order of `toArray` depends on. -/
   shape : Shape
 
+/-- A change to a `HashSet K`, as far as its shape goes. -/
+inductive HashSet.Step (K : Type) where
+  | insert (k : K)
+  | erase (k : K)
+  | filter (p : K → Bool)
+
 namespace HashSet.Model
 variable {K : Type} [BEq K] [Hashable K]
 noncomputable def empty [LawfulBEq K] : HashSet K := ⟨{}, Shape.initial⟩
 noncomputable def insert [LawfulBEq K] (s : HashSet K) (k : K) : HashSet K :=
-  ⟨s.content.insert k, s.shape.next (0, k)⟩
+  ⟨s.content.insert k, s.shape.next (HashSet.Step.insert k)⟩
 noncomputable def erase [LawfulBEq K] (s : HashSet K) (k : K) : HashSet K :=
-  ⟨s.content.erase k, s.shape.next (1, k)⟩
+  ⟨s.content.erase k, s.shape.next (HashSet.Step.erase k)⟩
 noncomputable def contains [LawfulBEq K] (s : HashSet K) (k : K) : Bool := s.content.contains k
 noncomputable def size [LawfulBEq K] (s : HashSet K) : Nat := s.content.size
 noncomputable def toArray [LawfulBEq K] (s : HashSet K) : Array K := (s.shape.order s.content.toList).val.toArray
@@ -560,7 +577,7 @@ noncomputable def fold [LawfulBEq K] {β : Type} (f : β → K → β) (init : �
 noncomputable def any [LawfulBEq K] (s : HashSet K) (p : K → Bool) : Bool := s.content.toList.any p
 noncomputable def all [LawfulBEq K] (s : HashSet K) (p : K → Bool) : Bool := s.content.toList.all p
 noncomputable def filter [LawfulBEq K] (s : HashSet K) (p : K → Bool) : HashSet K :=
-  ⟨s.content.filter p, s.shape.next (2, p)⟩
+  ⟨s.content.filter p, s.shape.next (HashSet.Step.filter p)⟩
 end HashSet.Model
 
 /--
