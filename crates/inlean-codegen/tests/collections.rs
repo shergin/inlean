@@ -750,18 +750,61 @@ fn a_fold_written_by_hand() {
     rejected_exactly(snippet, &Options::default(), &forged("g", "Inlean.Vec.Model.foldl"));
 }
 
-/// The same fold at a fixed accumulator, `Nat`: the declaration is that function applied to its
-/// parameters, and is accepted. It must then compile and run like the generic one. Today the
-/// shim gives the fold's step the accumulator by reference, where `vec::foldl` passes it by
-/// value, and rustc rejects the generated code.
+/// A fold bound by hand at a fixed type to accumulate, `Nat`: the Rust function is generic in
+/// that type and gives the step a value of it by value, which the shim does only for a type
+/// the declaration is generic in. So the declaration is rejected by name, for each collection;
+/// the same declaration generic in `β` is accepted and runs (`a_fold_written_by_hand`).
 #[test]
 fn a_fold_written_by_hand_at_a_fixed_accumulator() {
-    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
-                   @[extern \"Inlean.Vec.Model.foldl\"] def sumLen (f : @& (Nat → String → Nat)) (init : Nat) (v : @& Vec String) : Nat :=\n  \
-                   Inlean.Vec.Model.foldl f init v\n\
-                   @[export k] def k (v : Vec String) : Nat := sumLen (fun a s => a + s.length) 0 v";
-    let code = code(snippet, &Options::default());
-    support::run(&code, "assert_eq!(k(vec![\"ab\".to_owned(), \"c\".to_owned()]), ::inlean_runtime::Nat::from(3u8));");
+    let cases = [
+        ("Vec String", "Vec.Model.foldl", "(f : @& (Nat → String → Nat)) (init : Nat) (v : @& Vec String)", "f init v", "(fun a s => a + s.length) 0"),
+        ("VecDeque String", "VecDeque.Model.foldl", "(f : @& (Nat → String → Nat)) (init : Nat) (v : @& VecDeque String)", "f init v", "(fun a s => a + s.length) 0"),
+        (
+            "HashMap String UInt64",
+            "HashMap.Model.fold",
+            "(f : @& (Nat → String → UInt64 → Nat)) (init : Nat) (v : @& HashMap String UInt64)",
+            "f init v",
+            "(fun a _ x => a + x.toNat) 0",
+        ),
+        ("HashSet String", "HashSet.Model.fold", "(f : @& (Nat → String → Nat)) (init : Nat) (v : @& HashSet String)", "f init v", "(fun a s => a + s.length) 0"),
+    ];
+    for (ty, model, params, args, given) in cases {
+        let snippet = format!(
+            "import Inlean\nopen Inlean\ninstantiate {ty}\n\
+             @[extern \"Inlean.{model}\"] def sumLen {params} : Nat :=\n  Inlean.{model} {args}\n\
+             @[export k] def k (v : {ty}) : Nat := sumLen {given} v"
+        );
+        rejected_exactly(
+            &snippet,
+            &Options::default(),
+            &format!(
+                "`k` reaches `sumLen`, which is `Inlean.{model}` of inlean's library with the type it accumulates fixed; \
+                 the Rust function is generic in that type, so the declaration takes it as a parameter (`{{β : Type}}`), \
+                 as the one that `instantiate` writes does"
+            ),
+        );
+    }
+}
+
+/// What a fold gives its function goes into Lean, so an element of a held type is asserted
+/// `Sync`, as a collection an operation returns is: a row of a `Vec (Vec UInt64)` and an
+/// opaque `Url`. A `String` element needs nothing.
+#[test]
+fn a_fold_asserts_what_it_gives_is_sync() {
+    let snippet = "import Inlean\nopen Inlean\nopaque Url : Type\n\
+                   instantiate Vec UInt64\ninstantiate Vec (Vec UInt64)\ninstantiate Vec Url\ninstantiate Vec String\n\
+                   @[export rows] def rows (v : Vec (Vec UInt64)) : Nat := v.foldl (fun n r => n + r.size) 0\n\
+                   @[export urls] def urls (v : Vec Url) : Nat := v.foldl (fun n _ => n + 1) 0\n\
+                   @[export strings] def strings (v : Vec String) : Nat := v.foldl (fun n s => n + s.length) 0";
+    let options = Options { opaque: pairs(&[("Url", "crate::Url")]), ..Options::default() };
+    let code = code(snippet, &options);
+    let rows = shim(&code, "Inlean.Instances.«Vec (Vec UInt64)».foldl");
+    assert!(rows.contains("::inlean_runtime::codec::given_to_a_lean_function::<::std::vec::Vec<u64>>();"), "{rows}");
+    assert!(!rows.contains("returned_by_a_trusted_function"), "{rows}");
+    let urls = shim(&code, "Inlean.Instances.«Vec Url».foldl");
+    assert!(urls.contains("::inlean_runtime::codec::given_to_a_lean_function::<crate::Url>();"), "{urls}");
+    let strings = shim(&code, "Inlean.Instances.«Vec String».foldl");
+    assert!(!strings.contains("given_to_a_lean_function"), "{strings}");
 }
 
 /// The order in which a fold over a map or a set sees the entries is the order of `toArray`,

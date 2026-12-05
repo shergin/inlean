@@ -145,7 +145,7 @@ pub fn twice(mut f: impl FnMut(&u64) -> u64, x: u64) -> u64 { let y = f(&x); f(&
 pub fn count(mut p: impl FnMut(&String) -> bool, xs: &Vec<String>) -> Nat { Nat::from(xs.iter().filter(|x| p(x)).count() as u64) }
 pub fn join(mut f: impl FnMut(&String, &Nat) -> String, s: String, n: Nat) -> String { f(&s, &n) }
 pub fn attempt(mut f: impl FnMut(&Nat) -> Result<Nat, String>, n: Nat) -> Option<Nat> { f(&n).ok() }
-pub fn halve(mut f: impl FnMut(&f64) -> f64, x: f64) -> f64 { f(&x) / 2.0 }
+pub fn halve(f: impl Fn(&f64) -> f64, x: f64) -> f64 { f(&x) / 2.0 }
 pub fn move_point(mut f: impl FnMut(&Point) -> Point, p: Point) -> Point { f(&p) }
 pub fn iterate<B>(mut f: impl FnMut(B, &Nat) -> B, init: B, n: Nat) -> B {
     let n = u64::try_from(&n).expect("small");
@@ -242,7 +242,8 @@ fn two_type_parameters_are_two_rust_types() {
 
 /// A Rust value that a callback receives goes into Lean, which can keep it in a constant that
 /// every thread reads, as it can keep a value a trusted function returns. So its type must be
-/// `Sync` too. Here `c` is such a constant, and `Tok` holds an `Rc`.
+/// `Sync` too, and rustc's notes say why. Here `c` is such a constant, and `Tok` holds an `Rc`;
+/// with an `Arc` it compiles and runs.
 #[test]
 fn what_a_callback_receives_must_be_sync() {
     let snippet = "opaque Tok : Type\n\
@@ -251,12 +252,20 @@ fn what_a_callback_receives_must_be_sync() {
                    @[export k] def k (n : Nat) : Nat := if c.isSome then n else n + 1";
     let options = Options { trusted: pairs(&[("f", "crate::f")]), opaque: pairs(&[("Tok", "crate::Tok")]), ..Options::default() };
     let generated = code(snippet, &options);
-    let program = format!(
-        "#[derive(Clone)]\npub struct Tok(std::rc::Rc<u8>);\n\
-         pub fn f<B>(mut g: impl FnMut(B, &Tok) -> B, b: B) -> B {{ g(b, &Tok(std::rc::Rc::new(1))) }}\n{generated}"
-    );
-    let errors = support::compile_errors(&program, "let _ = k(1u8);");
+    let f = shim(&generated, "f");
+    assert!(f.contains("    ::inlean_runtime::codec::given_to_a_lean_function::<crate::Tok>();"), "{f}");
+    assert!(!f.contains("returned_by_a_trusted_function"), "{f}");
+    let rust = |holder: &str| {
+        format!(
+            "#[derive(Clone)]\npub struct Tok(std::{holder}<u8>);\n\
+             pub fn f<B>(mut g: impl FnMut(B, &Tok) -> B, b: B) -> B {{ g(b, &Tok(std::{holder}::new(1))) }}\n{generated}"
+        )
+    };
+    let errors = support::compile_errors(&rust("rc::Rc"), "let _ = k(1u8);");
     assert!(errors.contains("`Rc<u8>` cannot be shared between threads safely"), "{errors}");
+    assert!(errors.contains("required for `Tok` to implement `KeptByLeanForAllThreads`"), "{errors}");
+    assert!(errors.contains("required by a bound in `given_to_a_lean_function`"), "{errors}");
+    support::run(&rust("sync::Arc"), "assert_eq!(k(1u8), ::inlean_runtime::Nat::from(1u8));");
 }
 
 /// What is wrong with a function a bound declaration takes, or with a type it is generic in.
@@ -344,12 +353,12 @@ fn a_type_parameter_inside_a_collection_is_rejected() {
         (
             "@[extern \"f\"] def f {α : Type} (g : Vec α → Nat) (a : α) : Nat := g ⟨#[a]⟩\n\
              @[export k] def k (n : UInt64) : Nat := f (fun v => v.size) n",
-            format!("`k` reaches `f`, which takes `g : Inlean.Vec α → Nat`, a function whose argument is one that {reason}"),
+            format!("`k` reaches `f`, which takes `g : Inlean.Vec α → Nat`, a function whose argument cannot cross: {reason}"),
         ),
         (
             "@[extern \"f\"] def f {α : Type} (g : α → Vec α) (a : α) : Nat := (g a).items.size\n\
              @[export k] def k (n : UInt64) : Nat := f (fun x => ({} : Vec UInt64).push x) n",
-            format!("`k` reaches `f`, which takes `g : α → Inlean.Vec α`, a function whose result is one that {reason}"),
+            format!("`k` reaches `f`, which takes `g : α → Inlean.Vec α`, a function whose result cannot cross: {reason}"),
         ),
     ];
     for (snippet, expected) in cases {
