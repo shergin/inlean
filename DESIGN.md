@@ -50,9 +50,9 @@ Works today, end to end:
   closures, lazily initialized constants, arbitrary-precision `Nat` and `Int`, strings and
   arrays. Lean code may use these freely inside, float literals included.
 - At the boundary: `Nat` as `inlean::Nat`, `String` as `&str`/`String`, `Array α` as
-  `&[T]`/`Vec<T>`, `Option α` as `Option<T>`, pairs as tuples, `BitVec w` and
-  `Inlean.UInt w` as an unsigned integer or 64-bit limbs, nested freely; and any Lean type as
-  a Rust type the crate names in its `Cargo.toml`.
+  `&[T]`/`Vec<T>`, `Option α` as `Option<T>`, pairs as tuples, `BitVec w` as an unsigned
+  integer or 64-bit limbs, nested freely; and any Lean type as a Rust type the crate names in
+  its `Cargo.toml`.
 
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
@@ -260,8 +260,8 @@ The types in an export's signature are what "seamless" means in practice.
 | --- | --- | --- |
 | `UIntN`, `IntN`, `USize`, `ISize`, `Bool`, `Char`, `Float`, `Float32` | `uN`, `iN`, `usize`, `isize`, `bool`, `char`, `f64`, `f32` | same |
 | `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
-| `BitVec w`, `Inlean.UInt w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
-| `BitVec w`, `Inlean.UInt w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
+| `BitVec w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
+| `BitVec w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
 | `String` | `impl Into<String>`: a `&str`, or a `String` that is moved in | `String` |
 | `ByteArray`, `FloatArray` | `impl Into<Vec<u8>>`, `impl Into<Vec<f64>>`: a slice, or a `Vec` that is moved in | `Vec<u8>`, `Vec<f64>` |
 | `Array α`, `List α` | `&[T]` | `Vec<T>` |
@@ -318,8 +318,6 @@ The codec is `codec::BitVec<W>` over a `Word` type.
   limbs once and allocates nothing for a value below 2^63, which is a number in the pointer
   bits. An operation on a value of 2^63 or more makes a heap object, as every `Nat`
   operation does.
-- **`Inlean.UInt w` crosses exactly as `BitVec w` does.** Its representation is the same
-  natural number object, so the codec is shared (see "A native fixed-width integer").
 
 ### A crate's own primitive types
 
@@ -333,10 +331,7 @@ marker under `[package.metadata.inlean.types]`:
 ```
 
 The key is the Lean type as written after abbreviations are unfolded; an `abbrev U256 :=
-BitVec 256` is matched by `"BitVec 256"`. `Inlean.UInt 256` is a different type with the
-same default Rust type, and is declared under its own key, `"Inlean.UInt 256"`, which is also
-what `UInt256` unfolds to. A crate that uses both declares both. The path must start with
-`crate::` or `::`, since the expansion is used in modules the manifest knows nothing about.
+BitVec 256` is matched by `"BitVec 256"`. The path must start with `crate::` or `::`, since the expansion is used in modules the manifest knows nothing about.
 Generated code names `<Path as Primitive>::Rust` as the type and `codec::Via<C, Path>` as the
 codec, where `C` is the default codec; `Via` converts through `C` and then the primitive. A
 parameter is `impl Borrow<T>`, so the caller passes the value or a reference. A result and a
@@ -358,38 +353,6 @@ The same works for any Lean type, not only bit vectors. `Nat` can be a fixed 512
 with `type Lean = inlean::Nat`, `Nat::from_limbs` one way and `<[u64; 8]>::try_from(nat)` the
 other.
 
-### A native fixed-width integer
-
-`Inlean.UInt w`, in inlean's Lean library (`import Inlean`), is an unsigned integer of `w`
-bits, with `UInt128`, `UInt256` and `UInt512` as abbreviations. It has wrapping arithmetic
-(division by zero is zero, the remainder by zero is the dividend, as for `BitVec`), bitwise
-operations, shifts by a `Nat`, `resize` to another width, `addOverflow` and `mulOverflow`,
-`checkedAdd`, `checkedSub`, `checkedMul` and `checkedDiv` returning an `Option`, `mulDiv a b
-c` (`a * b / c` with the product in full, `none` when `c` is zero or the quotient does not
-fit), comparisons, `DecidableEq` and `Hashable`. Lemmas connect it to `BitVec` (`ext`, the
-`toBitVec_*` simp lemmas) and to `Nat` (`toNat_lt`, `toNat_add` and the like, and
-`toNat_of_checkedAdd`, `toNat_of_checkedSub`, `toNat_of_checkedMul`, `toNat_of_mulDiv`, which
-say that a checked result that exists is the exact natural-number result).
-
-- **A structure over `BitVec w`, with `@[extern]` operations.** This is how Lean's own
-  `UInt64` is defined: a structure over a bit vector whose operations are defined by the bit
-  vector's and implemented natively. Each `UInt` operation is defined by the `BitVec`
-  operation of the same meaning, so `toBitVec_add` and the rest hold by `rfl`, and every
-  `BitVec` lemma and tactic applies after rewriting with them. Compiled code runs
-  `inlean-runtime`'s `uint` module instead, which works on the limbs in one pass and cuts the
-  result to `w` bits, where Lean's code for `BitVec` computes on unbounded naturals and then
-  reduces modulo 2^w.
-- **The representation does not change.** A structure with one field is represented as that
-  field, so a `UInt w` is the same natural number object as a `BitVec w`. Converting between
-  them costs nothing, and the boundary codec is the `BitVec` one.
-- **The width is a parameter, not three types.** One definition serves every width, and the
-  lemmas are stated once. The runtime receives the width at run time, as Lean passes it, and
-  needs no code per width. The cost is that nothing is specialised to four limbs.
-- **Trusted, like `Inlean.Map`.** That the native code computes what the definitions say is
-  tested, not proved. Unlike the map, there is no separate model: the definitions are
-  ordinary executable Lean, and they are what proofs are about. `#eval` cannot run it, since
-  Lean's interpreter has no implementation of the extern functions.
-
 ### Cost of wide integers
 
 Measured on an Apple Silicon laptop, release build, through the boundary, with
@@ -398,14 +361,11 @@ Measured on an Apple Silicon laptop, release build, through the boundary, with
 | | per call |
 | --- | --- |
 | a 256-bit wrapping add, `BitVec 256` | about 74 ns |
-| a 256-bit wrapping add, `Inlean.UInt 256` | about 46 ns |
 | a constant-product swap formula (`amountIn * 997 * reserveOut / (reserveIn * 1000 + amountIn * 997)`, `none` on overflow), `BitVec 256` over `Nat` | about 235 ns |
-| the same formula with checked `Inlean.UInt 256` operations | about 252 ns |
 | the same formula written directly with checked `ruint` operations | about 31 ns |
 
 The runtime's kernels alone, on operands of two and three limbs: add 21 ns, multiply 21 ns,
-checked multiply 28 ns, divide 58 to 68 ns, allocating and freeing one small object about
-8 ns.
+divide 58 to 68 ns, allocating and freeing one small object about 8 ns.
 
 The `BitVec` numbers came down in steps: 775 ns for the add and 1300 ns for the formula before
 any tuning, 100 ns and 335 ns after the first round (a power of two built by a shift and
@@ -414,20 +374,14 @@ small objects), and the numbers above after the second (loops over plain slices,
 division steps, fast release of numbers, a pool without a destructor check on each allocation). The native
 baseline, measured more carefully, is 31 ns, not the 55 ns recorded before.
 
-What this means:
+The floor is structural. Lean's compiler represents every value wider than 64 bits as a heap
+object, so each intermediate result is an allocation and a release, about 8 ns the pair on
+macOS, mostly thread-local access, plus arithmetic over a limb vector of any length. On this
+formula that comes to about eight times a native fixed-width library.
 
-- `Inlean.UInt` makes a single operation cheaper than `BitVec`: there is no power of two to
-  build and no reduction pass.
-- It does not close the gap to a native library on a chain of operations, and on this formula
-  it is no faster than the `BitVec` version, because each checked operation also allocates
-  the `Option` it returns.
-- The floor is structural. Lean's compiler represents every value wider than 64 bits as a
-  heap object, so each intermediate result is an allocation and a release, about 8 ns the
-  pair on macOS, mostly thread-local access, plus arithmetic over a limb vector of any
-  length. On this formula that comes to about eight times a native fixed-width library.
-- Where it matters, a fused operation such as `mulDiv` does the whole computation in one
-  native call. Further gains would come from kernels specialised to four limbs and from more
-  fused operations, not from the type itself.
+`Inlean.UInt w`, a type with native operations on the limbs, was removed on 2026-12-04: it is a
+foreign type, not a primitive one, and returns when that mechanism exists. With it a 256-bit
+wrapping add took about 46 ns, against 74 ns for `BitVec`, and the swap formula about 252 ns.
 
 ### Two maps
 
@@ -533,8 +487,8 @@ A proof in a block is a theorem about a Lean definition. What runs is Rust produ
 definition by Lean's compiler, this translator, and this runtime. None of the three is verified.
 This is the same shape as Lean's own native code (compiler, C emitter, C runtime), with new code
 in two of the three places, so the differential tests against real Lean are part of the trust
-argument, not a nicety. The same holds for the parts of inlean's Lean library that run as
-Rust: `Inlean.Map` and the operations of `Inlean.UInt`.
+argument, not a nicety. The same holds for the part of inlean's Lean library that runs as
+Rust: `Inlean.Map`.
 
 The policy applies to every declaration of a block that has a source range:
 
@@ -602,8 +556,8 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
-   enums, generic types, `Int`, `List`, byte and float arrays, maps and sets, `BitVec` and
-   `Inlean.UInt`, and primitive types the crate chooses.
+   enums, generic types, `Int`, `List`, byte and float arrays, maps and sets, `BitVec`, and
+   primitive types the crate chooses.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 

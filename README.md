@@ -73,8 +73,8 @@ Rust programs already use:
 | --- | --- | --- |
 | `UIntN`, `IntN`, `USize`, `ISize`, `Bool`, `Char`, `Float`, `Float32` | `uN`, `iN`, `usize`, `isize`, `bool`, `char`, `f64`, `f32` | same |
 | `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
-| `BitVec w`, `Inlean.UInt w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
-| `BitVec w`, `Inlean.UInt w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
+| `BitVec w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
+| `BitVec w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
 | `String` | `impl Into<String>`: a `&str`, or a `String` that is moved in | `String` |
 | `ByteArray`, `FloatArray` | `impl Into<Vec<u8>>`, `impl Into<Vec<f64>>`: a slice, or a `Vec` that is moved in | `Vec<u8>`, `Vec<f64>` |
 | `Array α`, `List α` | `&[T]` | `Vec<T>` |
@@ -222,8 +222,7 @@ Then name the marker in `Cargo.toml`:
 ```
 
 The key is the Lean type as written once abbreviations are unfolded, so `abbrev U256 :=
-BitVec 256` is matched by `"BitVec 256"`, and an `Inlean.UInt 256` needs its own entry
-(see the next section). The path starts with `crate::` or `::`. A parameter
+BitVec 256` is matched by `"BitVec 256"`. The path starts with `crate::` or `::`. A parameter
 of a primitive type takes the value or a reference to it; a result or a field is the type
 itself. A generated type with a field of such a type derives only `Clone`, `Debug` and `PartialEq`,
 since nothing more is known about the foreign type. The same works for other Lean types: a
@@ -234,78 +233,7 @@ Crossing costs one copy of the limbs, and no allocation for a value below 2^63. 
 `BitVec` is a natural number, so an operation on a value of 2^63 or more makes a heap object:
 the function above takes about 235 ns per call, against 31 ns for the same formula written
 with checked `ruint` operations. The function is written over `Nat` because that is the
-plain way to say it with `BitVec`; the next section has the type to compute with.
-
-### Integers of any width
-
-`Inlean.UInt w`, from `import Inlean`, is an unsigned integer of `w` bits, with `UInt128`,
-`UInt256` and `UInt512` as abbreviations. It is a structure over `BitVec w`, and every
-operation is defined by the `BitVec` operation of the same meaning, so
-`(a + b).toBitVec = a.toBitVec + b.toBitVec` holds by `rfl`, and `BitVec` lemmas and tactics
-apply after rewriting with the `toBitVec_*` simp lemmas. Compiled code does not run those
-definitions: every operation is `@[extern]` and runs inlean's own code on the limbs.
-
-It has `ofNat` and `toNat`; `+ - * / %` modulo 2^w, where division by zero is zero and the
-remainder by zero is the dividend, as for `BitVec`; `&&& ||| ^^^ ~~~` and unary minus; `<<<`
-and `>>>` by a `Nat`; `resize` to another width; `addOverflow` and `mulOverflow`;
-`checkedAdd`, `checkedSub`, `checkedMul` and `checkedDiv`, which return an `Option`; and
-`mulDiv a b c`, which is `a * b / c` with the product computed in full, and `none` when `c` is
-zero or the quotient does not fit. Comparisons, `DecidableEq` and `Hashable` are those of the
-number. Lemmas: `ext`, `eq_of_toNat_eq`, `toNat_lt`, `toNat_ofNat`, `toNat_add`, `toNat_mul`,
-`toNat_div`, `toNat_mod`, and `toNat_of_checkedAdd`, `toNat_of_checkedSub`,
-`toNat_of_checkedMul` and `toNat_of_mulDiv`, which say that a checked result that exists is
-the exact natural-number result.
-
-```rust
-inlean::lean!(r#"
-    import Inlean
-    open Inlean
-
-    @[export amount_out]
-    def amountOut (amountIn reserveIn reserveOut : UInt256) : Option UInt256 := do
-      let a ← amountIn.checkedMul 997
-      let n ← a.checkedMul reserveOut
-      let d ← (← reserveIn.checkedMul 1000).checkedAdd a
-      n.checkedDiv d
-
-    theorem amountOut_exact {i x y o : UInt256} (h : amountOut i x y = some o) :
-        o.toNat = i.toNat * 997 * y.toNat / (x.toNat * 1000 + i.toNat * 997) := by
-      simp only [amountOut, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
-      obtain ⟨a, ha, n, hn, m, hm, d, hd, h⟩ := h
-      have ha := UInt.toNat_of_checkedMul ha
-      have hn := UInt.toNat_of_checkedMul hn
-      have hm := UInt.toNat_of_checkedMul hm
-      have hd := UInt.toNat_of_checkedAdd hd
-      simp only [UInt.checkedDiv] at h
-      split at h
-      · contradiction
-      · cases h
-        rw [UInt.toNat_div, hn, hd, hm, ha]
-        rfl
-"#);
-
-// with ruint's U256 as the primitive for "Inlean.UInt 256", amount_out(U256::from(1000u64),
-// &reserve_in, reserve_out) is an Option<U256>
-```
-
-The function is the Solidity original step by step, with checked arithmetic. The theorem says
-that whenever it returns a value, that value is the quotient computed on unbounded natural
-numbers: no step wrapped.
-
-At the boundary `Inlean.UInt w` is the same Rust type as `BitVec w`. A primitive is declared for
-it separately, keyed by the type as written with abbreviations unfolded, so `UInt256` is
-matched by `"Inlean.UInt 256" = "crate::U256Primitive"`. Like `Inlean.Map` it is trusted, not
-verified: that the native code computes what the definitions say is tested, not proved.
-Unlike the map, the definitions are ordinary executable Lean, not a separate model. `#eval`
-cannot run it.
-
-It is cheaper than `BitVec` per operation, not close to a native library on a chain of them.
-A 256-bit wrapping add through the boundary takes about 46 ns, against 74 ns for `BitVec`.
-The function above takes about 252 ns per call, against 235 ns for the `BitVec` version and
-31 ns for checked `ruint`: in Lean's compiled code every value wider than 64 bits is a heap
-object, so each intermediate result is an allocation, and each checked operation allocates its
-`Option` as well. `mulDiv` does a whole `a * b / c` in one native call. The measurements are in
-[DESIGN.md](https://github.com/shergin/inlean/blob/main/DESIGN.md).
+plain way to say it with `BitVec`.
 
 ### Two maps
 
@@ -342,7 +270,7 @@ missing runtime primitive fails to compile and names it. An unsupported boundary
 like this:
 
 ```
-error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec and Inlean.UInt of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
+error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
  --> src/main.rs:3:9
   |
 3 |     def force (t : Thunk UInt32) : UInt32 := t.get
@@ -391,7 +319,7 @@ error: `saturatingDouble_max` depends on `sorry`
 
 What is verified is your definitions: a theorem in a block is a theorem about them. What is
 trusted is everything that turns them into the Rust that runs: Lean's compiler, inlean's
-translator and runtime, and `Inlean.Map` and `Inlean.UInt`
+translator and runtime, and `Inlean.Map`
 ([principle 3](https://github.com/shergin/inlean/blob/main/docs/principles/3-what-you-proved-is-what-runs.md)).
 Differential tests cover that step: the suite compares the generated code with real Lean on
 roughly 35,000 results, including big-number arithmetic and string positions, and checks that
