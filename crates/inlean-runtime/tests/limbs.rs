@@ -335,3 +335,100 @@ fn pools_of_finished_threads() {
         .unwrap();
     }
 }
+
+/// Arithmetic that allocates and frees numbers of every pooled size and larger ones, and
+/// checks the results; returns the number of objects it leaves alive (none).
+fn churn(seed: u64) -> isize {
+    let start = live_objects();
+    let mut rng = Rng(seed);
+    let mut total = Nat::from(0u8);
+    for i in 0..300 {
+        // Up to 20 limbs: past the largest pooled block, so both kinds of memory are used.
+        let len = 1 + (rng.next() % 20) as usize;
+        let mut limbs: Vec<u64> = (0..len).map(|_| rng.next()).collect();
+        limbs[len - 1] |= 1;
+        let a = Nat::from_limbs(&limbs);
+        let b = Nat::from(i as u64 + 1);
+        let product = binop(nat::nat_mul, &a, &b);
+        let (q, r) = (binop(nat::nat_div, &product, &b), binop(nat::nat_mod, &product, &b));
+        assert_eq!(q.to_limbs(), limbs);
+        assert_eq!(r, Nat::from(0u8));
+        total = binop(nat::nat_add, &total, &q);
+    }
+    assert!(total > Nat::from(0u8));
+    drop(total);
+    live_objects() - start
+}
+
+/// Runs `churn` when dropped, which happens in the destructors of a thread's locals.
+struct ChurnOnDrop(u64);
+
+impl Drop for ChurnOnDrop {
+    fn drop(&mut self) {
+        assert_eq!(churn(self.0), 0);
+    }
+}
+
+/// Destructors of thread locals that allocate and free numbers, registered before the
+/// first allocation of the thread and after it: whichever runs before or after the pool
+/// is emptied, nothing crashes and every value is right.
+#[test]
+fn allocation_in_thread_local_destructors() {
+    thread_local! {
+        static BEFORE: ChurnOnDrop = const { ChurnOnDrop(11) };
+        static AFTER: ChurnOnDrop = const { ChurnOnDrop(12) };
+        static KEEP: std::cell::RefCell<Vec<Nat>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    for round in 0..8 {
+        std::thread::spawn(move || {
+            if round % 2 == 0 {
+                // Registered before anything is allocated on this thread.
+                BEFORE.with(|_| ());
+            }
+            assert_eq!(churn(round), 0);
+            // Numbers of every size kept until the locals are destroyed, then freed there.
+            KEEP.with(|keep| {
+                for len in 1..20u64 {
+                    keep.borrow_mut().push(Nat::from_limbs(&vec![len; len as usize]));
+                }
+            });
+            if round % 2 == 1 {
+                AFTER.with(|_| ());
+            }
+        })
+        .join()
+        .unwrap();
+    }
+    // This thread is unaffected.
+    assert_eq!(churn(99), 0);
+}
+
+/// Threads that only free what they allocate in one burst, many at once, and threads that
+/// end without allocating anything.
+#[test]
+fn many_threads_with_short_lives() {
+    let handles: Vec<_> = (0..16u64)
+        .map(|i| {
+            std::thread::spawn(move || {
+                if i % 4 == 0 {
+                    return 0;
+                }
+                churn(i) + churn(i + 100)
+            })
+        })
+        .collect();
+    for handle in handles {
+        assert_eq!(handle.join().unwrap(), 0);
+    }
+    // A thread whose only objects are larger than the pooled blocks.
+    std::thread::spawn(|| {
+        let start = live_objects();
+        let big: Vec<Nat> = (0..50u64).map(|i| Nat::from_limbs(&vec![i | 1; 40])).collect();
+        let sum = big.iter().fold(Nat::from(0u8), |acc, n| binop(nat::nat_add, &acc, n));
+        drop(big);
+        drop(sum);
+        assert_eq!(live_objects(), start);
+    })
+    .join()
+    .unwrap();
+}
