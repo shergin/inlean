@@ -50,7 +50,9 @@ Works today, end to end:
   closures, lazily initialized constants, arbitrary-precision `Nat` and `Int`, strings and
   arrays. Lean code may use these freely inside, float literals included.
 - At the boundary: `Nat` as `inlean::Nat`, `String` as `&str`/`String`, `Array α` as
-  `&[T]`/`Vec<T>`, `Option α` as `Option<T>`, pairs as tuples, nested freely.
+  `&[T]`/`Vec<T>`, `Option α` as `Option<T>`, pairs as tuples, `BitVec w` as an unsigned
+  integer or 64-bit limbs, nested freely; and any Lean type as a Rust type the crate names in
+  its `Cargo.toml`.
 
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
@@ -224,6 +226,10 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   The header is a reference count, a size, a field count and a tag. A count of zero marks a
   persistent object, which is never counted, freed or updated in place.
 - **Freeing** uses a work list on the heap, so a long list does not overflow the stack.
+- **Small objects are recycled.** An object of up to 128 bytes goes to a per-thread free list
+  for its size instead of back to the system allocator, and the next object of that size is
+  taken from there. Lean code allocates for nearly every operation, so this speeds up all
+  object-heavy code, not only big numbers.
 - **Constructor objects** hold object fields, then word-sized scalars, then other scalars; the
   emitter passes field positions as Lean computed them, and the runtime turns them into byte
   offsets for the target.
@@ -233,8 +239,12 @@ The runtime (`inlean-runtime`) follows `lean.h`:
 - **Constants** that are objects are computed on first use in a `OnceLock`, made persistent,
   and then shared by all threads.
 - **`Nat`** is a number in the pointer bits when it fits a word minus one bit, and otherwise a
-  heap object with 64-bit limbs. The arithmetic is in-tree and schoolbook (Knuth's algorithm D
-  for division): no dependency, fine for numbers of a few hundred digits, slow for thousands.
+  heap object with 64-bit limbs, which follow the header in the same allocation. The
+  arithmetic is in-tree and schoolbook (Knuth's algorithm D for division): no dependency, fine
+  for numbers of a few hundred digits, slow for thousands. It builds a result of up to 512
+  bits in a buffer on the stack and allocates once, for the result. A power of two is built by
+  a shift, and a number is reduced modulo one by a mask, not by division; this is the
+  operation behind every `BitVec` result.
 - A debug build counts live objects per thread (`live_objects()`), so tests can assert that a
   call leaves nothing behind.
 
@@ -246,6 +256,8 @@ The types in an export's signature are what "seamless" means in practice.
 | --- | --- | --- |
 | `UIntN`, `IntN`, `USize`, `ISize`, `Bool`, `Char`, `Float`, `Float32` | `uN`, `iN`, `usize`, `isize`, `bool`, `char`, `f64`, `f32` | same |
 | `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
+| `BitVec w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
+| `BitVec w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
 | `String` | `impl Into<String>`: a `&str`, or a `String` that is moved in | `String` |
 | `ByteArray`, `FloatArray` | `impl Into<Vec<u8>>`, `impl Into<Vec<f64>>`: a slice, or a `Vec` that is moved in | `Vec<u8>`, `Vec<f64>` |
 | `Array α`, `List α` | `&[T]` | `Vec<T>` |
@@ -254,6 +266,7 @@ The types in an export's signature are what "seamless" means in practice.
 | `Except ε α` | `Result<T, E>` | `Result<T, E>` |
 | `Std.HashMap κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
+| a type bridged in `Cargo.toml` | `impl Borrow<T>`: the value or a reference | `T`, the bridge's `Rust` type |
 
 Nested types use the result form (`Array String` is `&[String]`). `Unit` inside another type
 is `()`, so `Except String Unit` is `Result<(), String>`. Lean names the error type of `Except`
@@ -279,6 +292,80 @@ What is copied and what is moved:
   Rust side converts through them. Keys must be `Eq + Hash` in Rust. Generated types derive
   both unless they hold a float or a map; a key type that cannot be hashed is rejected with a
   message that says so.
+
+### Wide integers
+
+`BitVec w` crosses as `u8`, `u16`, `u32`, `u64` or `u128` when w is one of those widths, and
+as `[u64; w/64]` with the least significant limb first when w is any other positive multiple
+of 64, so `BitVec 256` is `[u64; 4]`. It crosses by value in both directions, at any depth.
+The codec is `codec::BitVec<W>` over a `Word` type.
+
+- **Exact widths only.** A Rust type of another width would have bit patterns that no
+  bit vector of width w has, and the conversion would have to truncate, panic or fail at run
+  time. Each of those is a partial conversion, which principle 4 rules out. Any other width
+  is rejected at compile time with the list of supported types.
+- **Limbs, not a type of inlean's own.** Fixed-width integer libraries (`ruint`,
+  `primitive-types`, `ethnum` and others) all expose their words as `u64` or `u128` limbs,
+  little-endian. A plain array is what each of them converts from and to without a copy
+  of anything but the limbs, and it adds no type to learn. `Nat` has the same conversions:
+  `Nat::from_limbs(&[u64])`, `Nat::to_limbs()`, `Nat::from([u64; N])` and
+  `<[u64; N]>::try_from(&nat)`, which fails with `TooLarge`.
+- **Lean keeps a bit vector as the natural number it encodes.** Crossing therefore copies the
+  limbs once and allocates nothing for a value below 2^63, which is a number in the pointer
+  bits. An operation on a value of 2^63 or more makes a heap object, as every `Nat`
+  operation does.
+
+### Bridges
+
+A crate can choose the Rust type of a Lean type: any type, from any crate. It implements
+`Bridge` on a marker type of its own, with `type Lean` the type inlean gives the Lean type by
+default, `type Rust` the type wanted, and two safe functions between them, and names the
+marker under `[package.metadata.inlean.types]`:
+
+```toml
+"BitVec 256" = "crate::U256Bridge"
+```
+
+The key is the Lean type as written after abbreviations are unfolded; an `abbrev U256 :=
+BitVec 256` is matched by `"BitVec 256"`. The path must start with `crate::` or `::`, since
+the expansion is used in modules the manifest knows nothing about. Generated code names
+`<Path as Bridge>::Rust` as the type and `codec::Via<C, Path>` as the codec, where `C` is the
+default codec; `Via` converts through `C` and then the bridge. A parameter is
+`impl Borrow<T>`, so the caller passes the value or a reference. A result and a field are `T`.
+A generated struct or enum with a bridged field derives `Clone`, `Debug` and `PartialEq` only:
+nothing is known about the foreign type, so `Eq` and `Hash` are not assumed.
+
+Why a trait on a marker type, named once in `Cargo.toml`, and not a conversion at each call:
+
+- **One declaration.** The choice is made once per crate and holds in every block, every
+  signature and every generated type, so no caller writes a conversion.
+- **Generated types carry the user's type.** A struct declared in Lean gets a field of the
+  chosen type. A conversion at the call could not reach inside it.
+- **No orphan-rule problem.** A trait implemented by the crate for a third-party type would
+  need either the trait or the type to be local. The marker is local, so neither has to be.
+- **No `unsafe` in user code.** The two functions are between Rust values; the object
+  runtime stays behind the default codec.
+
+The same works for any Lean type, not only bit vectors. `Nat` can be a fixed 512-bit integer
+with `type Lean = inlean::Nat`, `Nat::from_limbs` one way and `<[u64; 8]>::try_from(nat)` the
+other.
+
+### Cost of wide integers
+
+Measured on an Apple Silicon laptop with `ruint::aliases::U256` bridged to `BitVec 256`:
+
+| | per call |
+| --- | --- |
+| a 256-bit wrapping add, through the boundary | about 100 ns |
+| a constant-product swap formula (`amountIn * 997 * reserveOut / (reserveIn * 1000 + amountIn * 997)`, `none` on overflow), through the boundary | about 335 ns |
+| the same formula written directly with checked `ruint` operations | about 55 ns |
+
+Before the runtime changes listed under "Objects" (a power of two built by a shift and
+reduced by a mask, one allocation per big number, results built on the stack, recycling of
+small objects) the first two were about 775 ns and 1300 ns. The remaining gap is that every
+intermediate value of 2^63 or more is a heap object, where `ruint` works on four words on the
+stack. A possible later step is a native fixed-width type in the Inlean Lean library, modelled
+by `BitVec` in the way `Inlean.Map` is modelled by a list.
 
 ### Two maps
 
@@ -452,7 +539,8 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
-   enums, generic types, `Int`, `List`, byte and float arrays, maps and sets.
+   enums, generic types, `Int`, `List`, byte and float arrays, maps and sets, `BitVec`, and
+   bridges to types the crate chooses.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
