@@ -74,26 +74,38 @@ fn reads() {
 
 #[test]
 fn out_of_range_get_and_set_panic() {
-    for case in 0..4 {
-        let result = std::panic::catch_unwind(|| unsafe {
+    // The index is checked before the array is touched, so after the panic the array is
+    // as it was and the test still holds it, even where `array_set` was to consume it. The
+    // test releases it and the index, which keeps the test free of leaks under Miri.
+    balanced(|| {
+        for case in 0..4 {
             let a = from_vec(vec![box_(1)]);
-            match case {
-                0 => {
-                    array_get(box_(0), a, box_(1));
+            let far = big("100000000000000000000");
+            // The array is looked at after the panic, which is what the assertion is for.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                match case {
+                    0 => {
+                        array_get(box_(0), a, box_(1));
+                    }
+                    1 => {
+                        array_get_borrowed(box_(0), a, far);
+                    }
+                    2 => {
+                        array_set(a, box_(5), box_(0));
+                    }
+                    _ => {
+                        array_set(a, far, box_(0));
+                    }
                 }
-                1 => {
-                    array_get_borrowed(box_(0), a, big("100000000000000000000"));
-                }
-                2 => {
-                    array_set(a, box_(5), box_(0));
-                }
-                _ => {
-                    array_set(a, big("100000000000000000000"), box_(0));
-                }
+            }));
+            assert!(result.is_err(), "case {case} did not panic");
+            unsafe {
+                assert_eq!(values(a), ["1"], "case {case}");
+                dec(a);
+                dec(far);
             }
-        });
-        assert!(result.is_err(), "case {case} did not panic");
-    }
+        }
+    });
 }
 
 #[test]

@@ -45,24 +45,35 @@ fn byte_array_in_place_and_copy_on_shared() {
 
 #[test]
 fn byte_array_bounds_panic() {
-    for case in 0..3 {
-        let r = std::panic::catch_unwind(|| unsafe {
+    // The index is checked before the array is touched, so after the panic the array is
+    // as it was and the test still holds it, even where `byte_array_set` was to consume
+    // it. The test releases it and the index, which keeps the test free of leaks under Miri.
+    balanced(|| {
+        for case in 0..3 {
             let a = byte_array_from_vec(vec![1]);
-            match case {
-                0 => {
-                    byte_array_get(a, box_(1));
+            let far = Nat::from(u128::MAX).into_raw();
+            // The array is looked at after the panic, which is what the assertion is for.
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                match case {
+                    0 => {
+                        byte_array_get(a, box_(1));
+                    }
+                    1 => {
+                        byte_array_set(a, box_(7), 0);
+                    }
+                    _ => {
+                        byte_array_get(a, far);
+                    }
                 }
-                1 => {
-                    byte_array_set(a, box_(7), 0);
-                }
-                _ => {
-                    let far = Nat::from(u128::MAX).into_raw();
-                    byte_array_get(a, far);
-                }
+            }));
+            assert!(r.is_err(), "case {case}");
+            unsafe {
+                assert_eq!(bytes_of(a), [1], "case {case}");
+                dec(a);
+                dec(far);
             }
-        });
-        assert!(r.is_err(), "case {case}");
-    }
+        }
+    });
 }
 
 #[test]
