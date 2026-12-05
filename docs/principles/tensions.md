@@ -12,10 +12,7 @@ is at building blocks with well-understood behaviour: maps, sets, arrays, string
 numbers. The user's logic is never trusted, only proved. The first such type is
 `Inlean.Map`. Its model keeps insertion order so that the model and the Rust map agree on
 every operation, iteration included; a trusted type whose model the implementation cannot
-match exactly is not acceptable. The second is `Inlean.UInt`, a fixed-width integer whose
-operations are defined by `BitVec`'s and run as native code; there the definitions are
-ordinary executable Lean, so the code is tested against them directly and needs no separate
-model.
+match exactly is not acceptable.
 
 **Zero setup against a small footprint (1 and 5).** No manual step means that the first
 block to need Lean on a machine without it downloads Lean, which is large. Results committed

@@ -43,7 +43,7 @@ compare both directions with what Lean itself computes.
 `Nat` and `Int` are `inlean::Nat` and `inlean::Int`, which convert from and to the machine
 integers. `String`, `ByteArray` and `FloatArray` move. `Array` and `List` are slices in and
 `Vec` out. `Except` is `Result`. `Std.HashMap` and `Std.HashSet` are the `std` collections.
-`BitVec w` and `Inlean.UInt w` are `uN` or `[u64; w/64]`. A crate picks its own type for a Lean type with an
+`BitVec w` is `uN` or `[u64; w/64]`. A crate picks its own type for a Lean type with an
 `inlean::Primitive` named under `[package.metadata.inlean.types]` in its `Cargo.toml`.
 Conversions are the `Codec` types of `inlean-runtime`.
 

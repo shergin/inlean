@@ -1,4 +1,4 @@
-error: `handlerName` cannot be exported: the type `Handler` has a field `run : Nat → Nat`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec and Inlean.UInt of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
+error: `handlerName` cannot be exported: the type `Handler` has a field `run : Nat → Nat`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, Inlean.Map, and Array, List, Option, Except and pairs of these)
  --> tests/ui/type_unsupported_field.rs:7:9
   |
 7 |     def handlerName (h : Handler) : String := h.name
