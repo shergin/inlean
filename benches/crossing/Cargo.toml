@@ -1,0 +1,16 @@
+[package]
+name = "inlean-bench"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# The crate's own types, keyed by the structures that wrap the data, so that `UInt64`,
+# `BitVec 256` and `String` keep their default types in the other cases.
+[package.metadata.inlean.types]
+"UserId" = "crate::UserIdPrimitive"
+"Amount" = "crate::U256Primitive"
+"Name" = "crate::NamePrimitive"
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }
