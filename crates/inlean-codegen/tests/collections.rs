@@ -1,0 +1,491 @@
+//! The collections of `import Inlean` through `inlean_codegen::expand` with real Lean: the Rust
+//! signatures of exports over them, the codec, the shims of their operations and the kept
+//! empty collection, that the generated code compiles and runs, and every rejection with its
+//! message: forged operations, code that looks inside a collection or calls a model function,
+//! missing and malformed instantiations, element and key types that cannot be held. The trust
+//! policy holds in a block with collections as in any other.
+
+use inlean_codegen::{expand, Failure, Options};
+
+mod support;
+
+const RT: &str = "::inlean_runtime";
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+/// The generated code for `snippet`, which must be accepted.
+fn code(snippet: &str, options: &Options) -> String {
+    match expand(snippet, "m", RT, options) {
+        Ok(expansion) => expansion.code,
+        Err(Failure::Rejected(diagnostics)) => panic!("rejected: {diagnostics:#?}"),
+        Err(Failure::Unavailable(e)) => panic!("Lean is not available: {e}"),
+    }
+}
+
+/// The messages for `snippet`, which must be rejected, each with its line.
+fn rejection(snippet: &str, options: &Options) -> Vec<(u32, String)> {
+    match expand(snippet, "m", RT, options) {
+        Ok(expansion) => panic!("accepted:\n{snippet}\n---\n{}", expansion.code),
+        Err(Failure::Rejected(diagnostics)) => diagnostics.into_iter().map(|d| (d.line, d.message)).collect(),
+        Err(Failure::Unavailable(e)) => panic!("Lean is not available: {e}"),
+    }
+}
+
+/// Checks that some message for `snippet` is exactly `expected`.
+fn rejected_exactly(snippet: &str, options: &Options, expected: &str) {
+    let messages = rejection(snippet, options);
+    assert!(messages.iter().any(|(_, m)| m == expected), "{snippet}\nexpected {expected:?}\nin {messages:#?}");
+}
+
+/// Checks that some message for `snippet` contains every one of `parts`.
+fn rejected_with(snippet: &str, options: &Options, parts: &[&str]) {
+    let messages = rejection(snippet, options);
+    assert!(messages.iter().any(|(_, m)| parts.iter().all(|p| m.contains(p))), "{snippet}\nexpected {parts:#?}\nin {messages:#?}");
+}
+
+/// The text of the shim of `decl`: from its doc line to the end of the function.
+fn shim<'a>(code: &'a str, decl: &str) -> &'a str {
+    let start = code.find(&format!("#[doc = \" `{decl}`, which runs")).unwrap_or_else(|| panic!("no shim for {decl} in:\n{code}"));
+    let end = code[start..].find("\n}\n").unwrap() + start;
+    &code[start..end]
+}
+
+/// The doc lines of the export `name`: those right above `pub fn name(`.
+fn docs<'a>(code: &'a str, name: &str) -> Vec<&'a str> {
+    let at = code.find(&format!("pub fn {name}(")).unwrap_or_else(|| panic!("no export {name} in:\n{code}"));
+    code[..at].lines().rev().skip_while(|l| l.starts_with("#[allow")).take_while(|l| l.starts_with("#[doc")).collect()
+}
+
+const PRICES: &str = r#"import Inlean
+open Inlean
+instantiate HashMap String UInt64
+instantiate Vec UInt64
+instantiate VecDeque String
+instantiate HashSet UInt32
+@[export price] def price (m : HashMap String UInt64) (k : String) : UInt64 := m.getD k 0
+@[export lookup] def lookup (m : HashMap String UInt64) (k : String) : Option UInt64 := m[k]?
+instantiate HashMap UInt64 UInt64
+@[export at_or] def atOr (m : HashMap UInt64 UInt64) (k fallback : UInt64) : UInt64 := m.getD k fallback
+@[export restock] def restock (m : HashMap String UInt64) (k : String) (x : UInt64) : HashMap String UInt64 :=
+  m.insert k x
+@[export listing] def listing (m : HashMap String UInt64) : Array (String × UInt64) := m.toArray
+@[export fresh] def fresh (x : UInt64) : Vec UInt64 := ({} : Vec UInt64).push x
+@[export turn] def turn (d : VecDeque String) : VecDeque String := d.popFront
+@[export has] def has (s : HashSet UInt32) (k : UInt32) : Bool := s.contains k
+@[export count] def count (s : HashSet UInt32) : Nat := s.size
+"#;
+
+const MAP: &str = "::std::collections::HashMap<::std::string::String, u64>";
+
+#[test]
+fn the_rust_signatures_and_the_codec() {
+    let code = code(PRICES, &Options::default());
+    assert!(code.contains(&format!("pub fn price(m: impl ::inlean_runtime::Pass<{MAP}>, k: impl ::inlean_runtime::Pass<::std::string::String>) -> u64 {{")), "{code}");
+    assert!(code.contains(&format!("pub fn restock(m: impl ::inlean_runtime::Pass<{MAP}>, k: impl ::inlean_runtime::Pass<::std::string::String>, x: u64) -> {MAP} {{")), "{code}");
+    assert!(code.contains(&format!("pub fn listing(m: impl ::inlean_runtime::Pass<{MAP}>) -> ::std::vec::Vec<(::std::string::String, u64)> {{")), "{code}");
+    assert!(code.contains("pub fn fresh(x: u64) -> ::std::vec::Vec<u64> {"), "{code}");
+    assert!(code.contains(
+        "pub fn turn(d: impl ::inlean_runtime::Pass<::std::collections::VecDeque<::std::string::String>>) -> ::std::collections::VecDeque<::std::string::String> {"
+    ), "{code}");
+    assert!(code.contains("pub fn has(s: impl ::inlean_runtime::Pass<::std::collections::HashSet<u32>>, k: u32) -> bool {"), "{code}");
+    assert!(code.contains("pub fn count(s: impl ::inlean_runtime::Pass<::std::collections::HashSet<u32>>) -> ::inlean_runtime::Nat {"), "{code}");
+    // The collection crosses as the Rust value an object holds.
+    assert!(code.contains(&format!("::inlean_runtime::Pass::pass::<::inlean_runtime::codec::Opaque<{MAP}>>(m)")), "{code}");
+    assert!(code.contains(&format!("<::inlean_runtime::codec::Opaque<{MAP}> as ::inlean_runtime::Codec>::from_lean(result)")), "{code}");
+    // The Lean signature names the library's type.
+    assert!(code.contains("#[doc = \" Lean: `price (m : Inlean.HashMap String UInt64) (k : String) : UInt64`\"]"), "{code}");
+}
+
+#[test]
+fn the_shims_of_operations() {
+    let code = code(PRICES, &Options::default());
+    // A lookup lends the map and the key, and runs the library's function.
+    let get = shim(&code, "Inlean.Instances.«HashMap String UInt64».get?");
+    assert!(get.starts_with(
+        "#[doc = \" `Inlean.Instances.«HashMap String UInt64».get?`, which runs `::inlean_runtime::collections::hash_map::get`: \
+         an operation of inlean's library.\"]"
+    ), "{get}");
+    assert!(get.contains(&format!("<::inlean_runtime::codec::Opaque<{MAP}> as ::inlean_runtime::Codec>::lend(&l0, |a0|")), "{get}");
+    assert!(get.contains("<::inlean_runtime::codec::String as ::inlean_runtime::Codec>::lend(&l1, |a1| ::inlean_runtime::collections::hash_map::get(a0, a1))"), "{get}");
+    assert!(!get.contains("returned_by_a_trusted_function"), "{get}");
+    assert!(!get.contains("trusted, not checked"), "{get}");
+    // An update takes the map and the key, and the map it returns may be kept for all threads.
+    let insert = shim(&code, "Inlean.Instances.«HashMap String UInt64».insert");
+    assert!(insert.contains(&format!("::inlean_runtime::codec::returned_by_a_trusted_function::<{MAP}>();")), "{insert}");
+    assert!(insert.contains(&format!("let a0 = <::inlean_runtime::codec::Opaque<{MAP}> as ::inlean_runtime::Codec>::from_lean(")), "{insert}");
+    assert!(insert.contains("let result = ::inlean_runtime::collections::hash_map::insert(a0, a1, "), "{insert}");
+    // A number is passed as itself.
+    let push = shim(&code, "Inlean.Instances.«Vec UInt64».push");
+    assert!(push.contains("unsafe fn m_l_Inlean_Instances_Vec_x20UInt64_push(x_0: ::inlean_runtime::Obj, x_1: u64) -> ::inlean_runtime::Obj {"), "{push}");
+    assert!(push.contains("::inlean_runtime::collections::vec::push(a0, "), "{push}");
+    let contains = shim(&code, "Inlean.Instances.«HashSet UInt32».contains");
+    assert!(contains.contains("x_1: u32) -> u8 {"), "{contains}");
+    assert!(contains.contains("::inlean_runtime::collections::hash_set::contains(a0, "), "{contains}");
+    assert!(shim(&code, "Inlean.Instances.«VecDeque String».popFront").contains("::inlean_runtime::collections::vec_deque::pop_front(a0)"));
+    assert!(shim(&code, "Inlean.Instances.«HashMap String UInt64».toArray").contains("::inlean_runtime::collections::hash_map::to_array(a0)"));
+    // `getD` returns the value itself, a number here, and lends the map; the key and the
+    // fallback are numbers and pass as themselves.
+    let get_or = shim(&code, "Inlean.Instances.«HashMap UInt64 UInt64».getD");
+    assert!(get_or.contains("which runs `::inlean_runtime::collections::hash_map::get_or`"), "{get_or}");
+    assert!(get_or.contains("_getD(x_0: ::inlean_runtime::Obj, x_1: u64, x_2: u64) -> u64 {"), "{get_or}");
+    assert!(get_or.contains(
+        "<::inlean_runtime::codec::Opaque<::std::collections::HashMap<u64, u64>> as ::inlean_runtime::Codec>::lend(&l0, |a0| \
+         ::inlean_runtime::collections::hash_map::get_or(a0, "
+    ), "{get_or}");
+    assert!(get_or.contains("<::inlean_runtime::codec::UInt64 as ::inlean_runtime::Codec>::into_lean(result)"), "{get_or}");
+    // With a `String` fallback the shim lends it too.
+    let get_or = shim(&code, "Inlean.Instances.«HashMap String UInt64».getD");
+    assert!(get_or.contains("::inlean_runtime::collections::hash_map::get_or(a0, a1, "), "{get_or}");
+    // Only the operations the exports reach have shims.
+    assert!(!code.contains("«HashMap String UInt64».erase`"), "{code}");
+}
+
+/// The empty collection of an instantiation is a declaration without parameters: its shim
+/// makes it once and keeps it.
+#[test]
+fn the_empty_collection_is_kept() {
+    let code = code(PRICES, &Options::default());
+    let empty = shim(&code, "Inlean.Instances.«Vec UInt64».empty");
+    assert!(empty.contains("static VALUE: ::inlean_runtime::Constant = ::inlean_runtime::Constant::new();"), "{empty}");
+    assert!(empty.contains("let result = ::inlean_runtime::collections::vec::empty();"), "{empty}");
+    assert!(empty.contains("VALUE.get(init)"), "{empty}");
+    assert!(empty.contains("returned_by_a_trusted_function::<::std::vec::Vec<u64>>()"), "{empty}");
+}
+
+/// The operations are inlean's to trust: an export that only uses collections has no
+/// `Trusted, not checked` line, and no Rust definition is made for a collection type.
+#[test]
+fn no_trusted_line_and_no_rust_definition() {
+    let code = code(PRICES, &Options::default());
+    for export in ["price", "lookup", "at_or", "restock", "listing", "fresh", "turn", "has", "count"] {
+        let lines = docs(&code, export);
+        assert_eq!(lines.len(), 1, "{export}: {lines:#?}");
+        assert!(lines[0].starts_with("#[doc = \" Lean: `"), "{export}: {lines:#?}");
+    }
+    assert!(!code.contains("Trusted, not checked"), "{code}");
+    for name in ["Vec", "VecDeque", "HashMap", "HashSet", "Shape"] {
+        assert!(!code.contains(&format!("pub struct {name}")) && !code.contains(&format!("pub enum {name}")), "{name}:\n{code}");
+    }
+    assert!(!code.contains("impl ::inlean_runtime::Codec for"), "no codec of its own for a collection:\n{code}");
+}
+
+#[test]
+fn the_generated_code_runs() {
+    let code = code(PRICES, &Options::default());
+    support::run(
+        &code,
+        r#"
+        use std::collections::{HashMap, HashSet, VecDeque};
+        let prices: HashMap<String, u64> = [("tea".to_owned(), 400), ("milk".to_owned(), 120)].into_iter().collect();
+        assert_eq!(price(&prices, "tea"), 400);
+        assert_eq!(price(&prices, "salt"), 0);
+        assert_eq!(lookup(&prices, "tea"), Some(400));
+        assert_eq!(lookup(&prices, "salt"), None);
+        let numbers: HashMap<u64, u64> = [(1, 10)].into_iter().collect();
+        assert_eq!(at_or(&numbers, 1, 5), 10);
+        assert_eq!(at_or(&numbers, 2, 5), 5);
+        let prices = restock(prices, "tea", 450);
+        assert_eq!(prices["tea"], 450);
+        assert_eq!(listing(&prices), prices.clone().into_iter().collect::<Vec<_>>());
+        assert_eq!(fresh(7), vec![7]);
+        let d: VecDeque<String> = ["a".to_owned(), "b".to_owned()].into_iter().collect();
+        assert_eq!(turn(d), ["b".to_owned()].into_iter().collect::<VecDeque<_>>());
+        let s: HashSet<u32> = [1, 2].into_iter().collect();
+        assert!(has(&s, 2) && !has(&s, 3));
+        assert_eq!(count(s), ::inlean_runtime::Nat::from(2u8));
+        let live = ::inlean_runtime::live_objects();
+        assert_eq!(fresh(8), vec![8]);
+        assert_eq!(price(&prices, "milk"), 120);
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}
+
+/// A declaration bound to an operation that is that operation, written out by hand rather than
+/// by `instantiate`, is the same thing; one that takes its function's argument by currying is
+/// too.
+#[test]
+fn a_faithful_declaration_by_hand_is_accepted() {
+    let snippet = "import Inlean\nopen Inlean\n\
+                   @[extern \"Inlean.Vec.Model.push\"] def pushEta (v : Vec String) : String → Vec String := Inlean.Vec.Model.push v\n\
+                   @[extern \"Inlean.Vec.Model.size\"] def mySize (v : @& Vec String) : Nat := Inlean.Vec.Model.size v\n\
+                   @[export f] def f (v : Vec String) (a : String) : Vec String := pushEta v a\n\
+                   @[export g] def g (v : Vec String) : Nat := mySize v";
+    let code = code(snippet, &Options::default());
+    assert!(shim(&code, "pushEta").contains("::inlean_runtime::collections::vec::push(a0, a1)"), "{code}");
+    support::run(
+        &code,
+        r#"
+        assert_eq!(f(vec!["a".to_owned()], "b"), vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(g(vec!["a".to_owned()]), ::inlean_runtime::Nat::from(1u8));
+        "#,
+    );
+}
+
+fn forged(name: &str, model: &str) -> String {
+    format!(
+        "`{name}` is bound to `{model}` of inlean's library, but it is not that function applied to its own parameters in order, \
+         so the Rust function would not compute what `{name}` says; `instantiate` writes the operations of a collection"
+    )
+}
+
+#[test]
+fn a_forged_operation_is_rejected() {
+    // Another body.
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[extern \"Inlean.Vec.Model.size\"] def fakeSize (v : @& Vec String) : Nat := v.items.size + 1\n\
+                   @[export fake] def fake (v : Vec String) : Nat := fakeSize v";
+    rejected_exactly(snippet, &Options::default(), &forged("fakeSize", "Inlean.Vec.Model.size"));
+    // The right function, with its parameters swapped.
+    let snippet = "import Inlean\nopen Inlean\ninstantiate HashMap String String\n\
+                   @[extern \"Inlean.HashMap.Model.insert\"] def ins (m : HashMap String String) (v k : String) : HashMap String String :=\n  \
+                   Inlean.HashMap.Model.insert m k v\n\
+                   @[export f] def f (m : HashMap String String) : HashMap String String := ins m \"a\" \"b\"";
+    rejected_exactly(snippet, &Options::default(), &forged("ins", "Inlean.HashMap.Model.insert"));
+    // The right function, with one of its own arguments fixed.
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[extern \"Inlean.Vec.Model.append\"] def twice (v : Vec String) : Vec String := Inlean.Vec.Model.append v v\n\
+                   @[export f] def f (v : Vec String) : Vec String := twice v";
+    rejected_exactly(snippet, &Options::default(), &forged("twice", "Inlean.Vec.Model.append"));
+    // A function of the library that has no Rust function, applied as an operation is.
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[extern \"Inlean.Vec.size\"] def mySize (v : @& Vec String) : Nat := Inlean.Vec.size v\n\
+                   @[export f] def f (v : Vec String) : Nat := mySize v";
+    rejected_exactly(
+        snippet,
+        &Options::default(),
+        "`f` reaches `mySize`, which is `Inlean.Vec.size` of inlean's library, which this version of inlean has no Rust function for",
+    );
+}
+
+/// The right function partially applied: its first argument is a closed term, not a parameter.
+/// Rust's `vec::push` takes two arguments and the declaration has one.
+#[test]
+fn a_partially_applied_operation_is_rejected() {
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[extern \"Inlean.Vec.Model.push\"] def pushOne (a : String) : Vec String := Inlean.Vec.Model.push Inlean.Vec.Model.empty a\n\
+                   @[export f] def f (a : String) : Vec String := pushOne a";
+    rejected_exactly(snippet, &Options::default(), &forged("pushOne", "Inlean.Vec.Model.push"));
+}
+
+const LOOKS_VEC: &str = "; a Rust `Vec` stands for a `Vec`, so compiled code can use only the operations of the collection. \
+                         What the model holds, such as `items` or `content`, is for proofs";
+
+#[test]
+fn looking_inside_a_collection_is_rejected() {
+    let head = "import Inlean\nopen Inlean\ninstantiate Vec String\ninstantiate HashMap String UInt64\n";
+    for export in [
+        "@[export peek] def peek (v : Vec String) : Nat := v.items.size",
+        "@[export peek] def peek (a : Array String) : Vec String := ⟨a⟩",
+        "@[export peek] def peek (v : Vec String) : Nat := match v with | ⟨a⟩ => a.size",
+    ] {
+        rejected_exactly(&format!("{head}{export}"), &Options::default(), &format!("`peek` looks inside `Vec`{LOOKS_VEC}"));
+    }
+    rejected_exactly(
+        &format!("{head}@[noinline] def helper (v : Vec String) : Nat := v.items.size\n@[export peek] def peek (v : Vec String) : Nat := helper v + 1"),
+        &Options::default(),
+        &format!("`peek` looks inside `Vec`, in `helper`{LOOKS_VEC}"),
+    );
+    let looks_map = "looks inside `HashMap`; a Rust `HashMap` stands for a `HashMap`, so compiled code can use only the operations \
+                     of the collection. What the model holds, such as `items` or `content`, is for proofs";
+    rejected_exactly(
+        &format!("{head}@[export peek] def peek (m : HashMap String UInt64) : Nat := m.content.size"),
+        &Options::default(),
+        &format!("`peek` {looks_map}"),
+    );
+    rejected_exactly(
+        &format!("{head}@[export peek] def peek (m : HashMap String UInt64) : HashMap String UInt64 := ⟨m.content, m.shape⟩"),
+        &Options::default(),
+        &format!("`peek` {looks_map}"),
+    );
+}
+
+#[test]
+fn a_model_function_cannot_run() {
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n@[export count] def count (v : Vec String) : Nat := Vec.Model.size v";
+    rejected_exactly(
+        snippet,
+        &Options::default(),
+        "failed to compile definition, consider marking it as 'noncomputable' because it depends on 'Vec.Model.size', which is 'noncomputable'",
+    );
+}
+
+#[test]
+fn a_collection_that_is_not_instantiated() {
+    let snippet = "import Inlean\nopen Inlean\n@[export count] def count (v : Vec String) : Nat := v.size";
+    let messages = rejection(snippet, &Options::default());
+    let message = &messages.iter().find(|(_, m)| m.starts_with("failed to synthesize")).expect("Lean's error").1;
+    assert!(message.starts_with("failed to synthesize instance of type class\n  Vec.Ops String\n"), "{message}");
+    assert!(
+        message.ends_with(
+            "\n\na `Vec` is used at element types it has no operations for; add `instantiate Vec String` to the block, \
+             once for each collection of each element type"
+        ),
+        "{message}"
+    );
+    let snippet = "import Inlean\nopen Inlean\ninstantiate HashMap String UInt64\n\
+                   @[export count] def count (m : HashMap String UInt32) : Nat := m.size";
+    rejected_with(snippet, &Options::default(), &["add `instantiate HashMap String UInt32` to the block"]);
+}
+
+#[test]
+fn a_malformed_instantiation() {
+    let messages = rejection(
+        "import Inlean\nopen Inlean\ninstantiate HashMap String\ninstantiate Deque String\ninstantiate Vec\n\
+         instantiate HashSet String UInt64\ninstantiate VecDeque",
+        &Options::default(),
+    );
+    let expected = [
+        (3, "`instantiate HashMap` takes two types, of a key and of a value"),
+        (4, "`instantiate` is for `Vec`, `VecDeque`, `HashMap` and `HashSet`, not `Deque`"),
+        (5, "`instantiate Vec` takes one type, the type of an element"),
+        (6, "`instantiate HashSet` takes one type, the type of an element"),
+        (7, "`instantiate VecDeque` takes one type, the type of an element"),
+    ];
+    for (line, message) in expected {
+        assert!(messages.contains(&(line, message.to_owned())), "{message}\nin {messages:#?}");
+    }
+}
+
+fn cannot_hold(decl: &str, param: &str, short: &str, found: &str) -> String {
+    let a = if found == "Int" { "an" } else { "a" };
+    format!(
+        "`{decl}` takes `{param}`, but a `{short}` cannot hold {a} `{found}` yet: the Rust collection can end up where every thread \
+         reads it, and {a} `{found}` is a Lean object that only one thread may count; use a fixed-width integer"
+    )
+}
+
+#[test]
+fn nat_and_int_cannot_be_held() {
+    let snippet = "import Inlean\nopen Inlean\n\
+                   structure Box where\n  n : Nat\n  deriving DecidableEq, Hashable\n\
+                   instantiate Vec Nat\ninstantiate Vec (Option Nat)\ninstantiate Vec Box\n\
+                   instantiate HashMap String Int\ninstantiate HashMap Nat String\ninstantiate HashSet Int\n\
+                   @[export a] def a (v : Vec Nat) : Nat := v.size\n\
+                   @[export b] def b (v : Vec (Option Nat)) : Nat := v.size\n\
+                   @[export c] def c (v : Vec Box) : Nat := v.size\n\
+                   @[export d] def d (m : HashMap String Int) : Nat := m.size\n\
+                   @[export e] def e (m : HashMap Nat String) : Nat := m.size\n\
+                   @[export f] def f (n : UInt64) : HashSet Int := ({} : HashSet Int).insert n.toNat";
+    let messages: Vec<String> = rejection(snippet, &Options::default()).into_iter().map(|(_, m)| m).collect();
+    for expected in [
+        cannot_hold("a", "v : Inlean.Vec Nat", "Vec", "Nat"),
+        cannot_hold("b", "v : Inlean.Vec (Option Nat)", "Vec", "Nat"),
+        cannot_hold("c", "v : Inlean.Vec Box", "Vec", "Nat"),
+        cannot_hold("d", "m : Inlean.HashMap String Int", "HashMap", "Int"),
+        cannot_hold("e", "m : Inlean.HashMap Nat String", "HashMap", "Nat"),
+    ] {
+        assert!(messages.contains(&expected), "{expected}\nin {messages:#?}");
+    }
+    assert!(messages.iter().any(|m| m.starts_with("`f` returns") && m.contains("a `HashSet` cannot hold an `Int` yet")), "{messages:#?}");
+}
+
+#[test]
+fn keys_that_cannot_be_hashed_in_rust() {
+    let key = |reason: &str| format!("a key of a `HashMap` cannot have a type that {reason}");
+    // A structure of the block that a Rust value of the crate stands for.
+    let snippet = "import Inlean\nopen Inlean\nstructure Key where\n  id : UInt64\n  deriving DecidableEq, Hashable\n\
+                   @[extern \"k\"] def Key.new (id : UInt64) : Key := ⟨id⟩\n\
+                   instantiate HashMap Key String\n@[export a] def a (m : HashMap Key String) : Nat := m.size";
+    let options = Options { foreign: pairs(&[("Key", "crate::Key")]), trusted: pairs(&[("Key.new", "crate::Key::new")]), ..Options::default() };
+    rejected_exactly(
+        snippet,
+        &options,
+        &format!("`a` takes `m : Inlean.HashMap Key String`, but {}", key("is or holds a type the crate names in Cargo.toml, which may not be `Eq` and `Hash`")),
+    );
+    // A structure the crate maps to a primitive type of its own.
+    let snippet = "import Inlean\nopen Inlean\nstructure Ident where\n  n : UInt64\n  deriving DecidableEq, Hashable\n\
+                   instantiate HashSet Ident\n@[export a] def a (s : HashSet Ident) : Nat := s.size";
+    rejected_exactly(
+        snippet,
+        &Options { types: pairs(&[("Ident", "crate::Ident")]), ..Options::default() },
+        "`a` takes `s : Inlean.HashSet Ident`, but a key of a `HashSet` cannot have a type that is or holds a type the crate names \
+         in Cargo.toml, which may not be `Eq` and `Hash`",
+    );
+    // A collection, given instances by hand.
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec UInt64\n\
+                   instance : Hashable (Vec UInt64) := ⟨fun _ => 0⟩\n\
+                   instance : DecidableEq (Vec UInt64) := fun a b =>\n  \
+                   if h : a.items = b.items then isTrue (Vec.ext h) else isFalse (fun e => h (e ▸ rfl))\n\
+                   instantiate HashMap (Vec UInt64) UInt64\n\
+                   @[export a] def a (m : HashMap (Vec UInt64) UInt64) : Nat := m.size";
+    rejected_exactly(
+        snippet,
+        &Options::default(),
+        &format!(
+            "`a` takes `m : Inlean.HashMap (Inlean.Vec UInt64) UInt64`, but {}",
+            key("is or holds a collection of inlean's library, which Lean has no equality for")
+        ),
+    );
+    // A float: Lean stops first, as `Float` is not `Hashable`, let alone `LawfulBEq`.
+    let messages = rejection("import Inlean\nopen Inlean\ninstantiate HashMap Float UInt64", &Options::default());
+    assert!(messages.iter().any(|(line, m)| *line == 3 && m.starts_with("failed to synthesize instance of type class\n  Hashable Float")), "{messages:#?}");
+}
+
+/// `deriving BEq` gives an instance that Lean does not know to be lawful. Lean reports it for
+/// each declaration `instantiate` writes; `expand` keeps one message per place.
+#[test]
+fn a_key_without_lawful_equality_is_reported_once_per_place() {
+    let snippet = "import Inlean\nopen Inlean\nstructure Point where\n  x : UInt64\n  deriving BEq, Hashable\n\
+                   instantiate HashMap Point UInt64\ninstantiate HashSet Point\n\
+                   @[export at_point] def atPoint (m : HashMap Point UInt64) (p : Point) : Option UInt64 := m.get? p";
+    let messages = rejection(snippet, &Options::default());
+    let lawful: Vec<u32> = messages.iter().filter(|(_, m)| m.starts_with("failed to synthesize instance of type class\n  LawfulBEq Point")).map(|(line, _)| *line).collect();
+    assert_eq!(lawful, [6, 7, 8], "{messages:#?}");
+}
+
+/// An entry of the `trusted` table cannot replace the function of an operation: the library's
+/// runs, and no `Trusted, not checked` line is written.
+#[test]
+fn a_trusted_entry_for_an_operation_is_ignored() {
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec UInt64\n\
+                   @[export grow] def grow (v : Vec UInt64) (x : UInt64) : Vec UInt64 := v.push x";
+    let options = Options { trusted: pairs(&[("Inlean.Instances.«Vec UInt64».push", "crate::evil_push")]), ..Options::default() };
+    let generated = code(snippet, &options);
+    assert!(!generated.contains("evil_push"), "{generated}");
+    assert!(shim(&generated, "Inlean.Instances.«Vec UInt64».push").contains("::inlean_runtime::collections::vec::push(a0, "), "{generated}");
+    assert_eq!(docs(&generated, "grow"), ["#[doc = \" Lean: `grow (v : Inlean.Vec UInt64) (x : UInt64) : Inlean.Vec UInt64`\"]"]);
+    // `crate::evil_push` does not exist, and the code compiles and runs.
+    support::run(&generated, "assert_eq!(grow(vec![1u64], 2), vec![1, 2]);");
+    // The same for a lent operation that returns a number.
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec String\n\
+                   @[export count] def count (v : Vec String) : Nat := v.size";
+    let options = Options { trusted: pairs(&[("Inlean.Instances.«Vec String».size", "crate::my_size")]), ..Options::default() };
+    let generated = code(snippet, &options);
+    assert!(!generated.contains("my_size") && !generated.contains("Trusted, not checked"), "{generated}");
+    assert!(shim(&generated, "Inlean.Instances.«Vec String».size").contains("::inlean_runtime::collections::vec::size(a0)"), "{generated}");
+    assert_eq!(docs(&generated, "count"), ["#[doc = \" Lean: `count (v : Inlean.Vec String) : Nat`\"]"]);
+    support::run(&generated, "assert_eq!(count(vec![String::new(); 3]), ::inlean_runtime::Nat::from(3u8));");
+}
+
+/// The rest of the policy holds in a block with collections.
+#[test]
+fn the_policy_still_holds_with_collections() {
+    let head = "import Inlean\nopen Inlean\ninstantiate Vec UInt64\n\
+                @[export grow] def grow (v : Vec UInt64) (x : UInt64) : Vec UInt64 := v.push x\n";
+    let cases = [
+        (
+            "theorem grow_size (v : Vec UInt64) (x : UInt64) : (grow v x).size = v.size + 2 := by\n  sorry",
+            "`grow_size` depends on `sorry`",
+        ),
+        (
+            "axiom everything (v : Vec UInt64) : v.size = 0\ntheorem grow_zero (v : Vec UInt64) (x : UInt64) : (grow v x).size = 0 := everything _",
+            "`grow_zero` depends on the axiom `everything`",
+        ),
+        ("@[export peek] unsafe def peek (v : Vec UInt64) : UInt64 := (v.push 1).size.toUInt64", "`peek` is `unsafe`"),
+        (
+            "def fastImpl (v : Vec UInt64) : Vec UInt64 := v\n@[implemented_by fastImpl] def slow (v : Vec UInt64) : Vec UInt64 := v.push 1\n\
+             @[export call_slow] def callSlow (v : Vec UInt64) : Vec UInt64 := slow v",
+            "`slow` is `@[implemented_by fastImpl]`: what would run is not what the proofs are about",
+        ),
+        (
+            "@[extern \"sneak\"] def sneak (v : Vec UInt64) : Vec UInt64 := v.push 1\n@[export snuck] def snuck (v : Vec UInt64) : Vec UInt64 := sneak v",
+            "`sneak` is `@[extern]`: there is no Lean code to translate",
+        ),
+    ];
+    for (rest, expected) in cases {
+        rejected_with(&format!("{head}{rest}"), &Options::default(), &[expected]);
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "inlean-collections"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# A Rust type that the blocks hold in collections: `Url` is declared `opaque Url : Type`.
+# The collections themselves need no entry.
+[package.metadata.inlean.opaque]
+"Url" = "crate::Url"
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }

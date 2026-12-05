@@ -110,7 +110,7 @@ jobs:
       # even when the tests failed, so that both results are known.
       - name: Package
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.rust == 'stable' }}
-        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-foreign --exclude inlean-bench
+        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-foreign --exclude inlean-collections --exclude inlean-bench
 
       # As docs.rs builds them: DOCS_RS forbids downloading Lean, and a warning is an error.
       - name: Build the docs

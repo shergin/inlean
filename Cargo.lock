@@ -60,6 +60,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "inlean-collections"
+version = "0.0.0"
+dependencies = [
+ "inlean",
+]
+
+[[package]]
 name = "inlean-e2e"
 version = "0.0.0"
 dependencies = [

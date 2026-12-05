@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/inlean", "crates/inlean-macros", "crates/inlean-codegen", "crates/inlean-runtime", "examples/demo", "tests/e2e", "tests/primitive", "tests/opaque", "tests/foreign", "benches/crossing"]
+members = ["crates/inlean", "crates/inlean-macros", "crates/inlean-codegen", "crates/inlean-runtime", "examples/demo", "tests/e2e", "tests/primitive", "tests/opaque", "tests/foreign", "tests/collections", "benches/crossing"]
 
 [workspace.package]
 version = "0.1.0"
