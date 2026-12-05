@@ -708,4 +708,264 @@ mod tests {
         }
         assert_eq!(v(&three), expected);
     }
+
+    /// Quotient and remainder by shifting and subtracting one bit at a time.
+    fn ref_divrem(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>) {
+        let b = ref_trim(b.to_vec());
+        assert!(!b.is_empty());
+        let bits = a.len() * 64;
+        let mut quotient = vec![0u64; a.len()];
+        let mut rest: Vec<u64> = Vec::new();
+        for i in (0..bits).rev() {
+            // rest = 2 * rest + bit i of a
+            rest = ref_add(&rest, &rest);
+            if a[i / 64] >> (i % 64) & 1 == 1 {
+                rest = ref_add(&rest, &[1]);
+            }
+            if compare(&rest, &b) != Ordering::Less {
+                rest = ref_sub(&rest, &b);
+                quotient[i / 64] |= 1 << (i % 64);
+            }
+        }
+        (ref_trim(quotient), rest)
+    }
+
+    fn ref_sub(a: &[u64], b: &[u64]) -> Vec<u64> {
+        let mut out = vec![0u64; a.len()];
+        let mut borrow = 0i128;
+        for (i, slot) in out.iter_mut().enumerate() {
+            let d = a[i] as i128 - b.get(i).copied().unwrap_or(0) as i128 - borrow;
+            borrow = (d < 0) as i128;
+            *slot = d.rem_euclid(1 << 64) as u64;
+        }
+        assert_eq!(borrow, 0, "ref_sub of a larger number");
+        ref_trim(out)
+    }
+
+    /// `divrem` against the reference and against its defining equation.
+    fn check_divrem(a: &[u64], b: &[u64], what: &str) {
+        let (q, r) = divrem(a, b);
+        let (rq, rr) = ref_divrem(a, b);
+        assert_eq!(v(&q), rq, "quotient: {what}");
+        assert_eq!(v(&r), rr, "remainder: {what}");
+        assert_eq!(compare(&r, b), Ordering::Less, "remainder below divisor: {what}");
+        assert_eq!(v(&add(&mul(&q, b), &r)), ref_trim(a.to_vec()), "q * b + r: {what}");
+    }
+
+    /// Divisors with the top bit set and `high` below them, the preconditions, against `u128`.
+    #[test]
+    fn div_two_by_one_agrees_with_u128_division() {
+        let check = |high: u64, low: u64, divisor: u64| {
+            assert!(divisor >> 63 == 1 && high < divisor);
+            let n = (high as u128) << 64 | low as u128;
+            let expected = ((n / divisor as u128) as u64, (n % divisor as u128) as u64);
+            assert_eq!(div_two_by_one(high, low, divisor), expected, "{high:#x}:{low:#x} / {divisor:#x}");
+        };
+        // Divisors whose halves are at their extremes, and the largest and smallest `high`.
+        let divisors = [
+            1u64 << 63,
+            (1 << 63) | 1,
+            (1 << 63) | 0xffff_ffff,
+            (1 << 63) | (1 << 32),
+            0x8000_0001_0000_0000,
+            0xffff_ffff_0000_0000,
+            0xffff_ffff_0000_0001,
+            0xffff_fffe_ffff_ffff,
+            u64::MAX - 1,
+            u64::MAX,
+            0x8000_0000_ffff_ffff,
+            0xc000_0000_0000_0000,
+        ];
+        let lows = [0u64, 1, 0xffff_ffff, 1 << 32, (1 << 63) - 1, 1 << 63, u64::MAX - 1, u64::MAX];
+        for &d in &divisors {
+            let highs = [0u64, 1, 0xffff_ffff, 1 << 32, d >> 1, d >> 32, (d >> 32) << 32, d - 2, d - 1];
+            for &high in &highs {
+                if high < d {
+                    for &low in &lows {
+                        check(high, low, d);
+                    }
+                }
+            }
+        }
+        let mut rng = Rng(0xd1);
+        for i in 0..200_000 {
+            let d = rng.next() | 1 << 63;
+            let d = match i % 5 {
+                0 => d & !0xffff_ffff,
+                1 => d | 0xffff_ffff,
+                _ => d,
+            };
+            let high = match i % 7 {
+                0 => d - 1,
+                1 => d - 1 - (rng.next() % 1000).min(d - 1),
+                2 => rng.next() % (1 << 32),
+                _ => rng.next() % d,
+            };
+            let low = match i % 3 {
+                0 => u64::MAX,
+                _ => rng.next(),
+            };
+            check(high, low, d);
+        }
+    }
+
+    /// Division by one limb: the word division when nothing carries, and the two-word one.
+    #[test]
+    fn divrem_small_agrees_with_the_reference() {
+        let mut rng = Rng(31);
+        let divisors = [1u64, 2, 3, 7, 10, 1 << 32, (1 << 32) + 1, (1 << 63) - 1, 1 << 63, u64::MAX - 1, u64::MAX];
+        for len in [1usize, 2, 3, 7, 8, 9, 17] {
+            for &d in &divisors {
+                let shapes = [rng.number(len), vec![u64::MAX; len], { let mut x = vec![0u64; len]; x[len - 1] = 1; x }, {
+                    // Limbs below the divisor, so that every step carries.
+                    (0..len).map(|_| rng.next() % d).collect::<Vec<u64>>()
+                }];
+                for a in shapes {
+                    let (q, r) = divrem_small(&a, d);
+                    let (rq, rr) = ref_divrem(&a, &[d]);
+                    assert_eq!(v(&q), rq, "{a:?} / {d}");
+                    assert_eq!(ref_trim(vec![r]), rr, "{a:?} % {d}");
+                }
+            }
+        }
+    }
+
+    /// Knuth's division on random operands of every length, with and without normalization.
+    #[test]
+    fn divrem_agrees_with_the_reference() {
+        let mut rng = Rng(0x0dd);
+        for la in [1usize, 2, 3, 4, 5, 8, 9, 12] {
+            for lb in 1..=la {
+                for i in 0..12 {
+                    let a = rng.number(la);
+                    let mut b = rng.number(lb);
+                    match i % 4 {
+                        // The divisor normalized already, or with one bit set in its top limb.
+                        0 => *b.last_mut().unwrap() |= 1 << 63,
+                        1 => *b.last_mut().unwrap() = 1,
+                        _ => {}
+                    }
+                    check_divrem(&a, &b, &format!("{la} by {lb} limbs, case {i}"));
+                }
+            }
+        }
+    }
+
+    /// Steps whose top remainder limb equals the divisor's top limb, so that the first
+    /// estimate of the digit is 2^64 or more and comes down in the correction.
+    #[test]
+    fn divrem_with_an_estimate_that_does_not_fit_a_limb() {
+        let mut rng = Rng(0xe57);
+        for n in [2usize, 3, 4, 8, 9] {
+            for i in 0..60 {
+                let mut b = rng.number(n);
+                if i % 2 == 0 {
+                    *b.last_mut().unwrap() |= 1 << 63;
+                }
+                // A remainder just below the divisor: the same top limbs, smaller low ones.
+                let delta = match i % 3 {
+                    0 => vec![1u64],
+                    1 => vec![rng.next() % 1000 + 1],
+                    _ => vec![rng.next(), rng.next() % 4],
+                };
+                if compare(&b, &delta) != Ordering::Greater {
+                    continue;
+                }
+                let below = ref_sub(&b, &delta);
+                // Dividends of the remainder followed by one or two random limbs.
+                for extra in 1..=2usize {
+                    let mut a: Vec<u64> = (0..extra).map(|_| rng.next()).collect();
+                    a.extend_from_slice(&below);
+                    check_divrem(&a, &b, &format!("{n} limbs, delta {delta:?}, {extra} extra"));
+                }
+                // The normalized case built directly: top limbs equal and the rest smaller.
+                if b[n - 1] >> 63 == 1 && b[n - 2] > 0 {
+                    let mut a = vec![rng.next()];
+                    a.extend_from_slice(&b[..n - 1]);
+                    a[n - 1] = b[n - 2] - 1;
+                    a.push(b[n - 1]);
+                    check_divrem(&a, &b, &format!("{n} limbs, equal tops"));
+                }
+            }
+        }
+    }
+
+    /// Digits whose estimate passes the two-limb test but is still one too large, so that
+    /// the divisor is added back: `u = q * b - 1` for a divisor whose lowest limb is all ones.
+    #[test]
+    fn divrem_adds_back() {
+        let mut rng = Rng(0xadd);
+        for i in 0..400 {
+            let n = 3 + i % 4;
+            let mut b = rng.number(n);
+            b[0] = u64::MAX;
+            *b.last_mut().unwrap() |= 1 << 63;
+            if i % 5 == 0 {
+                b[n - 2] = 0;
+            }
+            let qhat = match i % 4 {
+                0 => 2 + rng.next() % 1000,
+                1 => rng.next() | 1 << 63,
+                2 => u64::MAX,
+                _ => rng.next().max(2),
+            };
+            let product = ref_mul(&b, &[qhat]);
+            let u = ref_sub(&product, &[1]);
+            // The estimate of the digit from the top limbs passes the test with the second
+            // limb of the divisor: `qhat` times the top two divisor limbs is at most the top
+            // limbs of `u`.
+            let top_u = ref_trim(u[1..].to_vec());
+            assert_ne!(compare(&ref_mul(&b[1..], &[qhat]), &top_u), Ordering::Greater);
+            let (q, r) = divrem(&u, &b);
+            assert_eq!(v(&q), ref_trim(vec![qhat - 1]), "q, case {i}");
+            assert_eq!(v(&r), ref_sub(&b, &[1]), "r, case {i}");
+            check_divrem(&u, &b, &format!("add back, case {i}"));
+            // The same with a quotient of several digits, each over the add-back case.
+            let mut wide = vec![rng.next(); 2];
+            wide.extend_from_slice(&u);
+            check_divrem(&wide, &b, &format!("add back below, case {i}"));
+        }
+    }
+
+    /// Carries and borrows that stop early and that run through every limb.
+    #[test]
+    fn add_and_sub_carry_and_borrow_runs() {
+        for len in [1usize, 2, 7, 8, 9, 16, 17] {
+            for k in 0..len {
+                // Ones below limb `k`: adding one carries exactly to it.
+                let mut a = vec![u64::MAX; k];
+                a.extend(std::iter::repeat_n(5u64, len - k));
+                assert_eq!(v(&add(&a, &[1])), ref_add(&a, &[1]), "carry to {k} of {len}");
+                assert_eq!(v(&add(&[1], &a)), ref_add(&a, &[1]), "carry to {k} of {len}, swapped");
+                // Zeros below limb `k`: subtracting one borrows exactly from it.
+                let mut b = vec![0u64; k];
+                b.extend(std::iter::repeat_n(5u64, len - k));
+                assert_eq!(v(&sub(&b, &[1])), ref_sub(&b, &[1]), "borrow from {k} of {len}");
+                assert_eq!(v(&sub(&b, &b)), Vec::<u64>::new());
+                let short: Vec<u64> = b[..=k].to_vec();
+                assert_eq!(v(&sub(&b, &short)), ref_sub(&b, &short));
+            }
+        }
+        // Results that lose their top limbs are trimmed.
+        assert_eq!(v(&sub(&[0, 0, 1], &[1, u64::MAX, 0])), vec![u64::MAX]);
+        assert_eq!(v(&sub(&[5, 7], &[5, 7])), Vec::<u64>::new());
+    }
+
+    /// A number made of zeros inline and on the heap, after other values used the storage.
+    #[test]
+    fn zeros_are_zero() {
+        for len in [0usize, 1, INLINE - 1, INLINE, INLINE + 1, 40] {
+            let z = Limbs::zeros(len);
+            assert_eq!(z.len(), len);
+            assert!(z.iter().all(|&x| x == 0));
+        }
+        let mut rng = Rng(3);
+        for _ in 0..100 {
+            let (la, lb) = (1 + (rng.next() % 12) as usize, 1 + (rng.next() % 12) as usize);
+            let (a, b) = (rng.number(la), rng.number(lb));
+            let _ = mul(&a, &b);
+            let z = Limbs::zeros(INLINE);
+            assert!(z.iter().all(|&x| x == 0));
+        }
+    }
 }
