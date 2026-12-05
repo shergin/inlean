@@ -823,3 +823,29 @@ fn the_order_of_a_fold_over_a_table_cannot_be_proved() {
         }
     }
 }
+
+/// A set of pairs and a map with the same history do not have one shape: each kind of table
+/// has a type of its own for the steps of its history (`HashMap.Step`, `HashSet.Step`). Rust
+/// hashes the pair in the one and the key in the other, and lists the same entries in another
+/// order, so a theorem that the two shapes are equal would be false of the program.
+#[test]
+fn a_set_of_pairs_and_a_map_have_shapes_apart() {
+    let prefix = "import Inlean\nopen Inlean\ninstantiate HashSet (UInt8 × UInt8)\ninstantiate HashMap UInt8 UInt8\n\
+                  def pairs : HashSet (UInt8 × UInt8) := (({} : HashSet (UInt8 × UInt8)).insert (1, 10)).insert (2, 20)\n\
+                  def table : HashMap UInt8 UInt8 := (({} : HashMap UInt8 UInt8).insert 1 10).insert 2 20\n\
+                  @[export sizes] def sizes : Nat := pairs.size + table.size\n";
+    for proof in [
+        "rfl",
+        "by rfl",
+        "by simp [pairs, table, HashSet.insert, HashMap.insert, HashSet.Ops.insert_eq, HashMap.Ops.insert_eq, \
+         HashSet.Model.insert, HashMap.Model.insert, HashSet.empty, HashMap.empty, HashSet.Ops.empty_eq, \
+         HashMap.Ops.empty_eq, HashSet.Model.empty, HashMap.Model.empty]",
+        "by decide",
+    ] {
+        let snippet = format!("{prefix}theorem one_shape : pairs.shape = table.shape := {proof}");
+        let messages = rejection(&snippet, &Options::default());
+        assert!(messages.iter().any(|(line, _)| *line == 8), "{proof}\n{messages:#?}");
+    }
+    // Without the theorem the block is accepted: both tables work side by side.
+    code(prefix, &Options::default());
+}

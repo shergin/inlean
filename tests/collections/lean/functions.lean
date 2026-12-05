@@ -228,3 +228,22 @@ theorem set_any_insert (s : HashSet UInt64) (p : UInt64 → Bool) (k : UInt64) (
     (s.insert k).any p = true := by
   simp only [HashSet.any_eq, HashSet.content_insert, List.any_eq_true]
   exact ⟨k, by simp, h⟩
+
+/-! A set of pairs and a map with the same entries, side by side: each keeps a shape of its
+own, and each lists what it holds. -/
+
+instantiate HashSet (UInt8 × UInt8)
+instantiate HashMap UInt8 UInt8
+
+@[export pairs_and_table] def pairsAndTable (entries : Array (UInt8 × UInt8)) (k : UInt8 × UInt8) :
+    (Nat × Nat) × (Bool × Bool) × Array (UInt8 × UInt8) × Array (UInt8 × UInt8) :=
+  let pairs : HashSet (UInt8 × UInt8) := HashSet.ofArray entries
+  let table : HashMap UInt8 UInt8 := HashMap.ofArray entries
+  ((pairs.size, table.size), (pairs.contains k, table.get? k.1 == some k.2), pairs.toArray, table.toArray)
+@[export pairs_given] def pairsGiven (s : HashSet (UInt8 × UInt8)) (m : HashMap UInt8 UInt8) :
+    Array (UInt8 × UInt8) × Array (UInt8 × UInt8) :=
+  (s.filter (fun p => p.1 % 2 == 0) |>.toArray, m.filter (fun k _ => k % 2 == 0) |>.toArray)
+
+theorem pairs_listing (s : HashSet (UInt8 × UInt8)) : s.toArray.size = s.content.size := by simp
+theorem table_listing (m : HashMap UInt8 UInt8) (k v : UInt8) : (k, v) ∈ m.toArray ↔ m.get? k = some v := by
+  simp

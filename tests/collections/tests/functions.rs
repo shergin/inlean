@@ -394,3 +394,30 @@ fn an_arc_shared_by_threads() {
     });
     assert_eq!(*shared, m);
 }
+
+/// A `HashSet` of pairs and a `HashMap` with the same entries, made in one block: the sizes and
+/// membership agree, and each lists what it holds, in an order of its own.
+#[test]
+fn a_set_of_pairs_beside_a_map() {
+    let sorted = |mut v: Vec<(u8, u8)>| {
+        v.sort();
+        v
+    };
+    for n in [0u8, 1, 2, 7, 64, 200] {
+        let entries: Vec<(u8, u8)> = (0..n).map(|i| (i, i.wrapping_mul(7))).collect();
+        let ((set_size, map_size), ((in_set, in_map), (set_listed, map_listed))) =
+            balanced(|| pairs_and_table(&entries, (1u8, 7u8)));
+        assert_eq!((set_size, map_size), (Nat::from(n), Nat::from(n)));
+        assert_eq!((in_set, in_map), (n > 1, n > 1));
+        assert_eq!(sorted(set_listed), entries);
+        assert_eq!(sorted(map_listed), entries);
+        let set: HashSet<(u8, u8)> = entries.iter().copied().collect();
+        let map: HashMap<u8, u8> = entries.iter().copied().collect();
+        let (from_set, from_map) = balanced(|| pairs_given(&set, &map));
+        let even: Vec<(u8, u8)> = entries.iter().copied().filter(|(k, _)| k % 2 == 0).collect();
+        assert_eq!(from_set, set.iter().copied().filter(|(k, _)| k % 2 == 0).collect::<Vec<_>>());
+        assert_eq!(from_map, map.iter().map(|(k, v)| (*k, *v)).filter(|(k, _)| k % 2 == 0).collect::<Vec<_>>());
+        assert_eq!(sorted(from_set), even);
+        assert_eq!(sorted(from_map), even);
+    }
+}
