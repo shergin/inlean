@@ -308,6 +308,41 @@ def signatureMaps (exported : Array IR.Decl) (names : Array Name) : MetaM (Array
   return acc
 
 /--
+The opaque types of the snippet that occur in `ty`, added to `acc`: the constants declared as
+`opaque Name : Type`. Lean has no way to look inside a value of such a type or to make one, so
+compiled code only passes it on, shares it and gives it up. That is what lets the Rust side
+keep a value of a type of its own in the object.
+-/
+partial def collectOpaques (ty : Expr) (acc : Array Name) : MetaM (Array Name) := do
+  let ty ← whnfR ty
+  if ← isProp ty then return acc
+  let mut acc := acc
+  if let .const n _ := ty then
+    let env ← getEnv
+    if (env.getModuleIdxFor? n).isNone && !acc.contains n then
+      if let some (.opaqueInfo v) := env.find? n then
+        if (← whnf v.type) == mkSort Level.one then
+          acc := acc.push n
+  for a in ty.getAppArgs do
+    if ← isType a then acc ← collectOpaques a acc
+  return acc
+
+/-- The opaque types in the signature of `d` and in the fields of the types `names`. -/
+def signatureOpaques (exported : Array IR.Decl) (names : Array Name) : MetaM (Array Name) := do
+  let mut acc := #[]
+  for d in exported do
+    let info ← getConstInfo d.name
+    acc ← forallBoundedTelescope info.type (some d.params.size) (whnfType := true) fun xs ret => do
+      let acc ← xs.foldlM (fun acc x => do collectOpaques (← inferType x) acc) acc
+      collectOpaques ret acc
+  for n in names do
+    let .inductInfo iv ← getConstInfo n | continue
+    for c in iv.ctors do
+      acc ← forallTelescope (← getConstInfo c).type fun xs _ =>
+        xs.foldlM (fun acc x => do collectOpaques (← inferType x) acc) acc
+  return acc
+
+/--
 A map cannot be laid out from outside: where an entry goes depends on Lean's hash of its key.
 So for every map or set type at the boundary, two functions are added to the snippet that
 convert it from and to an array with Lean's own code, and the generated Rust goes through them.
@@ -404,16 +439,17 @@ unsafe def main (args : List String) : IO UInt32 := do
   let exported := exportedDecls env
   let coreCtx : Core.Context := { fileName := path, fileMap := FileMap.ofString input }
   let coreState : Core.State := { env }
-  let ((exports, types, adapters, bad, env), _) ← (do
+  let ((exports, types, adapters, opaques, bad, env), _) ← (do
       let exports ← (exported.mapM fun (d, e) => exportJson d e).run'
-      let (types, adapters) ← (do
+      let (types, adapters, opaques) ← (do
         let names ← exported.foldlM (fun acc (d, _) => signatureTypes d acc) #[]
         let maps ← signatureMaps (exported.map (·.1)) names
+        let opaques ← signatureOpaques (exported.map (·.1)) names
         let adapters ← maps.mapIdxM fun i ty => mkAdapter i ty
-        return (← names.mapM typeDefJson, adapters) : MetaM _).run'
+        return (← names.mapM typeDefJson, adapters, opaques) : MetaM _).run'
       -- Before the adapters' declarations exist: the policy is about what the user wrote.
       let bad ← violations
-      pure (exports, types, adapters, bad, ← getEnv) : CoreM _).toIO coreCtx coreState
+      pure (exports, types, adapters, opaques, bad, ← getEnv) : CoreM _).toIO coreCtx coreState
   let roots := exported.map (·.1.name) ++ adapters.flatMap (·.2)
   let (decls, missing) := closure env roots
   finish [
@@ -421,6 +457,7 @@ unsafe def main (args : List String) : IO UInt32 := do
     ("exports", Json.arr exports),
     ("types", Json.arr types),
     ("adapters", Json.arr (adapters.map (·.1))),
+    ("opaques", Json.arr (opaques.map fun n => Json.str n.toString)),
     ("decls", Json.arr (decls.map declJson)),
     ("missing", Json.arr (missing.map fun n => Json.str n.toString)),
     ("violations", Json.arr bad)]

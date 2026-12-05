@@ -53,6 +53,9 @@ pub struct Options {
     /// Rust types of the crate's choice: a Lean type as it is written, such as `BitVec 256`,
     /// and the path of the type that implements `Primitive` for it.
     pub types: Vec<(String, String)>,
+    /// The Rust types that stand for opaque Lean types: the name of a type a block declares
+    /// with `opaque`, and the path of the Rust type whose values Lean carries for it.
+    pub opaque: Vec<(String, String)>,
 }
 
 /// The parts of a dotted TOML key, where a quoted part may itself contain dots.
@@ -131,10 +134,11 @@ impl Options {
                 let full: Vec<&str> = full.iter().map(String::as_str).collect();
                 match full.as_slice() {
                     ["package", "metadata", "inlean", "trust-compiler"] => options.trust_compiler = value == "true",
-                    ["package", "metadata", "inlean", "types", lean] => {
+                    ["package", "metadata", "inlean", table @ ("types" | "opaque"), lean] => {
                         // Lean types are compared as written with single spaces.
                         let lean = lean.split_whitespace().collect::<Vec<_>>().join(" ");
-                        options.types.push((lean, unquote(value)));
+                        let entries = if *table == "types" { &mut options.types } else { &mut options.opaque };
+                        entries.push((lean, unquote(value)));
                     }
                     _ => {}
                 }
@@ -145,13 +149,24 @@ impl Options {
 
     /// What is wrong with the options, if anything.
     fn check(&self) -> Result<(), String> {
+        let rooted = |path: &str| {
+            (path.starts_with("crate::") || path.starts_with("::"))
+                && path.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+        };
         for (lean, path) in &self.types {
-            let rooted = path.starts_with("crate::") || path.starts_with("::");
-            let plain = path.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':');
-            if !rooted || !plain {
+            if !rooted(path) {
                 return Err(format!(
                     "Cargo.toml gives `{path}` as the Rust type for `{lean}`; \
                      write the path of a type that implements `inlean::Primitive`, starting with `crate::` or `::`"
+                ));
+            }
+        }
+        for (lean, path) in &self.opaque {
+            if !rooted(path) {
+                return Err(format!(
+                    "Cargo.toml gives `{path}` as the Rust type for the opaque type `{lean}`; \
+                     write the path of the type, starting with `crate::` or `::` \
+                     (name a generic type such as `Arc<T>` through a type alias of the crate)"
                 ));
             }
         }
@@ -240,10 +255,12 @@ pub fn expand(snippet: &str, module_name: &str, runtime: &str, options: &Options
     }
     // Reading and translating the IR recurse once per nesting level of the Lean code. A thread
     // with a large stack makes deep nesting a non-issue, whatever stack the caller runs on.
-    let (module_name, runtime, primitives) = (module_name.to_owned(), runtime.to_owned(), options.types.clone());
+    let (module_name, runtime) = (module_name.to_owned(), runtime.to_owned());
+    let (primitives, opaque_types) = (options.types.clone(), options.opaque.clone());
     let translate = move || {
         let mut module = ir::Module::from_json(&report.result).map_err(|e| format!("cannot read Lean's output: {e}"))?;
         module.primitives = primitives;
+        module.opaque_types = opaque_types;
         Ok(emit::emit(&module, &module_name, &runtime))
     };
     let translated: Result<_, String> = std::thread::Builder::new()

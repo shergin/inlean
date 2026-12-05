@@ -720,6 +720,37 @@ impl<C: Codec> Codec for Boxed<C> {
     }
 }
 
+/// A type the block declares `opaque`. Lean cannot look inside a value of it or make one, so
+/// nothing is converted: the value is the Rust value itself, in an object. It moves into Lean
+/// and moves back out. A value the caller keeps is cloned, and so is one that Lean still
+/// holds somewhere else when it comes out, which is why the type must be `Clone`.
+pub struct Opaque<T>(PhantomData<T>);
+
+impl<T: Clone + 'static> Codec for Opaque<T> {
+    type Rust = T;
+    type Repr = Obj;
+
+    fn into_lean(value: T) -> Value<Self> {
+        unsafe { Value::from_raw(o::hold_external(value)) }
+    }
+
+    fn to_lean(value: &T) -> Value<Self> {
+        Self::into_lean(value.clone())
+    }
+
+    fn from_lean(value: Value<Self>) -> T {
+        unsafe {
+            if o::is_exclusive(value.as_raw()) {
+                o::take_external(value.into_raw())
+            } else {
+                // The reference is given up when `value` goes out of scope, also if the
+                // clone panics.
+                o::external::<T>(value.as_raw()).clone()
+            }
+        }
+    }
+}
+
 /// `limbs` padded with zeros to `N` limbs, or `None` when there are more.
 pub(crate) fn fixed_limbs<const N: usize>(limbs: &[u64]) -> core::option::Option<[u64; N]> {
     let mut out = [0u64; N];

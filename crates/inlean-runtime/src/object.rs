@@ -19,6 +19,8 @@ pub const TAG_ARRAY: u8 = 246;
 pub const TAG_SARRAY: u8 = 248;
 pub const TAG_STRING: u8 = 249;
 pub const TAG_MPZ: u8 = 250;
+/// A value of a type the runtime does not know. Lean uses this tag for the same purpose.
+pub const TAG_EXTERNAL: u8 = 254;
 
 /// Most arguments a closure's function takes as separate parameters.
 pub const CLOSURE_MAX_ARGS: usize = 16;
@@ -305,11 +307,27 @@ struct Held<T> {
     value: T,
 }
 
+/// Whether an object that holds a `T` fits the blocks of [`allocate`], which are aligned
+/// for a word. A type that needs more, such as one with a `u128` in it, gets a block of its
+/// own from the system.
+const fn fits_blocks<T>() -> bool {
+    align_of::<Held<T>>() <= BLOCK_ALIGN
+}
+
 /// A new object that holds `value`.
 pub(crate) fn hold<T: Hold>(value: T) -> Obj {
-    const { assert!(align_of::<Held<T>>() <= BLOCK_ALIGN) };
     unsafe {
-        let held = allocate(size_of::<Held<T>>()).cast::<Held<T>>();
+        let held = if fits_blocks::<T>() {
+            allocate(size_of::<Held<T>>()).cast::<Held<T>>()
+        } else {
+            count_object(1);
+            let layout = Layout::new::<Held<T>>();
+            let memory = alloc(layout);
+            if memory.is_null() {
+                handle_alloc_error(layout);
+            }
+            memory.cast::<Held<T>>()
+        };
         held.write(Held { header: new_header(T::TAG, T::OTHER, 0), value });
         Obj(held.cast())
     }
@@ -326,7 +344,12 @@ pub(crate) unsafe fn held<'a, T: Hold>(o: Obj) -> &'a T {
 pub(crate) unsafe fn take_held<T: Hold>(o: Obj) -> T {
     let held = o.0.cast::<Held<T>>();
     let value = std::ptr::addr_of!((*held).value).read();
-    deallocate(o.0, size_of::<Held<T>>());
+    if fits_blocks::<T>() {
+        deallocate(o.0, size_of::<Held<T>>());
+    } else {
+        count_object(-1);
+        dealloc(o.0.cast(), Layout::new::<Held<T>>());
+    }
     value
 }
 
@@ -352,6 +375,73 @@ pub(crate) unsafe fn into_held<T: Hold>(o: Obj) -> T {
     let copy = held::<T>(o).copy();
     dec_ref(o);
     copy
+}
+
+// External values: a value of a type the runtime does not know, such as the Rust type a
+// crate names for an opaque Lean type. Lean never looks inside one. It only shares the
+// object and gives it up, so all the runtime has to know is how to free it.
+
+/// What the runtime knows about the type of an external value.
+pub(crate) struct Class {
+    /// Frees an object that holds a value of the type, and drops the value.
+    free: unsafe fn(Obj),
+}
+
+/// An external value as an object holds it: with its class first, so that the class is
+/// found without knowing the type.
+#[repr(C)]
+struct External<T> {
+    class: &'static Class,
+    value: T,
+}
+
+impl<T: Clone + 'static> External<T> {
+    const CLASS: &'static Class = &Class { free: free_external::<T> };
+}
+
+impl<T: Clone + 'static> Hold for External<T> {
+    const TAG: u8 = TAG_EXTERNAL;
+    /// Where the class is in the object, which depends on the alignment of the value.
+    const OTHER: u8 = {
+        let offset = std::mem::offset_of!(Held<External<T>>, value);
+        assert!(offset <= u8::MAX as usize, "inlean: an external type is aligned to more than a header can say");
+        offset as u8
+    };
+
+    unsafe fn copy(&self) -> External<T> {
+        External { class: self.class, value: self.value.clone() }
+    }
+}
+
+unsafe fn free_external<T: Clone + 'static>(o: Obj) {
+    drop(take_held::<External<T>>(o));
+}
+
+/// A new object that holds the external value `value`.
+pub(crate) fn hold_external<T: Clone + 'static>(value: T) -> Obj {
+    hold(External { class: External::<T>::CLASS, value })
+}
+
+/// The external value an object holds.
+///
+/// # Safety
+/// `o` was made by [`hold_external`] for a value of type `T`.
+pub(crate) unsafe fn external<'a, T: Clone + 'static>(o: Obj) -> &'a T {
+    &held::<External<T>>(o).value
+}
+
+/// The external value out of an object nothing else refers to. Gives up the object.
+///
+/// # Safety
+/// As for [`external`], and the caller owns the only reference to `o`.
+pub(crate) unsafe fn take_external<T: Clone + 'static>(o: Obj) -> T {
+    take_held::<External<T>>(o).value
+}
+
+/// Frees an object that holds an external value of whatever type.
+unsafe fn free_any_external(o: Obj) {
+    let class = o.0.cast::<u8>().add((*o.0).other as usize).cast::<&'static Class>().read();
+    (class.free)(o);
 }
 
 /// The objects an object refers to.
@@ -382,6 +472,7 @@ pub unsafe fn free_object(o: Obj) {
         TAG_SARRAY => crate::sarray::free(o),
         TAG_STRING => crate::string::free(o),
         TAG_MPZ => crate::nat::free_big(o),
+        TAG_EXTERNAL => free_any_external(o),
         tag => unreachable!("inlean: object of unknown kind {tag}"),
     }
 }

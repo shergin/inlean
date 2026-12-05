@@ -620,12 +620,17 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
             LeanTy::Sort => {
                 return Err(format!("is polymorphic (`{} : {}`); export it at concrete types", param.name, param.pp));
             }
-            ty => surface(ty, runtime, module, module_name).ok_or_else(|| {
-                format!(
-                    "takes `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
-                    param.name, param.pp
-                )
-            })?,
+            ty => {
+                if let Some(problem) = boundary::opaque_problem(ty, module) {
+                    return Err(format!("takes `{} : {}`, but {problem}", param.name, param.pp));
+                }
+                surface(ty, runtime, module, module_name).ok_or_else(|| {
+                    format!(
+                        "takes `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
+                        param.name, param.pp
+                    )
+                })?
+            }
         };
         if surface.ir != ir.ty {
             return Err(format!(
@@ -648,6 +653,9 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
             args.push(format!("lean_{i}.into_raw()"));
         }
         names.push(name);
+    }
+    if let Some(problem) = boundary::opaque_problem(&export.ret, module) {
+        return Err(format!("returns `{}`, but {problem}", export.ret_pp));
     }
     let result = surface(&export.ret, runtime, module, module_name).ok_or_else(|| {
         format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", export.ret_pp)

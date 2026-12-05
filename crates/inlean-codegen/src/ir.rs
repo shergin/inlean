@@ -293,9 +293,15 @@ pub struct Module {
     pub exports: Vec<Export>,
     /// The exported functions and everything they reach, standard library included.
     pub decls: Vec<Decl>,
+    /// The opaque types of the snippet that exported signatures use, by name: types Lean
+    /// cannot look inside, so that a Rust value of any type can stand for one of theirs.
+    pub opaques: Vec<String>,
     /// The crate's choice of Rust types: a Lean type as it is written, and the path of the
     /// type that implements `Primitive` for it. Not from Lean; empty until the caller sets it.
     pub primitives: Vec<(String, String)>,
+    /// The Rust types the crate names for opaque types: the name of the Lean type and the
+    /// path of the Rust type. Not from Lean; empty until the caller sets it.
+    pub opaque_types: Vec<(String, String)>,
 }
 
 impl Module {
@@ -324,7 +330,11 @@ impl Module {
                 .collect::<Result<_, String>>()?,
             None => Vec::new(),
         };
-        Ok(Module { types, adapters, exports, decls, primitives: Vec::new() })
+        let opaques = match json.get("opaques") {
+            Some(opaques) => arr(opaques)?.iter().map(string).collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
+        Ok(Module { types, adapters, exports, decls, opaques, primitives: Vec::new(), opaque_types: Vec::new() })
     }
 }
 

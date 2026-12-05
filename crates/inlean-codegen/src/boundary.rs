@@ -121,6 +121,34 @@ fn primitive<'a>(ty: &LeanTy, module: &'a Module) -> Option<&'a str> {
     module.primitives.iter().find(|(lean, _)| *lean == name).map(|(_, path)| path.as_str())
 }
 
+/// Whether Lean reports `name` as an opaque type of the snippet: a type it cannot look inside.
+fn is_opaque(name: &str, module: &Module) -> bool {
+    module.opaques.iter().any(|opaque| opaque == name)
+}
+
+/// The Rust type the crate names for the opaque type `name`.
+fn opaque_type<'a>(name: &str, module: &'a Module) -> Option<&'a str> {
+    module.opaque_types.iter().find(|(lean, _)| lean == name).map(|(_, path)| path.as_str())
+}
+
+/// What is wrong with the opaque types that `ty` mentions, if anything: one the crate names
+/// no Rust type for, or a Rust type named for a type that is not opaque. The second matters
+/// for more than the message: a Rust value may only stand for a type Lean cannot look inside.
+pub(crate) fn opaque_problem(ty: &LeanTy, module: &Module) -> Option<String> {
+    let LeanTy::Const(name, args) = ty else { return None };
+    match (is_opaque(name, module), opaque_type(name, module)) {
+        (true, None) => Some(format!(
+            "`{name}` is an opaque type with no Rust type; name one in Cargo.toml, \
+             as `\"{name}\" = \"crate::...\"` under `[package.metadata.inlean.opaque]`"
+        )),
+        (false, Some(_)) => Some(format!(
+            "Cargo.toml names a Rust type for `{name}` under `[package.metadata.inlean.opaque]`, \
+             but this block does not declare `{name}` as `opaque {name} : Type`"
+        )),
+        _ => args.iter().find_map(|arg| opaque_problem(arg, module)),
+    }
+}
+
 /// The Rust type of a `BitVec` of this width: an unsigned integer of the same size, or 64-bit
 /// limbs. Other widths would leave bits that no bit vector has.
 fn word(width: &LeanTy) -> Option<String> {
@@ -202,6 +230,11 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
                 codec: format!("{rt}::codec::Prod<{}, {}>", first.codec, second.codec),
             })
         }
+        (name, 0) if is_opaque(name, cx.module) => {
+            // Nothing is converted: the object holds a value of the Rust type itself.
+            let path = opaque_type(name, cx.module)?;
+            Some(Mapping { rust: path.to_owned(), codec: format!("{rt}::codec::Opaque<{path}>") })
+        }
         (name, count) => {
             // A type of the snippet, which gets a Rust definition of its own.
             let def = cx.module.types.iter().find(|t| t.name == name && t.params.len() == count)?;
@@ -251,6 +284,7 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
         ("String" | "ByteArray" | "FloatArray", 0) | ("Array", 1) => (Ty::Obj, Passing::Either),
         ("Std.HashMap", _) | ("Std.HashSet", _) | ("Prod", 2) | ("Except", 2) => (Ty::Obj, Passing::Either),
         ("List", 1) | ("Option", 1) => (Ty::TObj, Passing::Either),
+        (name, 0) if is_opaque(name, module) => (Ty::TObj, Passing::Either),
         _ => {
             let def = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len())?;
             (representation(def, args, cx)?, Passing::Either)
@@ -265,7 +299,7 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
 }
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
-                               BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, and Array, List, Option, Except and pairs of these";
+                               BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque types that Cargo.toml gives a Rust type, and Array, List, Option, Except and pairs of these";
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -384,28 +418,38 @@ fn mentions(ty: &LeanTy, index: u32) -> bool {
     }
 }
 
-/// Whether the Rust type of `ty` can be `Eq` and `Hash`: it holds no float and no map.
-/// A type that is being checked already is assumed to be, which is right for recursion.
-fn hashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> bool {
+/// Why the Rust type of `ty` cannot be `Eq` and `Hash`, if it cannot, as words that follow
+/// "a type that". A type that is being checked already is assumed to be hashable, which is
+/// right for recursion.
+fn unhashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> Option<&'static str> {
+    const UNHASHED: &str = "holds a float or a map, which Rust cannot hash";
+    // Nothing is known about a type the crate brought.
+    const NAMED: &str = "is or holds a type the crate names in Cargo.toml, which may not be `Eq` and `Hash`";
     let (name, args) = match ty {
-        LeanTy::Param(_) => return true,
-        // Nothing is known about a type the crate brought.
-        LeanTy::Const(..) if primitive(ty, module).is_some() => return false,
+        LeanTy::Param(_) => return None,
+        LeanTy::Const(..) if primitive(ty, module).is_some() => return Some(NAMED),
+        LeanTy::Const(name, _) if is_opaque(name, module) => return Some(NAMED),
         LeanTy::Const(name, args) => (name.as_str(), args),
-        _ => return false,
+        _ => return Some("has no Rust type"),
     };
     if matches!(name, "Float" | "Float32" | "FloatArray" | "Std.HashMap" | "Std.HashSet") {
-        return false;
+        return Some(UNHASHED);
     }
-    if !args.iter().filter(|a| !matches!(a, LeanTy::Other | LeanTy::Lit(_))).all(|arg| hashable(module, arg, seen)) {
-        return false;
+    let arguments = args.iter().filter(|a| !matches!(a, LeanTy::Other | LeanTy::Lit(_)));
+    if let Some(reason) = arguments.into_iter().find_map(|arg| unhashable(module, arg, seen)) {
+        return Some(reason);
     }
-    let Some(def) = module.types.iter().find(|t| t.name == name) else { return true };
+    let def = module.types.iter().find(|t| t.name == name)?;
     if seen.iter().any(|s| s == name) {
-        return true;
+        return None;
     }
     seen.push(name.to_owned());
-    def.ctors.iter().flat_map(stored).all(|field| hashable(module, &field.ty, seen))
+    def.ctors.iter().flat_map(stored).find_map(|field| unhashable(module, &field.ty, seen))
+}
+
+/// Whether the Rust type of `ty` can be `Eq` and `Hash`.
+fn hashable(module: &Module, ty: &LeanTy, seen: &mut Vec<String>) -> bool {
+    unhashable(module, ty, seen).is_none()
 }
 
 /// A field of a constructor as the generated code sees it.
@@ -436,6 +480,9 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
                 ));
             }
             _ => {}
+        }
+        if let Some(problem) = opaque_problem(&field.ty, cx.module) {
+            return Err(format!("the type `{}` has a field `{} : {}`, but {problem}", def.name, field.name, field.pp));
         }
         let mapping = map(&field.ty, cx, false).ok_or_else(|| {
             format!(
@@ -687,10 +734,10 @@ fn adapter_codec(index: usize, rt: &str, module: &Module, module_name: &str) -> 
     let unsupported = || "a map or set at the boundary has a key or value type that cannot cross into Rust yet".to_owned();
     let Mapping { rust, codec } = map(&adapter.ty, cx, false).ok_or_else(unsupported)?;
     let LeanTy::Const(_, args) = &adapter.ty else { return Err(unsupported()) };
-    if !hashable(module, &args[0], &mut Vec::new()) {
-        return Err("a map or set at the boundary has a key type that holds a float or a map, \
-                    which Rust cannot hash; convert it to an array of entries in Lean"
-            .to_owned());
+    if let Some(reason) = unhashable(module, &args[0], &mut Vec::new()) {
+        return Err(format!(
+            "a map or set at the boundary has a key type that {reason}; convert it to an array of entries in Lean"
+        ));
     }
     let key = map(&args[0], cx, true).ok_or_else(unsupported)?.codec;
     // The codec of one entry, and how an entry the Rust collection lends becomes a Lean value.
