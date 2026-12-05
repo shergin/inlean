@@ -931,10 +931,11 @@ and `simp` unfold the model.
 ### Collections
 
 inlean's own Lean library, `import Inlean`, holds four collections of Rust's standard library:
-`Vec`, `VecDeque`, `HashMap` and `HashSet` (the README describes their use). In a block each is
-the Rust collection itself, held in an external object as a foreign value is, and its Lean
-structure is a model that only proofs use. Unlike a foreign type, nothing is named in
-`Cargo.toml`: the operations are inlean's trusted functions, as the runtime is.
+`Vec`, `VecDeque`, `HashMap` and `HashSet` ([the guide](docs/guide/collections.md) describes
+their use). In a block each is the Rust collection itself, held in an external object as a
+foreign value is, and its Lean structure is a model that only proofs use. Unlike a foreign type,
+nothing is named in `Cargo.toml`: the operations are inlean's trusted functions, as the runtime
+is.
 
 **Two halves, and the list that pairs them.** Each operation exists twice:
 

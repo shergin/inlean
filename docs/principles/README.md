@@ -22,4 +22,4 @@ The principles sometimes pull against each other. How each such case has been de
 [tensions.md](tensions.md), and a new case is decided the same way unless that file changes.
 
 How the pieces work is in [DESIGN.md](../../DESIGN.md). How to use them is in the
-[README](../../README.md).
+[guide](../guide/README.md); the [README](../../README.md) is the overview.

@@ -18,12 +18,14 @@ const RUNTIME: &str = "::inlean::__rt";
 /// reports an error or if a declaration depends on `sorry` or on an axiom other than
 /// `propext`, `Classical.choice` and `Quot.sound`. A declaration marked `@[extern]` fails it
 /// too, unless the crate names the Rust function that runs for it under
-/// `[package.metadata.inlean.trusted]` in its `Cargo.toml`; see the
-/// [README](https://github.com/shergin/inlean/blob/main/README.md#rust-functions-in-a-block).
+/// `[package.metadata.inlean.trusted]` in its `Cargo.toml`; see [Rust functions in a
+/// block][rust-functions] in the guide.
 ///
 /// The block must lex as Rust. Unicode operators, primes in names (`x'`), `//`, backslash,
 /// backtick and an odd number of apostrophes in a comment do not; pass such code as a raw
 /// string instead, `lean!(r#" ... "#)`, or keep it in a file and use [`lean_file!`].
+///
+/// [rust-functions]: https://github.com/shergin/inlean/blob/main/docs/guide/rust-functions.md
 #[proc_macro]
 pub fn lean(input: TokenStream) -> TokenStream {
     let token_key = input.to_string();

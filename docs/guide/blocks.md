@@ -1,0 +1,57 @@
+# Writing a block
+
+A block is Lean code in a Rust source file. This page covers the forms a block can take, what
+Lean code in a block may use, and what it cannot use yet.
+
+## Three ways to write a block
+
+| Form | Use it for |
+| --- | --- |
+| `lean! { ... }` | short definitions in plain ASCII |
+| `lean!(r#" ... "#)` | anything with Unicode (`∀`, `≤`, `⟨⟩`) or primes (`x'`) |
+| `lean_file!("src/x.lean")` | real proofs |
+
+The token form must lex as Rust. Unicode operators, primes in names, `//`, backslash and
+backtick do not, and `·` for proof bullets must be written `.`. The raw string form, used in the
+examples of [types at the boundary](types.md), has none of these limits. For anything longer,
+keep the Lean in its own file. A `.lean` file gets Lean's own editor support (goals, hovers,
+errors as you type) if a `lean-toolchain` file containing `leanprover/lean4:v4.36.0` sits in or
+above its directory. The path is relative to the crate's `Cargo.toml`, and the crate is rebuilt
+when the file changes: `inlean::lean_file!("src/proofs.lean")`.
+
+## What a block may contain
+
+Inside a block, Lean code may use `Nat` and `Int` (arbitrary precision), strings, arrays, lists,
+byte arrays, `Std.HashMap` and `Std.HashSet` (Lean's own implementation), structures, `Option`,
+closures, `for` loops, float literals and the usual math functions, along with recursion,
+`match`, `where` clauses and helper functions. With `import Inlean` it may also use Rust's own
+`Vec`, `VecDeque`, `HashMap` and `HashSet` (see [Collections](collections.md)). A declaration of
+the block can also be a Rust function of the crate, which the crate trusts to compute what the
+declaration says (see [Rust functions in a block](rust-functions.md)). A block over fixed-width
+scalars only expands to safe Rust. Any other block expands to `unsafe` functions over inlean's
+own object runtime, behind safe wrappers.
+
+Exported functions are `pub` in the Rust module where the macro is used. Each block is its own
+Lean file: blocks do not see each other's definitions.
+
+## Limits
+
+Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
+a message and continues. Lean rejects `@&` (borrowed) parameters on exports. Not yet at the
+boundary: types with parameters that are not types (`Vec3 (n : Nat)`), indexed types, types
+with a parameter no field uses, types with a proof as a field (the build fails and names
+the field), and opaque types with parameters. Not yet inside a block: thunks, `Float.toString`,
+IO. A block that reaches a missing runtime primitive fails to compile and names it. An
+unsupported boundary type fails like this:
+
+```
+error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, the collections of `import Inlean`, and Array, List, Option, Except and pairs of these)
+ --> src/main.rs:3:9
+  |
+3 |     def force (t : Thunk UInt32) : UInt32 := t.get
+  |         ^^^^^
+```
+
+---
+
+[Guide](README.md)
