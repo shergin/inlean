@@ -21,9 +21,14 @@ env:
 jobs:
   test:
     name: test (${{ matrix.os }}, ${{ matrix.rust }})
-    # macOS on ARM64 has been run; Linux on x86-64 is here too, but had not been run yet when
-    # it was added. `macos-26` is the ARM64 image that `macos-latest` points to; both images
-    # are named explicitly so that they do not change under the workflow.
+    # The four build hosts inlean supports: macOS and Linux, each on ARM64 and x86-64. macOS
+    # ARM64 and Linux x86-64 have been run here; Linux ARM64 and macOS x86-64 had not been run
+    # when they were added. `macos-26` is the ARM64 image that `macos-latest` points to,
+    # `ubuntu-24.04` is x86-64, `ubuntu-24.04-arm` is ARM64 and `macos-15-intel` is x86-64
+    # (labels as GitHub's page "GitHub-hosted runners" lists them for public repositories);
+    # every image is named explicitly so that it does not change under the workflow. The MSRV
+    # runs on the first two only: what it checks is mostly the language and library the code
+    # uses, which do not depend on the machine.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -34,11 +39,20 @@ jobs:
         rust: [stable, "1.88.0"]
         include:
           # The name Lean's release archives give each machine (`ARCHIVES` in
-          # crates/inlean-codegen/src/toolchain.rs).
+          # crates/inlean-codegen/src/toolchain.rs, chosen there by the host's OS and
+          # architecture), which names the directory the toolchain is unpacked to.
           - os: macos-26
             lean-platform: darwin_aarch64
           - os: ubuntu-24.04
             lean-platform: linux
+          # The other two systems, with stable Rust only. Being new combinations, these
+          # entries add jobs rather than extend the ones above.
+          - os: ubuntu-24.04-arm
+            rust: stable
+            lean-platform: linux_aarch64
+          - os: macos-15-intel
+            rust: stable
+            lean-platform: darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -65,14 +79,15 @@ jobs:
           echo "toolchain=$cache/toolchains/lean-$version-${{ matrix.lean-platform }}" >> "$GITHUB_OUTPUT"
 
       # Downloading Lean needs curl, tar, and zstd for the smaller archive or else unzip for
-      # the zip one. The Ubuntu image has curl, tar and unzip; zstd is installed if missing.
+      # the zip one. The Ubuntu images (x86-64 and ARM64) have curl, tar and unzip; zstd is
+      # installed if missing. The macOS images have all four.
       - name: Install zstd
         if: runner.os == 'Linux'
         run: command -v zstd || { sudo apt-get update && sudo apt-get install --yes zstd; }
 
       # The Lean toolchain (about 640 MB to download, 2.3 GB unpacked) is cached on its own,
       # so that a change to Cargo.lock or the Rust toolchain does not download it again. The
-      # key does not mention Rust, so both jobs of a system share one entry; when both miss,
+      # key does not mention Rust, so the jobs of one system share one entry; when both miss,
       # both download and only the first one to finish saves.
       - name: Cache the Lean toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -105,16 +120,17 @@ jobs:
       - name: Test
         run: cargo test --workspace --no-fail-fast
 
-      # The published crates, once per workflow; neither needs Lean. Packaging builds each
-      # crate from its tarball, which catches a file the `include` lists leave out. These run
-      # even when the tests failed, so that both results are known.
+      # The published crates, once per workflow (on macOS ARM64 with stable Rust); neither
+      # needs Lean. Packaging builds each crate from its tarball, which catches a file the
+      # `include` lists leave out. These run even when the tests failed, so that both results
+      # are known.
       - name: Package
-        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.rust == 'stable' }}
-        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-foreign --exclude inlean-collections --exclude inlean-bench
+        if: ${{ !cancelled() && matrix.os == 'macos-26' && matrix.rust == 'stable' }}
+        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-foreign --exclude inlean-collections --exclude inlean-bench --exclude inlean-docs
 
       # As docs.rs builds them: DOCS_RS forbids downloading Lean, and a warning is an error.
       - name: Build the docs
-        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.rust == 'stable' }}
+        if: ${{ !cancelled() && matrix.os == 'macos-26' && matrix.rust == 'stable' }}
         env:
           DOCS_RS: "1"
           RUSTDOCFLAGS: -D warnings
@@ -149,9 +165,11 @@ jobs:
         run: cargo miri setup
 
       # The unit tests in src/ are left out: they test the big-number arithmetic in
-      # src/bignum.rs, which has no `unsafe` code, and take many minutes under Miri.
+      # src/bignum.rs, which has no `unsafe` code, and take many minutes under Miri. The
+      # `*_oracle` test files are left out as above. `collections` runs shorter random scripts
+      # under Miri (`count` in that file).
       - name: Test the runtime under Miri
         run: >-
           cargo miri test -p inlean-runtime --no-fail-fast
-          --test array --test boundary --test codec --test codec_except --test function --test int_type
+          --test array --test boundary --test codec --test codec_except --test collections --test function --test int_type
           --test lend --test limbs --test nat_type --test number_threads --test opaque --test refcount --test sarray --test scalar

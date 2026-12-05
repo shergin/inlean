@@ -8,6 +8,11 @@
 //! `keys`, `values` and `into_iter` list in one order. The standard library clones a table of
 //! `Copy` entries by copying it whole and one of other entries entry by entry, so both kinds are
 //! checked. If a release of the standard library broke one of these, these tests would fail.
+//!
+//! Under Miri the random scripts and the tables are shorter (see `count`): at full size the file
+//! did not finish in 55 minutes there. Every test and every kind of operation still runs. With
+//! Miri's isolation the hash keys come from its seeded generator, the same in every run, but
+//! each `RandomState` still gets keys of its own, so the tests of hash keys keep their meaning.
 
 use inlean_runtime::collections::{hash_map, hash_set, vec, vec_deque, Slot};
 use inlean_runtime::Nat;
@@ -28,6 +33,17 @@ impl Rng {
 
     fn below(&mut self, n: u64) -> u64 {
         self.next() % n
+    }
+}
+
+/// How many times a loop runs, or how large a script or table grows: `full` normally, and
+/// `miri` under Miri, which runs this code thousands of times slower and checks every access
+/// as it goes, so a short script finds there what a long one would.
+const fn count(full: u64, miri: u64) -> u64 {
+    if cfg!(miri) {
+        miri
+    } else {
+        full
     }
 }
 
@@ -177,7 +193,7 @@ fn hash_map_checks<S: Slot<HashMap<String, u64>>, N: Slot<HashMap<u32, String>>>
     let mut map: S = hash_map::empty();
     assert!(map.inner().is_empty());
     let mut reference: HashMap<String, u64> = HashMap::new();
-    for _ in 0..2000 {
+    for _ in 0..count(2000, 200) {
         let key = format!("k{}", rng.below(64));
         match rng.below(3) {
             0 => {
@@ -229,7 +245,7 @@ fn hash_set_checks<S: Slot<HashSet<u64>>, W: Slot<HashSet<String>>>() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut set: S = hash_set::empty();
     let mut reference: HashSet<u64> = HashSet::new();
-    for _ in 0..2000 {
+    for _ in 0..count(2000, 200) {
         let key = rng.below(64);
         if rng.below(3) == 0 {
             reference.remove(&key);
@@ -280,7 +296,7 @@ fn listings_agree<K: Clone + Eq + Hash + std::fmt::Debug, V: Clone + PartialEq +
 #[test]
 fn listings_are_in_one_order() {
     let mut rng = Rng(7);
-    for round in 0..50 {
+    for round in 0..count(50, 5) {
         let mut words: HashMap<String, u64> = HashMap::new();
         let mut numbers: HashMap<u64, u64> = HashMap::new();
         let mut word_set: HashSet<String> = HashSet::new();
@@ -368,11 +384,13 @@ impl Table for HashSet<u64> {
 /// lists like the original, and the two stay in step through the same further changes.
 fn clones_keep_the_order<T: Table>(empty: impl Fn() -> T, seed: u64) {
     let mut rng = Rng(seed);
+    // The most keys a table holds, and the most changes a script makes in each of its parts.
+    let (keys, changes) = (count(200, 40), count(300, 60));
     let mut steps = 0;
-    for round in 0..300 {
+    for round in 0..count(300, 8) {
         let mut table = empty();
-        for _ in 0..rng.below(300) {
-            let (k, remove, v) = (rng.below(200), rng.below(4) == 0, rng.next());
+        for _ in 0..rng.below(changes) {
+            let (k, remove, v) = (rng.below(keys), rng.below(4) == 0, rng.next());
             if remove {
                 table.remove(k);
             } else {
@@ -381,8 +399,8 @@ fn clones_keep_the_order<T: Table>(empty: impl Fn() -> T, seed: u64) {
         }
         let mut copy = table.clone();
         assert_eq!(table.listing(), copy.listing(), "round {round}: a clone lists differently");
-        for _ in 0..rng.below(300) {
-            let (k, remove, v) = (rng.below(400), rng.below(4) == 0, rng.next());
+        for _ in 0..rng.below(changes) {
+            let (k, remove, v) = (rng.below(2 * keys), rng.below(4) == 0, rng.next());
             if remove {
                 table.remove(k);
                 copy.remove(k);
@@ -394,7 +412,7 @@ fn clones_keep_the_order<T: Table>(empty: impl Fn() -> T, seed: u64) {
             steps += 1;
         }
     }
-    assert!(steps > 10_000, "{steps} steps");
+    assert!(steps > count(10_000, 100), "{steps} steps");
 }
 
 #[test]
@@ -426,7 +444,7 @@ fn clones_of_one_empty_table_list_alike() {
     let (mut a, mut b) = (empty.clone(), empty.clone());
     let words: HashSet<String> = hash_set::empty();
     let (mut c, mut d) = (words.clone(), words.clone());
-    for i in 0..200u64 {
+    for i in 0..count(200, 60) {
         a = hash_map::insert(a, i, i);
         b = hash_map::insert(b, i, i);
         c = hash_set::insert(c, format!("w{i}"));
@@ -448,7 +466,7 @@ fn clones_of_one_empty_table_list_alike() {
 /// tables that list the same insertions in the same order: they share hash keys drawn once.
 #[test]
 fn two_empty_tables_list_alike() {
-    for n in [8u64, 64, 1000] {
+    for n in [8, 64, count(1000, 200)] {
         let (mut a, mut b): (HashMap<u64, u64>, HashMap<u64, u64>) = (hash_map::empty(), hash_map::empty());
         let (mut c, mut d): (HashSet<String>, HashSet<String>) = (hash_set::empty(), hash_set::empty());
         let (mut e, mut f): (HashMap<String, u64>, HashMap<String, u64>) = (hash_map::empty(), hash_map::empty());
@@ -583,7 +601,7 @@ fn a_change_of_nothing_does_not_copy_a_shared_arc() {
 #[test]
 fn a_shared_hash_table_is_always_copied_and_keeps_the_order() {
     let mut rng = Rng(0x1357_9bdf_2468_ace0);
-    for _ in 0..100 {
+    for _ in 0..count(100, 3) {
         let mut plain: HashMap<String, u64> = hash_map::empty();
         let mut plain_set: HashSet<u64> = hash_set::empty();
         for _ in 0..rng.below(200) {
@@ -599,7 +617,7 @@ fn a_shared_hash_table_is_always_copied_and_keeps_the_order() {
         let mut held = Arc::new(plain.clone());
         let mut held_set = Arc::new(plain_set.clone());
         assert!(held.iter().eq(plain.iter()) && held_set.iter().eq(plain_set.iter()));
-        for _ in 0..100 {
+        for _ in 0..count(100, 30) {
             let k = rng.below(300);
             let (other, other_set) = (held.clone(), held_set.clone());
             let before: Vec<(String, u64)> = other.iter().map(|(k, v)| (k.clone(), *v)).collect();
