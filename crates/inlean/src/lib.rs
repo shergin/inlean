@@ -15,6 +15,16 @@
 //!
 //! assert_eq!(saturating_double(21), 42);
 //! ```
+//!
+//! A Rust type of the crate takes part at one of three levels, each named in a table of the
+//! crate's `Cargo.toml`: converted to a Lean type at each crossing (a [`Primitive`], under
+//! `[package.metadata.inlean.types]`), carried unconverted for a type the block declares
+//! `opaque` (`[package.metadata.inlean.opaque]`), or carried for a structure or inductive type
+//! of the block whose Lean definition is its model (`[package.metadata.inlean.foreign]`). An
+//! `@[extern]` declaration of a block runs a Rust function that the crate names under
+//! `[package.metadata.inlean.trusted]`, and is trusted, not checked, to compute what the
+//! declaration says. The [README](https://github.com/shergin/inlean/blob/main/README.md)
+//! describes each.
 
 pub use inlean_macros::{lean, lean_file};
 pub use inlean_runtime::{Int, Nat, ParseIntError, ParseNatError, Pass, Primitive, TooLarge};

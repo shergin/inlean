@@ -16,7 +16,10 @@ const RUNTIME: &str = "::inlean::__rt";
 /// the module the macro is used in. Each block is a separate Lean file: blocks do not see
 /// each other's declarations. The build fails, with the error at the offending line, if Lean
 /// reports an error or if a declaration depends on `sorry` or on an axiom other than
-/// `propext`, `Classical.choice` and `Quot.sound`.
+/// `propext`, `Classical.choice` and `Quot.sound`. A declaration marked `@[extern]` fails it
+/// too, unless the crate names the Rust function that runs for it under
+/// `[package.metadata.inlean.trusted]` in its `Cargo.toml`; see the
+/// [README](https://github.com/shergin/inlean/blob/main/README.md#rust-functions-in-a-block).
 ///
 /// The block must lex as Rust. Unicode operators, primes in names (`x'`), `//`, backslash,
 /// backtick and an odd number of apostrophes in a comment do not; pass such code as a raw

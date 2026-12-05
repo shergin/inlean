@@ -61,7 +61,9 @@ the editor after the first `cargo check`.
 Inside a block, Lean code may use `Nat` and `Int` (arbitrary precision), strings, arrays,
 lists, byte arrays, `Std.HashMap` and `Std.HashSet` (Lean's own implementation), structures,
 `Option`, closures, `for` loops, float literals and the usual math functions, along with
-recursion, `match`, `where` clauses and helper functions. A block over
+recursion, `match`, `where` clauses and helper functions. A declaration of the block can also
+be a Rust function of the crate, which the crate trusts to compute what the declaration says
+(see [Rust functions in a block](#rust-functions-in-a-block)). A block over
 fixed-width scalars only expands to safe Rust. Any other block expands to `unsafe` functions
 over inlean's own object runtime, behind safe wrappers.
 
@@ -85,6 +87,7 @@ Rust programs already use:
 | a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
 | a primitive type the crate names in `Cargo.toml` (see [Your own types](#your-own-types)) | `impl Pass<T>` | `T` |
 | an opaque type of the block that the crate names in `Cargo.toml` (see [Opaque types](#opaque-types)) | `impl Pass<T>`, `T` the named Rust type | `T` |
+| a structure or inductive type of the block that the crate names in `Cargo.toml` (see [Foreign types](#foreign-types)) | `impl Pass<T>`, `T` the named Rust type | `T` |
 
 Nested types use the result form, so `Array (Option String)` is `Vec<Option<String>>`. Lean
 names the error type of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`.
@@ -339,13 +342,295 @@ declared `opaque Name : Type`, and no way to make one, so compiled code only pas
 on, shares it and gives it up. A theorem about a function over `Url` therefore holds for every
 Rust `Url`. The build fails, and says what to change, when an opaque type in an exported
 signature or a field of a generated type has no Rust type in `Cargo.toml`, and when
-`Cargo.toml` names a Rust type for a type there that is not opaque. A Rust type that is not
-`Clone` is reported by rustc at the macro.
+`Cargo.toml` names a Rust type under `opaque` for a type that the block does not declare
+`opaque`; a structure or inductive type of the block belongs under `foreign` (see
+[Foreign types](#foreign-types)). A Rust type that is not `Clone` is reported by rustc at the
+macro.
 
 Limits: the type must be declared in the block, without parameters (`opaque Handle (α : Type)
 : Type` cannot cross). Since nothing can make a value in Lean, the type has no `Inhabited`
 instance: `xs[i]!` and `get!` over such values are Lean errors, and `xs[i]?` or a `match` is
-used instead. Lean cannot compare, hash or print an opaque value.
+used instead. Lean cannot compare, hash or print an opaque value, unless a Rust function does
+it for Lean (see [Rust functions in a block](#rust-functions-in-a-block)); a Rust function can
+also make one (see [Foreign types](#foreign-types)).
+
+### Rust functions in a block
+
+A Lean declaration can be bound to a Rust function of the crate, which then runs wherever the
+block's code calls the declaration. This is for Rust that the Lean code needs: a function from
+a library, a type that is already written in Rust, an operation the machine does in one
+instruction. Mark the declaration `@[extern]` and name the function in `Cargo.toml`:
+
+```rust
+/// `a * b / c` in 128 bits; `None` when `c` is zero or the quotient needs more than 64 bits.
+pub fn mul_div(a: u64, b: u64, c: u64) -> Option<u64> {
+    if c == 0 {
+        return None;
+    }
+    u64::try_from(a as u128 * b as u128 / c as u128).ok()
+}
+
+pub fn shout(text: &str, times: u8) -> String {
+    text.to_ascii_uppercase().repeat(times as usize)
+}
+
+inlean::lean!(r#"
+def mulDivSpec (a b c : BitVec 64) : Option (BitVec 64) :=
+  if c.toNat = 0 ∨ 2 ^ 64 ≤ a.toNat * b.toNat / c.toNat then none
+  else some (BitVec.ofNat 64 (a.toNat * b.toNat / c.toNat))
+
+@[extern "mul_div"]
+def mulDiv (a b c : BitVec 64) : Option (BitVec 64) := mulDivSpec a b c
+
+@[extern "shout"]
+def shout (text : @& String) (times : UInt8) : String :=
+  times.toNat.fold (fun _ _ acc => acc ++ text.toUpper) ""
+
+@[export quote]
+def quote (amount price scale : BitVec 64) : Option (BitVec 64) := mulDiv amount price scale
+
+@[export loud]
+def loud (s : String) : String := shout s 2 ++ "!"
+
+theorem quote_zero (x y : BitVec 64) : quote x y 0 = none := by
+  simp [quote, mulDiv, mulDivSpec]
+"#);
+
+fn main() {
+    println!("{:?}", quote(1 << 40, 1 << 20, 1 << 10)); // Some(1125899906842624)
+    println!("{}", loud("ab"));                         // ABAB!
+}
+```
+
+```toml
+[package.metadata.inlean.trusted]
+"mulDiv" = "crate::mul_div"
+"shout" = "crate::shout"
+```
+
+The key is the full name of the Lean declaration, the value the path of the Rust function,
+starting with `crate::` or `::`; a method is named like any function, as
+`"Counter.incr" = "crate::Counter::incr"`. The string inside `@[extern "..."]` is not used. An
+entry for a declaration that no export of the block reaches is ignored, since one table serves
+every block of the crate.
+
+The Rust function takes and returns the Rust types of the table above, in their result form:
+
+- A parameter that Lean gives up, the default, arrives as the Rust value: `String`,
+  `inlean::Nat`, `Vec<T>`, `u64` for `BitVec 64`, a generated struct, the Rust type of an
+  opaque type.
+- A parameter that Lean only lends, written `(x : @& T)`, arrives as `&T`: `&String`, so a
+  function that takes `&str` works, `&Nat`, `&Vec<u8>` for a `ByteArray`, `&u64` for a
+  `BitVec 64`, `&Url` for an opaque type. For a string, a `Nat`, an `Int`, a byte or float
+  array and an opaque or foreign type the reference points into the Lean object, and nothing
+  is copied. For any other type the value is copied for the length of the call.
+- A fixed-width integer, `Bool`, `Char` or float arrives by value, lent or not.
+- A proof, such as `(h : k ≠ 0)`, is not passed, and the Rust function has no parameter for
+  it. The Lean code that calls the declaration still has to prove it.
+
+The result is the Rust type of the Lean result: `Option<u64>` for `Option (BitVec 64)`. A
+declaration without parameters is bound to a function without parameters; when it returns an
+object, the function is called once, on first use, and the value is kept for the rest of the
+program, as Lean keeps a constant. A bound declaration
+can be passed as a function, as in `words.map Token.parse`. A polymorphic declaration cannot be
+bound. A Rust function whose signature does not match is a type error from rustc at the macro,
+such as "expected `Url`, found `&Url`".
+
+A declaration can be a `def`, as above, or an `opaque` without a body:
+
+```lean
+@[extern "url_host"] opaque Url.host (u : @& Url) : String
+```
+
+The body of a `def` is the declaration's model. Proofs are about the model, as
+`quote_zero` is about `mulDivSpec`, and the Rust function runs. The function is trusted to
+return what the model returns, for every argument. It may stop with a panic where the model
+would not, since a panic returns nothing; returning a different value is never allowed. An
+`opaque` declaration has no model, and a theorem can only use that it is some function, so the
+Rust function is trusted to be a function: the same result for the same arguments, and no
+effect a caller could observe.
+
+Nothing checks any of this. The crate states it, one line of `Cargo.toml` per declaration, and
+the documentation of every exported function says which trusted functions its code can reach,
+one line each:
+
+```text
+Trusted, not checked: `crate::mul_div` runs for `mulDiv`.
+```
+
+Lean itself never runs a bound declaration: `#eval` or `native_decide` over one fails the build
+with Lean's "Could not find native implementation of external declaration". The kernel, in
+`rfl`, `decide` and `simp`, uses the model.
+
+A trusted function is tested against its model like any other code: write the model as a
+definition of its own, as `mulDivSpec` above, export it under another name, and compare the two
+from a Rust test.
+
+```lean
+@[export mul_div_model]
+def mulDivModel (a b c : BitVec 64) : Option (BitVec 64) := mulDivSpec a b c
+```
+
+```rust
+#[test]
+fn mul_div_matches_its_model() {
+    for (a, b, c) in [(0, 0, 0), (7, 9, 4), (u64::MAX, 2, 1), (u64::MAX, u64::MAX, u64::MAX)] {
+        assert_eq!(mul_div(a, b, c), mul_div_model(a, b, c));
+    }
+}
+```
+
+The model's export is compiled from Lean, so it computes what the proofs are about. This does
+not work for a function over a foreign type, whose model no compiled code may use; such a
+function is tested in Rust against what its model says.
+
+A panic in a trusted function unwinds through the generated code like any Rust panic. The Lean
+objects that the code it unwinds through was holding are leaked, not freed.
+
+### Foreign types
+
+A Rust value can also stand for a structure or inductive type of the block, named under
+`[package.metadata.inlean.foreign]`. Lean carries it as it carries an opaque value, and the
+type's Lean definition is its model: proofs use the model, and declarations bound to Rust
+functions are its operations.
+
+```rust
+/// A counter that Lean holds as this Rust value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Counter(u64);
+
+impl Counter {
+    pub fn zero() -> Counter {
+        Counter(0)
+    }
+    pub fn incr(self) -> Counter {
+        Counter(self.0.checked_add(1).expect("counter overflow"))
+    }
+    pub fn value(&self) -> inlean::Nat {
+        inlean::Nat::from(self.0)
+    }
+}
+
+inlean::lean!(r#"
+structure Counter where
+  n : Nat
+
+@[extern "counter_zero"] def Counter.zero : Counter := ⟨0⟩
+@[extern "counter_incr"] def Counter.incr (c : Counter) : Counter := ⟨c.n + 1⟩
+@[extern "counter_value"] def Counter.value (c : @& Counter) : Nat := c.n
+instance : Inhabited Counter := ⟨Counter.zero⟩
+
+@[export bump]
+def bump (c : Counter) (times : Nat) : Counter := times.fold (fun _ _ acc => acc.incr) c
+
+@[export total]
+def total (cs : Array Counter) : Nat := cs.foldl (fun acc c => acc + c.value) 0
+
+theorem incr_value (c : Counter) : c.incr.value = c.value + 1 := rfl
+"#);
+
+fn main() {
+    println!("{:?}", bump(Counter(40), 2u8));             // Counter(42)
+    println!("{}", total(vec![Counter(1), Counter(2)])); // 3
+}
+```
+
+```toml
+[package.metadata.inlean.foreign]
+"Counter" = "crate::Counter"
+
+[package.metadata.inlean.trusted]
+"Counter.zero" = "crate::Counter::zero"
+"Counter.incr" = "crate::Counter::incr"
+"Counter.value" = "crate::Counter::value"
+```
+
+The key is the name of the Lean type, the value the path of the Rust type, starting with
+`crate::` or `::`; a generic type is named through a type alias of the crate. At run time a
+`Counter` is a Lean object that holds a `crate::Counter`, exactly as for an opaque type:
+nothing is converted, a parameter is `impl Pass<Counter>`, and a result is a
+`Counter`. `incr_value` is proved about the model, and holds for the program if the three
+functions do what their models say. `Counter::incr` checks for overflow because the model's
+`Nat` never wraps: it may stop where the model goes on, but it must not return another
+number. An `Inhabited` instance made from a bound declaration, as above, lets `cs[i]!` work.
+
+Each of these rules is a build error when broken:
+
+- No compiled code that an export reaches may build a value of the type or take one apart: a
+  constructor, a field access, a `match`, `ctorIdx`, a derived instance that is used
+  (`deriving BEq`), a library function specialised to the type (`cs.map (·.n)`). Only the
+  bodies of bound declarations, which are never compiled, may. The object holds the Rust value,
+  not the model's fields, so such code would read what is not there. The message names the
+  export and the declaration:
+
+  ```text
+  error: `peeked` looks inside `Counter`, in `peek`; a Rust value stands for a `Counter`, so only a declaration bound to a Rust function (`@[extern]`, listed under `[package.metadata.inlean.trusted]` in Cargo.toml) may build one or take one apart
+  ```
+
+- The type takes no parameters, since one Rust type stands for it.
+- Lean passes the type as an object. A structure of one scalar field (`structure Meter where
+  v : Float`), an enumeration and a structure over `Unit` are passed as numbers, which are
+  copied without a reference count: an object in their place would be freed while in use.
+- The block defines the type, with `structure` or `inductive`. A name such as `Nat` under
+  `foreign` is rejected where a signature uses it, since only a type of the block is one whose
+  every use the build can see.
+- Each type is in the table for its kind: a type declared `opaque` under `opaque`, a type
+  with a definition under `foreign`. The message for a name in the wrong table says which
+  table it belongs in.
+- A Rust type that a bound declaration returns, alone or inside its result, must be `Sync`.
+  Lean computes a closed term, such as `Counter.zero.incr`, once and keeps the value for every
+  thread. rustc reports a type that is not, at the macro: "`Rc<()>` cannot be shared between
+  threads safely", with the notes "required for `Handle` to implement
+  `KeptByLeanForAllThreads`" and "required by a bound in `returned_by_a_trusted_function`".
+  Such a type cannot hold an `inlean::Nat` or `inlean::Int`, which are not `Sync`. A type that
+  only comes in through an export's arguments has no such rule.
+- The Rust type is `Clone` and `'static`, as for an opaque type.
+
+Naming a type under `foreign` adds nothing to what is trusted. Without a trusted function, no
+compiled code can make a value of the type or read one, as for an opaque type. What is trusted
+is the entries under `trusted`, and through them the claim that the Rust type behaves as its
+model says under those functions.
+
+No Rust definition is generated for a foreign type, since the crate's type is used, and none
+for a type that only its model mentions. A structure of the block may have a field of a
+foreign type, and its Rust struct gets a field of the Rust type.
+
+An opaque type that a Rust function returns is declared with Lean's idiom for a type known to
+have a value. `opaque Url : Type` has no known value, so Lean refuses an `opaque` declaration
+that returns one. This form is accepted, and is an opaque type like `Url`:
+
+```lean
+opaque TokenPointed : NonemptyType
+def Token : Type := TokenPointed.type
+instance : Nonempty Token := TokenPointed.property
+
+@[extern "token_parse"] opaque Token.parse (s : @& String) : Token
+@[extern "token_text"] opaque Token.text (t : @& Token) : String
+```
+
+with `"Token" = "crate::Token"` under `[package.metadata.inlean.opaque]`. Lean code still
+cannot look inside a `Token` or make one; only the trusted `Token.parse` makes one.
+
+### Choosing a level
+
+A Rust type of the crate takes part in a block at one of three levels:
+
+| Level | What Lean code does with the value | What is not checked | Section |
+| --- | --- | --- | --- |
+| primitive | computes with it as the Lean type it is converted to at each crossing | that the conversions are total and a round trip returns the same value | [Your own types](#your-own-types) |
+| opaque | carries it, unconverted, and passes it to trusted functions if any | nothing about the type; that each trusted function is a function | [Opaque types](#opaque-types) |
+| foreign | carries it, unconverted; trusted functions operate on it, and proofs use its model | nothing about the type itself; that each trusted function matches its model | [Foreign types](#foreign-types) |
+
+Each level has its table in `Cargo.toml`: `types`, `opaque` and `foreign`, and `trusted` for
+functions. Naming a type in `opaque` or `foreign` adds no trust by itself; only an entry under
+`trusted` does.
+
+Use a primitive type when the value means the same as a Lean type and Lean code should compute
+with it. Use an opaque type when Lean code only stores, passes on and returns the value. Use a
+foreign type when Lean code needs operations on the value that Rust implements, and proofs need
+to know what those operations do.
+
+### Limits
 
 Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
 a message and continues. Lean rejects `@&` (borrowed) parameters on exports. Not yet at the
@@ -356,7 +641,7 @@ IO. A block that reaches a missing runtime primitive fails to compile and names 
 unsupported boundary type fails like this:
 
 ```
-error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque types that Cargo.toml gives a Rust type, and Array, List, Option, Except and pairs of these)
+error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, and Array, List, Option, Except and pairs of these)
  --> src/main.rs:3:9
   |
 3 |     def force (t : Thunk UInt32) : UInt32 := t.get
@@ -384,7 +669,18 @@ changes: `inlean::lean_file!("src/proofs.lean")`.
 Any error Lean reports, including a proof that does not go through; `sorry` (Lean's placeholder
 for a missing proof); any axiom other than Lean's standard three (`propext`, `Classical.choice`,
 `Quot.sound`); `native_decide` and `bv_decide`, which trust compiled code instead of the kernel;
-`unsafe`, `@[implemented_by]` and `@[extern]`.
+`unsafe` and `@[implemented_by]`; and `@[extern]`, unless the crate names the Rust function
+that runs for the declaration (see [Rust functions in a block](#rust-functions-in-a-block)).
+
+A crate that binds declarations to Rust functions, or has Rust values stand for types of a
+block, also fails the build on: a declaration listed under `[package.metadata.inlean.trusted]`
+that an export reaches and that is not `@[extern]`; a path in that table that does not start
+with `crate::` or `::`; a polymorphic bound declaration; compiled code that builds or takes
+apart a foreign type; a type named in the wrong table, `opaque` or `foreign`; and a foreign
+type that the block does not define, that takes parameters, or that Lean passes as a number
+(see [Foreign types](#foreign-types)). A trusted function whose signature does not match its
+declaration, and a returned type that is not `Sync`, are reported by rustc at the macro.
+Whether a trusted function computes what its declaration says is not checked, and cannot be.
 
 `native_decide` and `bv_decide` prove a claim by running compiled code, so a proof that uses
 them trusts Lean's compiler, not only its kernel. That is why accepting them is an opt-in, made
@@ -411,6 +707,15 @@ Differential tests cover that step: the suite compares the generated code with r
 roughly 35,000 results, including big-number arithmetic and string positions, and checks that
 calls leave no live objects behind. This is the same shape of trust as Lean's own native code,
 which goes through Lean's compiler, a C emitter and a C runtime.
+
+A crate can add to what is trusted, for itself only: each entry under
+`[package.metadata.inlean.trusted]` has a Rust function run in place of a Lean declaration
+(see [Rust functions in a block](#rust-functions-in-a-block)). A theorem in such a crate is
+still a theorem about the Lean definitions, the models of bound declarations and foreign types
+included. It holds for the program if every listed function returns what its model returns,
+and is a function where there is no model. Nothing checks that, and the documentation of each
+exported function names the trusted functions its code can reach. A crate with no such entry
+trusts nothing more than the above.
 
 ## Committed results
 

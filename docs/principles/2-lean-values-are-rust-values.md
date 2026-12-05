@@ -51,7 +51,12 @@ crosses as that scalar. A crate picks its own type for a Lean type with an `inle
 named under `[package.metadata.inlean.types]` in its `Cargo.toml`. A value of the crate's own
 that Lean only carries crosses untouched: the block declares `opaque Name : Type`, the crate
 names the Rust type under `[package.metadata.inlean.opaque]`, and the Rust value itself moves
-into Lean and back out. Conversions are the `Codec` types of `inlean-runtime`.
+into Lean and back out. A structure or inductive type of a block can also stand for a value of
+the crate's own, named under `[package.metadata.inlean.foreign]`: Lean carries the Rust value
+in the same way, the Lean definition is its model, and Rust functions of the crate bound to
+Lean declarations are its operations. Such a function receives the Rust types an export
+returns, and `&T` for an argument Lean lends. Conversions are the `Codec` types of
+`inlean-runtime`.
 
 ---
 
