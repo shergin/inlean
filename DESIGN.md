@@ -45,6 +45,8 @@ Works today, end to end:
   download and unpacking take about 30 s.
 - CI runs the full test suite on macOS ARM64 (macos-26) and Linux x86-64 (ubuntu-24.04), with
   Rust stable and 1.88, and all of it passes. macOS x86-64 and Linux ARM64 have not been run.
+  The runtime's tests that need no Lean also run under Miri on Linux x86-64, which checks
+  the runtime's `unsafe` code for undefined behaviour and leaked memory.
 
 - Its own object runtime: reference-counted objects, structures and inductive types,
   closures, lazily initialized constants, arbitrary-precision `Nat` and `Int`, strings and

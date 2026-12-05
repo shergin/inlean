@@ -119,3 +119,39 @@ jobs:
           DOCS_RS: "1"
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps -p inlean -p inlean-macros -p inlean-codegen -p inlean-runtime
+
+  # The runtime is unsafe by necessity: it ports Lean's reference-counted objects and keeps
+  # Rust values inside them. Miri runs its tests and reports undefined behaviour and leaked
+  # memory. Only the tests that need no Lean run; the `*_oracle` tests start the `lean`
+  # binary, which Miri cannot. No Lean toolchain is installed here. Miri runs with its
+  # default flags: the tests need nothing from the host, so isolation stays on, and every
+  # test releases what it made, so the leak check stays on.
+  miri:
+    name: miri (ubuntu-24.04, nightly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The nightly that the command below was last run with locally and passed. Miri lives
+      # on nightly only; a dated one keeps the job from changing under the workflow.
+      NIGHTLY: nightly-2026-08-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust ${{ env.NIGHTLY }} with Miri
+        run: |
+          rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src --no-self-update
+          rustup default "$NIGHTLY"
+          rustc --version
+          cargo miri --version
+
+      # Builds the standard library for Miri, so that the test step's time is the tests'.
+      - name: Set up Miri
+        run: cargo miri setup
+
+      # The unit tests in src/ are left out: they test the big-number arithmetic in
+      # src/bignum.rs, which has no `unsafe` code, and take many minutes under Miri.
+      - name: Test the runtime under Miri
+        run: >-
+          cargo miri test -p inlean-runtime --no-fail-fast
+          --test array --test boundary --test codec --test codec_except --test int_type
+          --test limbs --test nat_type --test refcount --test sarray --test scalar

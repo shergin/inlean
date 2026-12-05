@@ -52,7 +52,8 @@ The differential tests in `tests/e2e/tests/` compare every exported test functio
 Lean's `#eval` on the same inputs. `crates/inlean-runtime/tests/*_oracle.rs` do the same
 for the runtime's primitives. `tests/e2e/tests/ui.rs` holds one failing build for each
 thing the trust policy rejects. Every end-to-end test also asserts that a call leaves no
-live object behind.
+live object behind. The runtime's own tests that need no Lean also run under Miri in CI,
+which checks its `unsafe` code for undefined behaviour and leaked memory.
 
 ## Spelled today
 
