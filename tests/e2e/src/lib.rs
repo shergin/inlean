@@ -351,3 +351,8 @@ def lookup (k v : Nat) : Option Nat := ((Map.empty : Map Nat Nat).insert k v).ge
 "#
     );
 }
+
+/// `BitVec` as unsigned integers and limb arrays, checked by `tests/bitvec.rs`.
+pub mod bitvec {
+    inlean::lean_file!("lean/bitvec.lean");
+}
