@@ -42,7 +42,9 @@ macro finds Lean 4.36.0, or downloads it into inlean's cache directory
 never starts Lean, so a new block resolves in the editor after the first `cargo check`. A
 Rust function that a crate binds to a Lean declaration is an ordinary function over the
 types an export uses, such as `&str`, `u64`, `Option<u64>` or a type of the crate, named
-under `[package.metadata.inlean.trusted]`; it never sees a Lean object.
+under `[package.metadata.inlean.trusted]`; it never sees a Lean object. A collection of
+`import Inlean` is the standard library's own `Vec`, `VecDeque`, `HashMap` or `HashSet` in an
+exported signature, and needs nothing in `Cargo.toml`.
 
 ---
 

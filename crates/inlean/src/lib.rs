@@ -25,6 +25,12 @@
 //! `[package.metadata.inlean.trusted]`, and is trusted, not checked, to compute what the
 //! declaration says. The [README](https://github.com/shergin/inlean/blob/main/README.md)
 //! describes each.
+//!
+//! A block that writes `import Inlean` can also use Rust's own `Vec`, `VecDeque`, `HashMap`
+//! and `HashSet`: the collection crosses unconverted, its operations run the standard
+//! library's code, and proofs use its model in Lean. Nothing is named in `Cargo.toml`; see
+//! [Collections](https://github.com/shergin/inlean/blob/main/README.md#collections) in the
+//! README.
 
 pub use inlean_macros::{lean, lean_file};
 pub use inlean_runtime::{Int, Nat, ParseIntError, ParseNatError, Pass, Primitive, TooLarge};

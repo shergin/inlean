@@ -61,11 +61,12 @@ the editor after the first `cargo check`.
 Inside a block, Lean code may use `Nat` and `Int` (arbitrary precision), strings, arrays,
 lists, byte arrays, `Std.HashMap` and `Std.HashSet` (Lean's own implementation), structures,
 `Option`, closures, `for` loops, float literals and the usual math functions, along with
-recursion, `match`, `where` clauses and helper functions. A declaration of the block can also
-be a Rust function of the crate, which the crate trusts to compute what the declaration says
-(see [Rust functions in a block](#rust-functions-in-a-block)). A block over
-fixed-width scalars only expands to safe Rust. Any other block expands to `unsafe` functions
-over inlean's own object runtime, behind safe wrappers.
+recursion, `match`, `where` clauses and helper functions. With `import Inlean` it may also use
+Rust's own `Vec`, `VecDeque`, `HashMap` and `HashSet` (see [Collections](#collections)). A
+declaration of the block can also be a Rust function of the crate, which the crate trusts to
+compute what the declaration says (see [Rust functions in a block](#rust-functions-in-a-block)).
+A block over fixed-width scalars only expands to safe Rust. Any other block expands to
+`unsafe` functions over inlean's own object runtime, behind safe wrappers.
 
 Exported functions are `pub` in the Rust module where the macro is used. Each block is its own
 Lean file: blocks do not see each other's definitions. Values cross the boundary as the types
@@ -88,6 +89,7 @@ Rust programs already use:
 | a primitive type the crate names in `Cargo.toml` (see [Your own types](#your-own-types)) | `impl Pass<T>` | `T` |
 | an opaque type of the block that the crate names in `Cargo.toml` (see [Opaque types](#opaque-types)) | `impl Pass<T>`, `T` the named Rust type | `T` |
 | a structure or inductive type of the block that the crate names in `Cargo.toml` (see [Foreign types](#foreign-types)) | `impl Pass<T>`, `T` the named Rust type | `T` |
+| `Inlean.Vec α`, `Inlean.VecDeque α`, `Inlean.HashMap κ α`, `Inlean.HashSet κ` (see [Collections](#collections)) | `impl Pass<Vec<T>>`, `impl Pass<VecDeque<T>>`, `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<K>` |
 
 Nested types use the result form, so `Array (Option String)` is `Vec<Option<String>>`. Lean
 names the error type of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`.
@@ -611,6 +613,221 @@ instance : Nonempty Token := TokenPointed.property
 with `"Token" = "crate::Token"` under `[package.metadata.inlean.opaque]`. Lean code still
 cannot look inside a `Token` or make one; only the trusted `Token.parse` makes one.
 
+### Collections
+
+`import Inlean` gives a block four collections of Rust's standard library. In a block each is
+the Rust collection itself, held in a Lean object as an opaque value is: it crosses the
+boundary without a conversion, and its operations run Rust's code. Proofs are about a model of
+it written in Lean.
+
+| Lean, in namespace `Inlean` | Rust |
+| --- | --- |
+| `Vec α` | `std::vec::Vec<T>` |
+| `VecDeque α` | `std::collections::VecDeque<T>` |
+| `HashMap κ α` | `std::collections::HashMap<K, V>` |
+| `HashSet κ` | `std::collections::HashSet<K>` |
+
+`T`, `K` and `V` are the Rust types of the element types, as in the table of types above:
+`Vec (Option String)` is `Vec<Option<String>>`, and a `HashSet Point` of a structure of the
+block holds the generated `Point`.
+
+```rust
+use std::collections::HashMap;
+
+inlean::lean!(r#"
+import Inlean
+open Inlean
+
+instantiate HashMap String UInt64
+instantiate Vec String
+
+@[export total]
+def total (prices : HashMap String UInt64) (order : Vec String) : UInt64 :=
+  order.toArray.foldl (fun sum item => sum + (prices.get? item).getD 0) 0
+
+@[export restock]
+def restock (prices : HashMap String UInt64) (item : String) (price : UInt64) : HashMap String UInt64 :=
+  prices.insert item price
+
+theorem restock_get (prices : HashMap String UInt64) (item : String) (price : UInt64) :
+    (restock prices item price).get? item = some price := by simp [restock]
+"#);
+
+fn main() {
+    let prices = HashMap::from([("tea".to_owned(), 400), ("milk".to_owned(), 120)]);
+    let prices = restock(prices, "tea", 450);   // moves in, is changed in place, moves out
+    let order = vec!["tea".to_owned(), "milk".to_owned(), "tea".to_owned()];
+    println!("{}", total(&prices, &order));    // 1020
+}
+```
+
+Nothing is written in `Cargo.toml`. A block declares each collection once for each element
+types it uses it at, with `instantiate`: `instantiate HashMap String UInt64`,
+`instantiate Vec String`. Lean's compiled code does not carry the type of an element and the
+Rust collection needs it, so the line writes the operations of the collection at those types,
+each bound to the Rust function that runs for it. A function of the block that works for any
+element type takes the collection's class, as in `def lastTwo [Vec.Ops α] (v : Vec α) : Vec α`;
+where it is used at a known type, it calls the operations for that type.
+
+The operations:
+
+- `Vec`: `empty` (also `{}`, `∅` and `default`), `push`, `pop`, `back?`, `size`, `isEmpty`,
+  `get?`, `getD`, `v[i]`, `set`, `truncate`, `append` (`++`), `reverse`, `toArray`, `ofArray`,
+  and `for x in v`. `v[i]` needs a proof of `i < v.size` in scope, as in
+  `if h : i < v.size then v[i] else 0` or `for h : i in [0:v.size]`.
+- `VecDeque`: `empty`, `pushBack`, `pushFront`, `popBack`, `popFront`, `front?`, `back?`,
+  `size`, `isEmpty`, `get?`, `getD`, `toArray`, `ofArray`, and `for x in d`.
+- `HashMap`: `empty`, `insert`, `erase`, `get?`, `m[k]?`, `getD`, `contains`, `size`,
+  `isEmpty`, `toArray`, `keys`, `values`, `ofArray`, and `for (k, v) in m`.
+- `HashSet`: `empty`, `insert`, `erase`, `contains`, `size`, `isEmpty`, `toArray`, `ofArray`,
+  and `for k in s`.
+
+`pop`, `popBack` and `popFront` return the collection without the element; `back?` and
+`front?` read it. `getD` returns the element, or the fallback where there is none, with no
+`Option` in between; the fallback is copied only when it is the answer. `set` and `truncate`
+past the end leave the collection as it is. `ofArray` of a map or a set inserts the entries in
+turn, so a later entry for a key replaces an earlier one.
+
+On the Rust side a parameter is `impl Pass<HashMap<String, u64>>` and a result is a
+`HashMap<String, u64>`, as for an opaque type. A collection given by value moves into the Lean
+object and back out, so `restock` changes the caller's map in place and returns it, with
+nothing copied. A collection given by reference, as in `total(&prices, &order)`, is cloned on
+the way in. The other forms `impl Pass<Vec<T>>` takes apply too, so `f(&[1, 2, 3])` works for a
+`Vec UInt32` parameter.
+
+**What can be proved.** `Vec α` and `VecDeque α` are modelled by the array of their elements,
+front to back, in a field `items`. Simp lemmas rewrite each operation to it (`items_push`,
+`items_pop`, `size_eq`, `get?_eq`, `getElem_eq`, `items_set`, `items_append` and the rest), and
+Lean's lemmas about arrays finish:
+
+```lean
+@[export append_twice]
+def appendTwice (v : Vec UInt64) (x : UInt64) : Vec UInt64 := (v.push x).push (x + 1)
+
+theorem appendTwice_size (v : Vec UInt64) (x : UInt64) :
+    (appendTwice v x).size = v.size + 2 := by
+  simp [appendTwice]
+```
+
+`HashMap κ α` and `HashSet κ` are modelled by what they hold, in a field `content` that is
+Lean's own `Std.HashMap` or `Std.HashSet`, and a `shape`. Simp lemmas rewrite lookups and
+updates to `content` (`content_insert`, `content_erase`, `get?_eq`, `getElem?_eq`, `getD_eq`,
+`contains_eq`, `size_eq`, `isEmpty_eq`), and Lean's lemmas about its own map finish, as
+`restock_get` above shows. A listing, which is `toArray`, `keys`, `values` or a `for` loop, is
+in the order the Rust map lists its entries, the order of `map.into_iter()`, and `keys` and
+`values` are in the same order. That order depends on more than the entries: each map's hash
+keys, its capacity, and what was removed from it. So the model does not say it, and what can
+be proved of a listing is what holds for every order (`toArray_perm`, `size_toArray`,
+`mem_toArray`, `keys_eq`, `values_eq`, `size_keys`, `size_values`):
+
+```lean
+@[export listing]
+def listing (m : HashMap String UInt64) : Array (String × UInt64) := m.toArray
+
+theorem listing_size (m : HashMap String UInt64) : (listing m).size = m.size := by
+  simp [listing]
+
+theorem listing_mem (m : HashMap String UInt64) (k : String) (v : UInt64) :
+    (k, v) ∈ listing m ↔ m.get? k = some v := by
+  simp [listing]
+```
+
+The `shape` stands for everything else the order depends on, and nothing is known about it.
+Two maps are equal in Lean only if their contents and their shapes are, so no theorem can say
+in what order a map lists its entries, or that two maps with the same entries list them alike.
+
+**Keys.** A key of a `HashMap` and an element of a `HashSet` need `BEq`, `Hashable` and
+`LawfulBEq`: Lean's `==` on the key must be equality, because the Rust map compares the Rust
+values. Strings, fixed-width integers, `Bool` and `Char` have all three. A structure of the
+block gets them with `deriving DecidableEq, Hashable`. `deriving BEq` gives an instance that
+Lean does not know to be lawful.
+
+```lean
+structure Point where
+  x : Int32
+  y : Int32
+  deriving DecidableEq, Hashable
+
+instantiate HashSet Point
+```
+
+On the Rust side a key follows the rule for keys of `Std.HashMap`: its `Eq` and `Hash` must
+be derived from its structure, so it holds no float, no map and no type the crate names in
+`Cargo.toml`.
+
+Each of these is a build error:
+
+- A collection used at element types that the block does not instantiate. Lean reports the
+  missing instance at the use, and the build adds the line to write:
+
+  ```text
+  failed to synthesize instance of type class
+    Vec.Ops String
+
+  Hint: Type class instance resolution failures can be inspected with the `set_option trace.Meta.synthInstance true` command.
+
+  a `Vec` is used at element types it has no operations for; add `instantiate Vec String` to the block, once for each collection of each element type
+  ```
+
+- `instantiate` with the wrong number of types, "`instantiate HashMap` takes two types, of a
+  key and of a value", or for another type, "`instantiate` is for `Vec`, `VecDeque`, `HashMap`
+  and `HashSet`, not `Deque`".
+- A key type without `LawfulBEq`, such as a structure with `deriving BEq, Hashable`: Lean's
+  "failed to synthesize instance of type class `LawfulBEq Point`", at the `instantiate` line
+  and at each use.
+- An element type that is or holds a `Nat` or an `Int`, directly, in an `Option` or in a
+  structure of the block. A collection that Lean returns can end up in a constant that every
+  thread reads, and a `Nat` is a Lean object whose count is not atomic:
+
+  ```text
+  error: `count` takes `v : Inlean.Vec Nat`, but a `Vec` cannot hold a `Nat` yet: the Rust collection can end up where every thread reads it, and a `Nat` is a Lean object that only one thread may count; use a fixed-width integer
+  ```
+
+- A key type whose Rust value may not compare as the Lean value does: "a key of a `HashMap`
+  cannot have a type that is or holds a type the crate names in Cargo.toml, which may not be
+  `Eq` and `Hash`", and the same for a float, a map or a collection of `import Inlean`. Lean
+  rejects most such keys first, for want of `LawfulBEq` or `Hashable`; a type named in
+  `Cargo.toml` reaches this check.
+- Compiled code that looks inside a collection, as `v.items.size` or `⟨a⟩ : Vec String` in an
+  exported function. The Lean object holds the Rust collection, not the model:
+
+  ```text
+  error: `peek` looks inside `Vec`; a Rust `Vec` stands for a `Vec`, so compiled code can use only the operations of the collection. What the model holds, such as `items` or `content`, is for proofs
+  ```
+
+- A declaration of the block marked `@[extern "Inlean.Vec.Model.size"]`, or with the name of
+  another function of the library, whose body is not exactly that function applied to its
+  own parameters in order: "`fakeSize` is bound to `Inlean.Vec.Model.size` of inlean's library,
+  but it is not that function applied to its own parameters in order, so the Rust function
+  would not compute what `fakeSize` says; `instantiate` writes the operations of a collection".
+  Otherwise a block could have inlean's Rust function run under a model of its own choosing. A
+  declaration written by hand that is exactly the model function is accepted.
+- Compiled code that calls a model function, such as `Vec.Model.size`, directly: Lean's
+  "failed to compile definition, consider marking it as 'noncomputable'".
+
+Limits:
+
+- No `Nat` or `Int` inside a collection yet; use a fixed-width integer.
+- A collection passed to an export by reference is cloned. By value it moves and costs
+  nothing.
+- Reading an element converts it from the Rust value: nothing to do for a number, a copy of
+  the bytes for a `String`. `toArray`, `keys`, `values` and a `for` loop convert every element,
+  each time. `toArray` and a `for` loop take the collection, so one over a collection that the
+  code uses afterwards copies the collection first.
+- No operation takes a function: there is no `map`, `filter` or `fold` on a collection. Use
+  `toArray` and the operations of `Array`.
+- A collection has no `==`: two collections cannot be compared in Lean, and a collection
+  cannot be a key of a map or an element of a set.
+- The hasher is the standard one. A `HashMap<K, V, S>` with another `S` is another type and
+  does not cross.
+- Each collection is instantiated by hand for each element types it is used at.
+
+The operations are inlean's own trusted functions, as the runtime is: each Rust function is
+trusted to compute what its model in Lean says, and is tested against the model and against
+Lean's own collections (see [What "proved" means here](#what-proved-means-here)). A crate
+lists nothing for them, and an export's documentation has no `Trusted, not checked:` line for
+them.
+
 ### Choosing a level
 
 A Rust type of the crate takes part in a block at one of three levels:
@@ -630,6 +847,25 @@ with it. Use an opaque type when Lean code only stores, passes on and returns th
 foreign type when Lean code needs operations on the value that Rust implements, and proofs need
 to know what those operations do.
 
+A collection of elements has two forms with the same Rust type: a collection of
+`import Inlean` (see [Collections](#collections)), and Lean's own `Array`, `List`,
+`Std.HashMap` and `Std.HashSet`, which are converted at the boundary.
+
+- A collection of `import Inlean` crosses as one small object each way, whatever its size, and
+  a function that takes one by value and returns it changes it in place. Inside Lean each
+  operation is a call of Rust's code, reading an element converts it, and only the operations
+  listed above exist. The Rust functions are inlean's trusted code, tested against their
+  models.
+- Lean's own collections are rebuilt at each crossing, element by element or entry by entry: a
+  `Vec` of 16 strings takes about 400 ns into Lean and back by value, a `Std.HashMap` of 16
+  entries about 2.8 µs. Inside Lean they are Lean's own verified code, with all of Lean's
+  library over them, an element is read without a conversion, and they can hold `Nat` and
+  `Int`.
+
+Use a collection of `import Inlean` when the collection is large, crosses often, or is kept by
+Rust code between calls. Use Lean's own when Lean code does most of the work on it within a
+call, needs operations that take a function, or holds `Nat` or `Int`.
+
 ### Limits
 
 Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
@@ -641,7 +877,7 @@ IO. A block that reaches a missing runtime primitive fails to compile and names 
 unsupported boundary type fails like this:
 
 ```
-error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, and Array, List, Option, Except and pairs of these)
+error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, the collections of `import Inlean`, and Array, List, Option, Except and pairs of these)
  --> src/main.rs:3:9
   |
 3 |     def force (t : Thunk UInt32) : UInt32 := t.get
@@ -682,6 +918,13 @@ type that the block does not define, that takes parameters, or that Lean passes 
 declaration, and a returned type that is not `Sync`, are reported by rustc at the macro.
 Whether a trusted function computes what its declaration says is not checked, and cannot be.
 
+A block that uses the collections of `import Inlean` also fails the build on: a collection used
+at element types it does not `instantiate`, an `instantiate` of the wrong form, a key type
+without `LawfulBEq` or whose Rust value may not compare as the Lean value does, an element type
+that is or holds a `Nat` or an `Int`, compiled code that looks inside a collection or calls a
+model function, and a declaration bound to a function of inlean's library that is not exactly
+that function (see [Collections](#collections)).
+
 `native_decide` and `bv_decide` prove a claim by running compiled code, so a proof that uses
 them trusts Lean's compiler, not only its kernel. That is why accepting them is an opt-in, made
 per crate and visible in review: `trust-compiler = true` under `[package.metadata.inlean]` in
@@ -701,12 +944,20 @@ error: `saturatingDouble_max` depends on `sorry`
 
 What is verified is your definitions: a theorem in a block is a theorem about them. What is
 trusted is everything that turns them into the Rust that runs: Lean's compiler, inlean's
-translator and runtime, and the conversions at the boundary
+translator and runtime, the conversions at the boundary, and the collections of
+`import Inlean`
 ([principle 3](https://github.com/shergin/inlean/blob/main/docs/principles/3-what-you-proved-is-what-runs.md)).
 Differential tests cover that step: the suite compares the generated code with real Lean on
 roughly 35,000 results, including big-number arithmetic and string positions, and checks that
 calls leave no live objects behind. This is the same shape of trust as Lean's own native code,
 which goes through Lean's compiler, a C emitter and a C runtime.
+
+A collection of `import Inlean` is Rust's own, and a proof is about its model in Lean. Each
+operation runs a function of inlean's runtime that is trusted to compute the operation's model
+function, and that is tested against the model and against Lean's own `Array` and
+`Std.HashMap`. inlean checks that a block cannot pair one of these functions with a model of
+its own (see [Collections](#collections)). A model says no more than the Rust collection keeps
+to, so a theorem about a hash map holds for whatever order the Rust map lists its entries in.
 
 A crate can add to what is trusted, for itself only: each entry under
 `[package.metadata.inlean.trusted]` has a Rust function run in place of a Lean declaration

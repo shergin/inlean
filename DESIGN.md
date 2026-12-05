@@ -64,6 +64,9 @@ Works today, end to end:
   inductive type of the block can stand for a Rust type named under
   `[package.metadata.inlean.foreign]`, with its Lean definition as a model that only those
   declarations use.
+- Collections: `import Inlean` gives a block Rust's `Vec`, `VecDeque`, `HashMap` and
+  `HashSet`, held as Rust values, with operations that run the standard library's code and
+  models in Lean that proofs use. The trust is inlean's, and the crate names nothing.
 
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
@@ -210,8 +213,8 @@ one `pub fn` wrapper per export beside it.
   as Lean's C emitter does with `goto _start`.
 - **Externs** map by name: `lean_<type>_<op>` is `rt::scalar::<type>::<op>`. Erased arguments
   are dropped, as in C. An extern the runtime lacks is a compile error naming it. An extern of
-  the block that the crate binds to a Rust function is called through a shim (see Trusted
-  functions and foreign types).
+  the block that the crate binds to a Rust function, or that is an operation of a collection,
+  is called through a shim (see Trusted functions and foreign types, and Collections).
 - **Constants** (declarations without parameters) are functions for scalars and `OnceLock`
   cells for objects. Lean's own C backend now initializes closed terms lazily too
   (`lean_obj_once`), so lazy initialization is equivalent.
@@ -302,6 +305,7 @@ The types in an export's signature are what "seamless" means in practice.
 | a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
 | a primitive type the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the primitive's `Rust` type | `T` |
 | an opaque type of the block that the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the named Rust type | `T` |
+| `Inlean.Vec α`, `Inlean.VecDeque α`, `Inlean.HashMap κ α`, `Inlean.HashSet κ` | `impl Pass<Vec<T>>`, `impl Pass<VecDeque<T>>`, `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<K>` |
 
 A parameter follows one rule. A scalar and a `BitVec` word are the Rust type itself, since
 they are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`, since a
@@ -371,7 +375,8 @@ What is copied and what is moved:
   one of these or a scalar. As an element of an array, or a field of a polymorphic type, it
   is boxed, as Lean boxes it.
 - A value of an opaque type is not converted at all: the object holds the Rust value itself,
-  which moves in and moves back out (see Opaque types).
+  which moves in and moves back out (see Opaque types). So is a collection of `import Inlean`
+  (see Collections).
 
 ### Cost of a crossing
 
@@ -445,6 +450,57 @@ one that Lean holds the only reference to is moved. A foreign value that a funct
 returns stays unique, so the function changes it in place: an update costs the same at 16 and
 at 65,536 elements. A foreign value crossing an export costs what an opaque value costs, 2 ns
 for the counter.
+
+The collections of `import Inlean` are measured next to Lean's own, which are converted at the
+boundary. First a round trip where the result is passed back in as the next argument, so that
+nothing is made or freed between calls; median nanoseconds.
+
+| Value | Rust's collection | Lean's own, converted |
+| --- | --- | --- |
+| `HashMap<String, u64>`, 16 entries | 11 | 2,570 |
+| the same, 4,096 entries | 11 | 724,000 |
+| `Vec<String>`, 16 strings of 32 bytes | 10 | 174 |
+| the same, 4,096 strings | 10 | 47,700 |
+| `Vec<u64>`, 4,096 numbers | 2 to 12 | 30,700 |
+
+A collection of the library crosses in about 10 ns at any size: the object that holds it is
+made and freed, and nothing in it is touched. Passed by reference it is cloned on the way in,
+which costs what the clone costs: 0.5 µs for the map of 16 entries and 120 µs for the one of
+4,096.
+
+Then the work inside Lean, per step of a loop in one exported call:
+
+| Step | Rust's collection | Lean's own |
+| --- | --- | --- |
+| `push`, then a sum by `v[i]`, over `UInt64` | 19 | 22 |
+| a lookup with `getD`, string keys, 1,024 entries | 28 | 32 |
+| the same, integer keys | 20 | 22 |
+| an insertion into an empty map, string keys | 125 | 147 |
+| the same, integer keys | 72 | 117 |
+| an insertion into an empty set of integers | 70 | 103 |
+| a membership test in a set of integers | 21 | 23 |
+| a queue: pop at the front, push at the back | 22 | 54 |
+| a read of a 32-byte string from a `Vec` | 60 | 13 |
+| a count: `getD`, then `insert`, string keys | 87 | 67 |
+| a listing of a map and a sum over it, per entry | 59 | 3.6 |
+
+The queue on Lean's side is an array with an index of its front, which is what Lean code
+without a deque does. The last three rows are where the Rust collection loses, and each is a
+consequence of holding Rust values:
+
+- A read hands out a Rust value, so a string is copied, where Lean's array shares the one it
+  has.
+- `insert` takes its key, as Rust's does. A key that Lean still holds, here in the array of
+  keys, is copied for it, also when the key is in the map already.
+- `toArray` builds a Lean array of pairs, an object for each entry and for each part of it,
+  and clones the map first when the map is used afterwards; at a map's last use it costs 40.
+  `values` costs 12. A fold over the map without a listing needs an operation that takes a
+  function, which does not exist yet.
+
+A map that a function takes and returns is changed in place: a count costs 72 ns in a map of
+16 entries and 74 in one of 65,536. When the code keeps the old map, each step clones it,
+579 ns at 16 entries against 212 for Lean's map, which copies its table and shares its keys,
+and 1.9 ms at 65,536.
 
 ### Wide integers
 
@@ -751,18 +807,234 @@ and never left half-updated, since the runtime changes no object while Rust code
 implementation of external declaration". The kernel never runs compiled code: `rfl`, `decide`
 and `simp` unfold the model.
 
+### Collections
+
+inlean's own Lean library, `import Inlean`, holds four collections of Rust's standard library:
+`Vec`, `VecDeque`, `HashMap` and `HashSet` (the README describes their use). In a block each is
+the Rust collection itself, held in an external object as a foreign value is, and its Lean
+structure is a model that only proofs use. Unlike a foreign type, nothing is named in
+`Cargo.toml`: the operations are inlean's trusted functions, as the runtime is.
+
+**Two halves, and the list that pairs them.** Each operation exists twice:
+
+- a model function in `crates/inlean-codegen/lean/Inlean.lean`, in the namespace
+  `Inlean.<Collection>.Model`, written in plain Lean over the model, such as
+  `Inlean.HashMap.Model.insert`;
+- a generic Rust function in `crates/inlean-runtime/src/collections.rs`, in safe Rust, such as
+  `hash_map::insert<K: Eq + Hash, V>(HashMap<K, V>, K, V) -> HashMap<K, V>`.
+
+`library_function` in `emit.rs` pairs them, by the name of the model function. It is the one
+place that says which Rust function computes which model, and each of its lines is a claim of
+the trusted part. A declaration that is exactly a function of the library with no line there
+fails with "is `<name>` of inlean's library, which this version of inlean has no Rust function
+for". `isEmpty`, `HashMap.ofArray`, `HashSet.ofArray`, `for` and `m[k]?` are Lean code over
+the operations and are translated like any other code. A map's or a set's `ofArray` is a
+fold of `insert`, so that it is the model by construction; a `Vec`'s is an operation, since a
+Lean array already crosses as a `Vec`.
+
+The Rust functions name no element type: the shim calls each with the Rust values of its
+arguments, and rustc finds `K` and `V` from the collection. An argument that Lean gives up
+arrives by value, so `insert` changes the map in place when Lean held the only reference. A
+collection or an index that Lean lends (`@&` in the declarations `instantiate` writes) arrives
+as a reference. A lent key arrives as `impl Borrow<K>`: a reference where the key is an object,
+the value where it is a number, which Lean never lends. An index is a `&Nat`; one that is not a
+`usize` names no place, so `get?` gives `none` and `set` and `truncate` change nothing, as the
+models say. `getD` of a `Vec`, a `VecDeque` or a `HashMap` is an operation of its own
+(`get_or`) and not `get?` followed by `Option.getD`: it returns the value with no `Option`
+object, and its fallback is lent and copied only when it is the answer. The `Vec` operation
+behind `v[i]` takes no proof and panics if the index is out of range, which Lean has proved it
+is not.
+
+**Why an instantiation is declared.** Lean's compiled code has no types. A call of a
+polymorphic function passes every element as a boxed object and says nothing about what it is,
+so one Rust function behind a polymorphic `HashMap.insert` could not know that the key is a
+`String` and the value a `u64`. The only place Lean keeps the types to compile time is the type
+of a declaration. So each operation at each element type is a declaration of its own, with
+concrete types, bound to a Rust function as on the foreign level. `instantiate HashMap String
+UInt64`, a macro of the library, writes them:
+
+- one declaration per operation, `Inlean.Instances.«HashMap String UInt64».insert`, named after
+  the types as written with single spaces (`written`), marked
+  `@[extern "Inlean.HashMap.Model.insert"]`, with the model function applied to its parameters
+  as its body;
+- an instance `Inlean.Instances.«HashMap String UInt64».ops` of the class
+  `Inlean.HashMap.Ops String UInt64`, whose fields are those declarations.
+
+The functions a block calls, `HashMap.insert` and the rest, are `@[inline]` functions over the
+class. Lean's compiler unfolds an instance it knows, so compiled code calls the declaration for
+the type directly. Checked with Lean 4.36.0 on a prototype of the library: `(v.push x).push
+(x + 1)` over a `Vec UInt64` compiles to two calls of the `push` for `UInt64` with `x` passed as
+a `u64`, where Lean's own `Array UInt64` boxes every element; a function generic over the class,
+`def f [Vec.Ops α] (v : Vec α)`, is specialised where it is called at a known type and calls the
+same declarations. The macro rejects a wrong number of types and a name that is not one of the
+four collections.
+
+**The class and its laws.** Each class `<Collection>.Ops` has, beside each operation, a law
+that the operation is its model function, as `push_eq : ∀ v a, push v a = Vec.Model.push v a`.
+The simp lemmas a block uses (`items_push`, `content_insert`, `toArray_perm` and the rest) are
+proved from the laws, so they hold for every instance and a function generic over the class can
+be proved about. In the instance `instantiate` writes, every law is `rfl`: the declaration's
+body is the model function, and the kernel unfolds it. An instance written by hand has to
+prove the same laws, and its fields are either compiled code, which cannot call a model
+function or look inside the model, or declarations that pass the check below.
+
+**Authenticity: `modelOf?`.** A block can write `@[extern "..."]` with any name in it, so
+without a check it could have inlean's Rust function run under a model of its own choosing:
+`@[extern "Inlean.Vec.Model.size"] def fakeSize (v : @& Vec String) : Nat := v.items.size + 1`
+would run `vec::size` while every proof about `fakeSize` counts one more. The driver's
+`modelOf?` takes a declaration for an operation only if all of these hold:
+
+- it has exactly one `@[extern "<name>"]` entry, and `<name>`, read as a Lean name, is a
+  declaration of the module `Inlean` (`ofLibrary`, from the module index in the environment's
+  header);
+- it has no universe parameters;
+- its value is a `fun` over its parameters whose body is an application of that constant. The
+  constant's implicit and instance arguments, the types and instances it is used at, are all
+  given and closed (no bound, free or meta variables). The arguments that follow are the
+  declaration's own parameters, all of them, in order, and nothing else: the function's
+  written-out parameters are counted from its type, so a value put in the place of one, as
+  in `Vec.Model.push Vec.Model.empty a`, is not taken for a type. A declaration may take
+  fewer parameters than the function has and leave the rest to it; it is then the function
+  all the same.
+
+The comparison is of terms, and nothing is unfolded. This rules out a body that is something
+else, that swaps two parameters or fixes one (`Vec.Model.push v "x"`), and a declaration
+generic in its element type, which no Rust function could serve. For a declaration that passes,
+the driver reports the model's name as `model` with the declaration's signature, the
+`@[extern]` violation of the trust policy is not raised, and the generator calls the paired
+function through a shim, whatever the crate's `trusted` table says. For one that fails and
+names a function of the library, the violation carries that name and the message is
+"`fakeSize` is bound to `Inlean.Vec.Model.size` of inlean's library, but it is not that function
+applied to its own parameters in order, ...". The trusted claim is then one sentence per
+operation, the same for every crate: this Rust function computes this model function.
+
+**No compiled code looks inside a collection.** `inspected` now reports the types of the
+library that reachable code builds or takes apart, as well as the block's own (`ofLibrary` in
+the type filter), and the generator treats a collection as a type a Rust value stands for
+(`collection` in `inspection_problem` and `inspection_elsewhere`). Without this, `v.items.size`
+in an export would compile to a projection of the external object, a read of memory that holds
+a Rust `Vec`. The message says that only the operations may be used and that `items` and
+`content` are for proofs.
+
+**Why the model functions are `noncomputable`.** So that no compiled code can call one:
+Lean's compiler refuses with its own error, "failed to compile definition, consider marking it
+as 'noncomputable'". At run time a block holds the Rust value, which a model function would
+read as the Lean structure. The declarations `instantiate` writes have a model function as
+their body, but they are `@[extern]`, and the body of an `@[extern]` declaration is never
+compiled.
+
+**The hash map model.** A trusted function has to be a function: equal arguments, equal
+results. Rust's map lists its entries in an order that depends on more than the entries: two
+maps built apart with the same 64 entries list them differently, because each `RandomState`
+has its own hash keys, and the order after an insertion depends on the capacity and on what was
+removed before. If the model were the entries alone, Lean could prove two maps equal that list
+differently, and a theorem about a listing would be false of the program. So the model has two
+parts:
+
+```lean
+structure HashMap (K V : Type) [BEq K] [Hashable K] where
+  content : Std.HashMap K V   -- what is in the map
+  shape : Shape               -- what else the order of listing depends on
+```
+
+`Shape` is an opaque type in the idiom for a type known to have a value
+(`def Shape : Type := ShapePointed.type`), and three opaque `noncomputable` functions speak of
+it:
+
+- `Shape.initial`, the shape of every map that an `empty` makes;
+- `Shape.next shape step`, the shape after a change that `step` says all about: `(0, k, v)` for
+  `insert k v` and `(1, k)` for `erase k`;
+- `Shape.order shape entries : { listed // listed.Perm entries }`, the order in which a map of
+  this shape lists `entries`. Its type is all that is known of it: some permutation.
+
+`Model.toArray` is `(m.shape.order m.content.toList).val.toArray`, and `keys` and `values` are
+its two projections, so all three are in one order. `HashSet` is the same over `Std.HashSet`.
+
+The model must not say the order. Anything it said would have to be what Rust does, which
+depends on hash keys drawn at random for each process and on the layout of the standard
+library's table. Lean can prove only what holds for every permutation: `toArray_perm` and what
+follows from it, the size of a listing and which entries are in it.
+
+The model is sound because a Rust map's behaviour, its listing order included, is a function of
+its whole state, and `content` with `shape` stand for that state. Lean holds two equal map
+values in two ways. One value shared in two places, where an update or a by-reference argument
+makes one of them a clone: that rests on a property of the standard library that is not in its
+documentation, that a clone of a `HashMap` or `HashSet` lists its entries in the same order as
+the original, now and after the same further changes, and that `keys()`, `values()` and
+`into_iter()` list in one order. And two maps made by the same operations from `empty`: every
+empty map and set is made with one set of hash keys, drawn once for the process (`hash_keys`
+in `collections.rs`, a `OnceLock<RandomState>`), so any two empties of a type are one value
+in Rust as in Lean, whichever declaration made them. That is what makes "the shape of a new
+map" one value. A map that comes in from Rust keeps its own hash keys; it is an argument, of
+which Lean assumes nothing.
+
+**Keys, on both sides.** The Rust map compares and hashes the Rust value of a key, and the model
+compares Lean values with `==`, so the two equalities must be one. On the Lean side every
+operation of a map or a set asks for `LawfulBEq K`, so `==` is equality; a structure gets it
+from `deriving DecidableEq`, not from `deriving BEq`. On the Rust side the rule for keys of
+`Std.HashMap` applies (`unhashable`): the key's `Eq` and `Hash` must be derived from its
+structure, so it may not hold a float, a map, a type the crate names in `Cargo.toml`, or a
+collection of the library, for which Lean has no equality. `held_problem` reports it for every
+signature, of an export or of a bound declaration, that mentions the collection.
+
+**The generator.** `collection` in `boundary.rs` maps the four Lean type names to the Rust
+paths and says how many of their arguments are element types; the rest are instances. With it:
+
+- `map_default` gives the Rust type `::std::collections::HashMap<K, V>` from the result forms
+  of the element types, and the codec `codec::Opaque<...>` over it; `surface_default` passes it
+  as an object, by value or by reference (`impl Pass<T>`);
+- `crossing` visits the element types, so a structure inside a collection gets its Rust
+  definition, and stops at the collection;
+- `held_problem` checks the key rule above and then `counted`: an element type that is or holds
+  `Nat` or `Int` is rejected by name, and so is one inside an `Option`, a pair or a structure
+  of the block. A type the crate names is left to rustc, which knows what its Rust type holds;
+- `held_types` lists the whole Rust type of a collection, elements included, as a type the
+  shim's result can hold, so `codec::returned_by_a_trusted_function::<HashMap<String, u64>>()`
+  asserts that it is `Sync`. A collection that an operation returns can be in a constant every
+  thread reads, as for a foreign type, and `inlean::Nat` is not `Sync`; `counted` says so
+  before rustc does, in Lean's terms;
+- `emit` binds a declaration with a `model` to its paired function with `Trust::Library`: the
+  shim's documentation says "an operation of inlean's library", and `trusted_reached` skips it,
+  so an export's `Trusted, not checked:` lines never name it, even when the crate's `trusted`
+  table lists it.
+
+**Messages.** A collection used at types it has no instance for is Lean's error at the use,
+"failed to synthesize instance of type class `Vec.Ops String`". `instantiation_hint` in
+`lib.rs` recognises a missing instance of one of the four `Ops` classes and appends the line
+to add: "a `Vec` is used at element types it has no operations for; add
+`instantiate Vec String` to the block, once for each collection of each element type". The
+types come from Lean's printing of the class, so they are written as Lean prints them. A
+command that writes many declarations gets the same error from Lean for each: a key type
+without `LawfulBEq` fails every declaration of its `instantiate`. `expand` drops an error with
+the same position and text as one it has kept, so it is reported once per place.
+
+**Stored results.** The driver's output now has a `model` for each bound declaration, and the
+names of parameters that a macro wrote lose the macro's mark. A result stored before this
+version has no `model`, so the format is version 4 (`FORMAT` in `src/lean.rs`), which renames
+every committed result. The name of a committed result does not include the library's text.
+A change to a model, or to the name of a model function, changes what a committed result was
+checked against, so it needs a new format version as well.
+
 ### Maps
 
 `Std.HashMap` is Lean's own verified implementation, translated like any other code. It cannot
 be swapped for Rust's map from outside: Lean's compiler inlines and specializes it into its
 callers, so the IR has no `insert` or `get` left to redirect. At the boundary it is a
 `HashMap<K, V>`, and `Std.HashSet` a `HashSet<K>`; both cross through the two functions the
-driver adds for each map or set type in a signature (see the boundary above).
+driver adds for each map or set type in a signature (see the boundary above). Rust's map in
+Lean is `Inlean.HashMap` (see Collections).
+
+`Std.HashMap` at the boundary is still the right choice where Lean code does most of the work
+on a map within one call: its operations are Lean's own code with no call into Rust, an entry
+is read without a conversion, every function of Lean's library over it is available, those
+that take a function included, and its values may be `Nat` and `Int`. Its cost is the rebuild
+at each crossing, entry by entry, through Lean's `ofArray` and `toArray`.
 
 `Inlean.Map`, a map kept in a Rust `HashMap` and defined in Lean by a list model, was removed
-on 2026-12-04 for the same reason as `Inlean.UInt`; the last commit that has it is 6ef957a.
-inlean's own Lean library (`import Inlean`) is empty for now. It is still compiled once per
-toolchain into the cache and put on Lean's search path.
+on 2026-12-04 for the same reason as `Inlean.UInt`; the last commit that has it is 6ef957a. Its
+model kept insertion order; `Inlean.HashMap` keeps Rust's order and leaves it out of the model.
+inlean's own Lean library is compiled once per toolchain into the cache and put on Lean's search
+path.
 
 Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
 ownership of its arguments.
@@ -826,7 +1098,9 @@ This makes a release rule. A change of the pinned Lean release (`LEAN_VERSION` i
 committed result, so the `.inlean/` of every crate downstream stops matching and its users
 need Lean again. Such a change ships only in a semver-breaking release (0.x to 0.(x+1)), never
 in a patch release. A change to the driver or the Lean library that leaves the format alone
-does not invalidate committed results.
+does not invalidate committed results; a change to a model of the library's collections
+changes what they were checked against, and comes with a new format version (see
+Collections).
 
 The intended routine: the author runs `INLEAN_VENDOR=1 cargo build` before committing, and CI
 runs `INLEAN_VENDOR=check cargo build`.
@@ -854,6 +1128,19 @@ the block declares `opaque`, which Lean code has no way to look inside or to mak
 about a function over it holds whatever the Rust value is. What the runtime does with such a
 value, holding it, sharing it and dropping it, is part of the runtime that is trusted already
 (see Opaque types).
+
+The collections of `import Inlean` are part of inlean's own trusted part, like the runtime
+([principle 3](docs/principles/3-what-you-proved-is-what-runs.md)). The claim is one sentence
+per operation, the same for every crate: the function of `inlean-runtime`'s `collections`
+module that `library_function` pairs with a model function computes that model function, for
+every argument. For `Vec` and `VecDeque` that is an exact statement about the array of the
+elements. For `HashMap` and `HashSet` it is a statement about the entries, and about the order
+of a listing only that it is some order, the one the map's shape gives; it rests on a clone of
+a map listing in the order of the original (see Collections). Everything around the claim is
+checked: a declaration is taken for an operation only if it is exactly the model function
+(`modelOf?`), compiled code cannot call a model function or look inside a model, and key and
+element types that would make the Rust collection disagree with the model are rejected. Each
+pair is tested against the model and against Lean's own `Array` and `Std.HashMap`.
 
 A crate can add to what is trusted, for itself only
 ([principle 3](docs/principles/3-what-you-proved-is-what-runs.md)). Each entry under
@@ -927,8 +1214,8 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
    enums, generic types, `Int`, `List`, byte and float arrays, maps and sets, `BitVec`,
-   primitive types the crate chooses, opaque types, and trusted functions with foreign
-   types.
+   primitive types the crate chooses, opaque types, trusted functions with foreign types, and
+   the collections of `import Inlean`.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
@@ -948,6 +1235,26 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   and file forms do not.
 - A foreign type cannot take parameters, so a container of the crate's own, such as a map
   with a Lean model, is not possible yet.
+- A collection cannot hold a `Nat` or an `Int`. A collection that an operation returns can be
+  in a constant that every thread reads, so its Rust type must be `Sync`, and `inlean::Nat` is
+  a Lean object with a count that is not atomic. The fix is for `Nat` and `Int` to own their
+  object outright, so that they are `Send` and `Sync`; a large number passed by reference would
+  then be copied.
+- A collection passed to an export by reference is cloned, as every opaque and foreign value
+  is. The fix is to lend the caller's value to the call without a copy, which is sound because
+  nothing a call returns can still point at it; it would help every held type.
+- Reading an element of a collection converts it: free for a number, a copy of the bytes for a
+  `String`, since the collection holds Rust values and cannot hand out a share of a Lean
+  object. `toArray`, `keys`, `values` and `for` convert every element, and `toArray` and `for`
+  take the collection, so over a collection that is used afterwards they copy it first.
+- No operation of a collection takes a function (`filter`, `retain`, `map`); that waits for
+  closures as arguments of a Rust function. Until then it is a fold over `toArray`.
+- No `BTreeMap` or `BTreeSet`. Their order is defined, so the model is simple, but the order of
+  keys in Rust has to be the order in Lean, which needs its own rule for keys.
+- The hasher is the standard one: `HashMap<K, V, S>` with another `S` is another type.
+- `instantiate` is written by hand, once per collection and element types. The driver could
+  say which lines are missing where a type appears in an exported signature; a macro cannot
+  see the block.
 - A bound declaration cannot be an effect: one that returns `IO` is not supported, as no
   `IO` is.
 - Greek identifiers in the token form trigger rustc's `mixed_script_confusables` lint.
@@ -1012,6 +1319,26 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 - `forallBoundedTelescope` with `whnfType := true` and no binders to find still unfolds the
   type, so `Shared` defined as `SharedPointed.type` comes back as `SharedPointed.1`; the driver
   keeps the result type as written for a declaration without parameters (`withSignature`).
+- Lean's compiled code passes an element of a polymorphic function as a boxed object with
+  nothing that says its type. With one declaration per element type, `(v.push x).push (x + 1)`
+  over a `Vec UInt64` compiles to two calls of the `push` for `UInt64` with `x` as a `u64`; a
+  function generic over `Vec.Ops α` is specialised at a known type and calls the same
+  declarations; `(Vec.empty.push 1 : Vec UInt64).size = 1` is proved by `rfl` and by `simp`;
+  the declarations are named after the types as written, `Inlean.Instances.«Vec String».push`
+  (checked on a prototype of the library).
+- Rust's `HashMap`: two maps built apart with the same 64 entries list them in different
+  orders, and the order after an insertion depends on the capacity and on earlier removals. A
+  clone lists its entries in the same order as the original, now and after the same further
+  changes: checked over 2,000 random maps and 300,000 further steps. `keys()`, `values()` and
+  `into_iter()` list in one order. Two maps made by separate `HashMap::new()` calls and
+  filled with the same keys `0..8` listed them differently in each of six runs. Made from one
+  `RandomState`, as `hash_keys` makes every empty map, two `empty` declarations at
+  `HashMap UInt64 UInt64` filled with the same 0, 2, 8, 64 and 1000 keys listed them in the
+  same order in each of six runs.
+- A block's own `empty` of a collection is computed once and kept: it shows in
+  `live_objects()` as one object for each instantiation whose `empty` was used.
+- Lean reports a missing `LawfulBEq` once for each declaration an `instantiate` writes, all at
+  the `instantiate` line.
 - Unstable in proc macros as of rustc 1.100: `Span::join`, `Literal::subspan`, `Diagnostic`,
   tracked paths. Hence token-range spans via a spanned `compile_error!`, and `include_bytes!` to
   track `lean_file!` inputs.
