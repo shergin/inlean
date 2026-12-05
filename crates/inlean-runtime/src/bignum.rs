@@ -185,7 +185,25 @@ pub fn bit_length(a: &[u64]) -> usize {
     }
 }
 
+/// `n` for a number that is 2^n.
+pub fn power_of_two(a: &[u64]) -> Option<usize> {
+    let (top, rest) = a.split_last()?;
+    (top.is_power_of_two() && rest.iter().all(|&limb| limb == 0)).then(|| rest.len() * 64 + top.trailing_zeros() as usize)
+}
+
+/// `a` modulo 2^bits, for an `a` that has more bits than that.
+pub fn low_bits(a: &[u64], bits: usize) -> Vec<u64> {
+    let mut out = a[..bits.div_ceil(64)].to_vec();
+    if bits % 64 != 0 {
+        *out.last_mut().unwrap() &= (1 << (bits % 64)) - 1;
+    }
+    trim(out)
+}
+
 pub fn pow(base: &[u64], mut exponent: usize) -> Vec<u64> {
+    if base == [2] {
+        return shl(&[1], exponent);
+    }
     let mut result = vec![1u64];
     let mut square = base.to_vec();
     while exponent != 0 {

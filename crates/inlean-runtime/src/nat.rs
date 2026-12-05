@@ -6,7 +6,7 @@
 //! except for the `_mk` conversions, which consume their argument.
 
 use crate::bignum;
-use crate::object::{box_, dec, is_scalar, new_header, unbox, Header, Obj, TAG_MPZ};
+use crate::object::{box_, dec, inc, is_scalar, new_header, unbox, Header, Obj, TAG_MPZ};
 use std::cmp::Ordering;
 
 /// The largest number stored in the pointer bits.
@@ -216,7 +216,10 @@ pub unsafe fn nat_div(a: Obj, b: Obj) -> Obj {
     if b == box_(0) {
         return box_(0);
     }
-    binary(a, b, |x, y| bignum::divrem(x, y).0)
+    binary(a, b, |x, y| match bignum::power_of_two(y) {
+        Some(bits) => bignum::shr(x, bits),
+        None => bignum::divrem(x, y).0,
+    })
 }
 
 /// Division of a number by one of its divisors.
@@ -229,10 +232,23 @@ pub unsafe fn nat_mod(a: Obj, b: Obj) -> Obj {
     if is_scalar(a) && is_scalar(b) {
         return box_(unbox(a).checked_rem(unbox(b)).unwrap_or(unbox(a)));
     }
-    if b == box_(0) {
-        return binary(a, b, |x, _| x.to_vec());
+    let (mut sa, mut sb) = ([0u64; 1], [0u64; 1]);
+    let (x, y) = (limbs(a, &mut sa), limbs(b, &mut sb));
+    // The dividend is its own remainder when the divisor is zero or larger. With a power of
+    // two as the divisor, which is how Lean reduces a `BitVec`, that is the usual case.
+    let bits = bignum::power_of_two(y);
+    let unchanged = match bits {
+        Some(bits) => bignum::bit_length(x) <= bits,
+        None => y.is_empty() || bignum::compare(x, y) == Ordering::Less,
+    };
+    if unchanged {
+        inc(a);
+        return a;
     }
-    binary(a, b, |x, y| bignum::divrem(x, y).1)
+    from_limbs(match bits {
+        Some(bits) => bignum::low_bits(x, bits),
+        None => bignum::divrem(x, y).1,
+    })
 }
 
 pub unsafe fn nat_dec_eq(a: Obj, b: Obj) -> u8 {
