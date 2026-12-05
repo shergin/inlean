@@ -44,7 +44,7 @@ compare both directions with what Lean itself computes.
 integers. `String`, `ByteArray` and `FloatArray` move. `Array` and `List` are slices in and
 `Vec` out. `Except` is `Result`. `Std.HashMap` and `Std.HashSet` are the `std` collections.
 `BitVec w` and `Inlean.UInt w` are `uN` or `[u64; w/64]`. A crate picks its own type for a Lean type with an
-`inlean::Bridge` named under `[package.metadata.inlean.types]` in its `Cargo.toml`.
+`inlean::Primitive` named under `[package.metadata.inlean.types]` in its `Cargo.toml`.
 Conversions are the `Codec` types of `inlean-runtime`.
 
 ---

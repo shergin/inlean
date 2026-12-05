@@ -83,7 +83,7 @@ Rust programs already use:
 | `Except ε α` | `Result<T, E>` | `Result<T, E>` |
 | `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
-| a type bridged in `Cargo.toml` (see [Your own types](#your-own-types)) | `impl Borrow<T>`: the value or a reference | `T` |
+| a primitive type the crate names in `Cargo.toml` (see [Your own types](#your-own-types)) | `impl Borrow<T>`: the value or a reference | `T` |
 
 Nested types use the result form, so `Array String` is `&[String]`. Lean names the error type
 of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`. A `String` or `Vec`
@@ -189,13 +189,13 @@ A crate can have a type of its own choosing stand for a Lean type everywhere: in
 and in the fields of generated types. The type may come from another crate. Fixed-width
 integer libraries such as `ruint`, `primitive-types` or `ethnum` keep their words as `u64` or
 `u128` limbs, so a 256-bit integer of one of them can be `BitVec 256` with a copy of four
-limbs each way. Implement `inlean::Bridge` on a marker type of the crate, which keeps the
+limbs each way. Implement `inlean::Primitive` on a marker type of the crate, which keeps the
 orphan rule out of the way. `Lean` is the type inlean uses by default, `Rust` the one wanted:
 
 ```rust
-pub struct U256Bridge;
+pub struct U256Primitive;
 
-impl inlean::Bridge for U256Bridge {
+impl inlean::Primitive for U256Primitive {
     type Lean = [u64; 4];
     type Rust = ruint::aliases::U256;
     fn to_lean(value: &Self::Rust) -> [u64; 4] { *value.as_limbs() }
@@ -218,16 +218,16 @@ Then name the marker in `Cargo.toml`:
 
 ```toml
 [package.metadata.inlean.types]
-"BitVec 256" = "crate::U256Bridge"
+"BitVec 256" = "crate::U256Primitive"
 ```
 
 The key is the Lean type as written once abbreviations are unfolded, so `abbrev U256 :=
 BitVec 256` is matched by `"BitVec 256"`, and an `Inlean.UInt 256` needs its own entry
 (see the next section). The path starts with `crate::` or `::`. A parameter
-of a bridged type takes the value or a reference to it; a result or a field is the type
-itself. A generated type with a bridged field derives only `Clone`, `Debug` and `PartialEq`,
+of a primitive type takes the value or a reference to it; a result or a field is the type
+itself. A generated type with a field of such a type derives only `Clone`, `Debug` and `PartialEq`,
 since nothing more is known about the foreign type. The same works for other Lean types: a
-bridge with `type Lean = inlean::Nat` can make `Nat` a 512-bit integer through
+primitive with `type Lean = inlean::Nat` can make `Nat` a 512-bit integer through
 `Nat::from_limbs` and `<[u64; 8]>::try_from`.
 
 Crossing costs one copy of the limbs, and no allocation for a value below 2^63. Inside Lean a
@@ -284,17 +284,17 @@ inlean::lean!(r#"
         rfl
 "#);
 
-// with "Inlean.UInt 256" bridged to ruint's U256, amount_out(U256::from(1000u64), &reserve_in,
-// reserve_out) is an Option<U256>
+// with ruint's U256 as the primitive for "Inlean.UInt 256", amount_out(U256::from(1000u64),
+// &reserve_in, reserve_out) is an Option<U256>
 ```
 
 The function is the Solidity original step by step, with checked arithmetic. The theorem says
 that whenever it returns a value, that value is the quotient computed on unbounded natural
 numbers: no step wrapped.
 
-At the boundary `Inlean.UInt w` is the same Rust type as `BitVec w`. A bridge is declared for
+At the boundary `Inlean.UInt w` is the same Rust type as `BitVec w`. A primitive is declared for
 it separately, keyed by the type as written with abbreviations unfolded, so `UInt256` is
-matched by `"Inlean.UInt 256" = "crate::U256Bridge"`. Like `Inlean.Map` it is trusted, not
+matched by `"Inlean.UInt 256" = "crate::U256Primitive"`. Like `Inlean.Map` it is trusted, not
 verified: that the native code computes what the definitions say is tested, not proved.
 Unlike the map, the definitions are ordinary executable Lean, not a separate model. `#eval`
 cannot run it.

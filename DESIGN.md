@@ -270,7 +270,7 @@ The types in an export's signature are what "seamless" means in practice.
 | `Except ε α` | `Result<T, E>` | `Result<T, E>` |
 | `Std.HashMap κ α`, `Inlean.Map κ α`, `Std.HashSet κ` | `&HashMap<K, V>`, `&HashSet<K>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `&` a generated Rust struct or enum | the generated type |
-| a type bridged in `Cargo.toml` | `impl Borrow<T>`: the value or a reference | `T`, the bridge's `Rust` type |
+| a primitive type the crate names in `Cargo.toml` | `impl Borrow<T>`: the value or a reference | `T`, the primitive's `Rust` type |
 
 Nested types use the result form (`Array String` is `&[String]`). `Unit` inside another type
 is `()`, so `Except String Unit` is `Result<(), String>`. Lean names the error type of `Except`
@@ -321,26 +321,26 @@ The codec is `codec::BitVec<W>` over a `Word` type.
 - **`Inlean.UInt w` crosses exactly as `BitVec w` does.** Its representation is the same
   natural number object, so the codec is shared (see "A native fixed-width integer").
 
-### Bridges
+### A crate's own primitive types
 
 A crate can choose the Rust type of a Lean type: any type, from any crate. It implements
-`Bridge` on a marker type of its own, with `type Lean` the type inlean gives the Lean type by
+`Primitive` on a marker type of its own, with `type Lean` the type inlean gives the Lean type by
 default, `type Rust` the type wanted, and two safe functions between them, and names the
 marker under `[package.metadata.inlean.types]`:
 
 ```toml
-"BitVec 256" = "crate::U256Bridge"
+"BitVec 256" = "crate::U256Primitive"
 ```
 
 The key is the Lean type as written after abbreviations are unfolded; an `abbrev U256 :=
 BitVec 256` is matched by `"BitVec 256"`. `Inlean.UInt 256` is a different type with the
-same default Rust type, and is bridged under its own key, `"Inlean.UInt 256"`, which is also
+same default Rust type, and is declared under its own key, `"Inlean.UInt 256"`, which is also
 what `UInt256` unfolds to. A crate that uses both declares both. The path must start with
 `crate::` or `::`, since the expansion is used in modules the manifest knows nothing about.
-Generated code names `<Path as Bridge>::Rust` as the type and `codec::Via<C, Path>` as the
-codec, where `C` is the default codec; `Via` converts through `C` and then the bridge. A
+Generated code names `<Path as Primitive>::Rust` as the type and `codec::Via<C, Path>` as the
+codec, where `C` is the default codec; `Via` converts through `C` and then the primitive. A
 parameter is `impl Borrow<T>`, so the caller passes the value or a reference. A result and a
-field are `T`. A generated struct or enum with a bridged field derives `Clone`, `Debug` and `PartialEq` only:
+field are `T`. A generated struct or enum with a field of such a type derives `Clone`, `Debug` and `PartialEq` only:
 nothing is known about the foreign type, so `Eq` and `Hash` are not assumed.
 
 Why a trait on a marker type, named once in `Cargo.toml`, and not a conversion at each call:
@@ -393,7 +393,7 @@ say that a checked result that exists is the exact natural-number result).
 ### Cost of wide integers
 
 Measured on an Apple Silicon laptop, release build, through the boundary, with
-`ruint::aliases::U256` bridged:
+`ruint::aliases::U256` as a primitive type of the crate:
 
 | | per call |
 | --- | --- |
@@ -603,7 +603,7 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
    enums, generic types, `Int`, `List`, byte and float arrays, maps and sets, `BitVec` and
-   `Inlean.UInt`, and bridges to types the crate chooses.
+   `Inlean.UInt`, and primitive types the crate chooses.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
