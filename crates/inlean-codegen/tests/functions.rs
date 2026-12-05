@@ -236,8 +236,10 @@ fn two_type_parameters_are_two_rust_types() {
     let program = format!("pub fn pick<A>(_a: A, b: A) -> A {{ b }}\n{generated}");
     let errors = support::compile_errors(&program, "assert_eq!(k(\"hello\", 7), \"hello\");");
     assert!(errors.contains("mismatched types"), "{errors}");
-    assert!(errors.contains("expected struct `Generic<'_, 0>`"), "{errors}");
-    assert!(errors.contains("found struct `Generic<'_, 1>`"), "{errors}");
+    // rustc names the two types, with their path or without it (Rust 1.88 prints
+    // `inlean_runtime::Generic<'_, 0>`, later releases `Generic<'_, 0>`).
+    assert!(errors.contains("Generic<'_, 0>`"), "{errors}");
+    assert!(errors.contains("Generic<'_, 1>`"), "{errors}");
 }
 
 /// A Rust value that a callback receives goes into Lean, which can keep it in a constant that
@@ -262,7 +264,7 @@ fn what_a_callback_receives_must_be_sync() {
         )
     };
     let errors = support::compile_errors(&rust("rc::Rc"), "let _ = k(1u8);");
-    assert!(errors.contains("`Rc<u8>` cannot be shared between threads safely"), "{errors}");
+    assert!(errors.contains("Rc<u8>` cannot be shared between threads safely"), "{errors}");
     assert!(errors.contains("required for `Tok` to implement `KeptByLeanForAllThreads`"), "{errors}");
     assert!(errors.contains("required by a bound in `given_to_a_lean_function`"), "{errors}");
     support::run(&rust("sync::Arc"), "assert_eq!(k(1u8), ::inlean_runtime::Nat::from(1u8));");

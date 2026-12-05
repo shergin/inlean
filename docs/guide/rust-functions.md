@@ -158,16 +158,16 @@ call, give it to the closure, which takes it by value, and return it. It may als
 a converted type: for `Option β`, `Array β` or `α × β` the function takes an `Option<B>`, a
 `Vec<B>` or a `(A, B)`.
 
-The Rust function has to be generic in each type the declaration is generic in, separately.
-Each type parameter is a Rust type of its own, so a function that takes two of them as one
-type, as `fn pick<T>(a: T, b: T) -> T` for `{α β : Type} (a : α) (b : β) : α`, could return a
-`β` where Lean expects an `α`, and rustc rejects it: "mismatched types", "expected struct
-`Generic<'_, 0>`", "found struct `Generic<'_, 1>`". A function that asks for `B: 'static`, the
-way to keep a value past the call or to tell types apart at run time, is rejected too:
-"argument requires that `'a` must outlive `'static`". A collection of `import Inlean` of a type
-parameter has no Rust type and is rejected, as is a function whose type depends on its
-argument (`(n : Nat) → Fin (n + 1)`), and one that takes or returns a function. An exported
-function still takes no function, and is not generic.
+The Rust function has to be generic in each type the declaration is generic in, separately. Each
+type parameter is a Rust type of its own, so a function that takes two of them as one type, as
+`fn pick<T>(a: T, b: T) -> T` for `{α β : Type} (a : α) (b : β) : α`, could return a `β` where
+Lean expects an `α`, and rustc rejects it: it reports "mismatched types" and names the two
+types, `Generic<'_, 0>` and `Generic<'_, 1>`. A function that asks for `B: 'static`, the way to
+keep a value past the call or to tell types apart at run time, is rejected too: "argument
+requires that `'a` must outlive `'static`". A collection of `import Inlean` of a type parameter
+has no Rust type and is rejected, as is a function whose type depends on its argument (`(n :
+Nat) → Fin (n + 1)`), and one that takes or returns a function. An exported function still takes
+no function, and is not generic.
 
 A Rust value that the Rust function gives to the closure goes into Lean, and Lean can keep it
 in a constant that every thread reads, as it can a value the function returns. So its type
