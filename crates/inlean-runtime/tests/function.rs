@@ -151,9 +151,9 @@ fn key_test(f: &Function) -> impl FnMut(&String) -> bool + '_ {
 }
 
 /// The Rust closure for a `β → UInt64 → β`, `β` a type the declaration is generic in.
-fn step<'a>(f: &'a Function) -> impl FnMut(Generic<'a>, &u64) -> Generic<'a> + 'a {
-    move |p0: Generic<'a>, p1: &u64| unsafe {
-        <codec::Generic<'a> as Codec>::from_lean(Value::<codec::Generic<'a>>::take(
+fn step<'a>(f: &'a Function) -> impl FnMut(Generic<'a, 0>, &u64) -> Generic<'a, 0> + 'a {
+    move |p0: Generic<'a, 0>, p1: &u64| unsafe {
+        <codec::Generic<'a, 0> as Codec>::from_lean(Value::<codec::Generic<'a, 0>>::take(
             f.call(&[p0.into_raw(), <codec::UInt64 as Codec>::to_lean(p1).into_object()]),
         ))
     }
@@ -222,26 +222,26 @@ fn a_function_that_returns_a_function() {
 fn a_generic_value_is_the_lean_object() {
     assert_balanced(|| unsafe {
         let raw = Nat::from(u128::MAX).into_raw();
-        let value = Generic::from_raw(raw);
+        let value = Generic::<0>::from_raw(raw);
         let copy = value.clone();
         assert!(!is_exclusive(raw), "a clone is a second reference");
         drop(copy);
         assert!(is_exclusive(raw));
         // Through the codec: the object is the same, in both directions.
-        let lean = <codec::Generic as Codec>::into_lean(value);
+        let lean = <codec::Generic<'_, 0> as Codec>::into_lean(value);
         assert_eq!(lean.as_raw(), raw);
-        let back = <codec::Generic as Codec>::from_lean(lean);
-        let copied = <codec::Generic as Codec>::to_lean(&back);
+        let back = <codec::Generic<'_, 0> as Codec>::from_lean(lean);
+        let copied = <codec::Generic<'_, 0> as Codec>::to_lean(&back);
         assert_eq!(copied.as_raw(), raw);
         drop(copied);
         // Lent: the function sees a reference, and the lender's reference stays.
-        let lent = ManuallyDrop::new(Value::<codec::Generic>::from_raw(raw));
-        let seen = <codec::Generic as Codec>::lend(&lent, |g| g.clone().into_raw());
+        let lent = ManuallyDrop::new(Value::<codec::Generic<'_, 0>>::from_raw(raw));
+        let seen = <codec::Generic<'_, 0> as Codec>::lend(&lent, |g| g.clone().into_raw());
         assert_eq!(seen, raw);
         dec(seen);
         assert_eq!(Nat::from_raw(back.into_raw()), Nat::from(u128::MAX));
         // A number in the pointer bits is a value too, and counting it does nothing.
-        let small = Generic::from_raw(box_(7));
+        let small = Generic::<0>::from_raw(box_(7));
         let small_copy = small.clone();
         assert_eq!(unbox(small_copy.into_raw()), 7);
         drop(small);
@@ -342,6 +342,8 @@ fn the_operations_of_a_vec_deque() {
         }
         assert_eq!(vec_deque::any(&deque, predicate(&test)), deque.iter().any(by_three));
         assert_eq!(vec_deque::all(&deque, predicate(&test)), deque.iter().all(by_three));
+        assert_eq!(vec_deque::find(&deque, predicate(&test)), deque.iter().copied().find(by_three));
+        assert_eq!(vec_deque::find(&Arc::new(deque.clone()), predicate(&test)), deque.iter().copied().find(by_three));
         let kept = vec_deque::filter(deque.clone(), predicate(&test));
         assert_eq!(kept, deque.iter().copied().filter(by_three).collect::<VecDeque<_>>());
         let changed = vec_deque::map(deque.clone(), change(&double));
@@ -349,6 +351,7 @@ fn the_operations_of_a_vec_deque() {
         let empty = VecDeque::<u64>::new();
         assert!(!vec_deque::any(&empty, predicate(&test)));
         assert!(vec_deque::all(&empty, predicate(&test)));
+        assert_eq!(vec_deque::find(&empty, predicate(&test)), None);
     });
 }
 

@@ -633,6 +633,7 @@ instantiate HashSet UInt64
 @[export bumped] def bumped (d : VecDeque UInt64) (k : UInt64) : VecDeque UInt64 := (d.map (· + k)).filter (· > 3)
 @[export deque_sum] def dequeSum (d : VecDeque UInt64) : UInt64 := d.foldl (· + ·) 0
 @[export deque_tests] def dequeTests (d : VecDeque UInt64) : Bool × Bool := (d.any (· > 3), d.all (· > 3))
+@[export deque_first] def dequeFirst (d : VecDeque UInt64) (k : UInt64) : Option UInt64 := d.find? (· > k)
 @[export total] def total (m : HashMap String UInt64) : UInt64 := m.fold (fun acc _ x => acc + x) 0
 @[export short] def short (m : HashMap String UInt64) : HashMap String UInt64 := m.filter (fun k _ => k.length < 3)
 @[export map_tests] def mapTests (m : HashMap String UInt64) : Bool × Bool := (m.any (fun _ v => v > 3), m.all (fun _ v => v > 3))
@@ -651,7 +652,7 @@ fn the_shims_of_operations_that_take_a_function() {
     assert!(foldl.contains("which runs `::inlean_runtime::collections::vec::foldl`: an operation of inlean's library."), "{foldl}");
     assert!(foldl.contains("unsafe fn m_l_Inlean_Instances_Vec_x20String_foldl<'a>(x_1: ::inlean_runtime::Obj, x_2: ::inlean_runtime::Obj, x_3: ::inlean_runtime::Obj)"), "{foldl}");
     assert!(foldl.contains("let f1 = ::core::mem::ManuallyDrop::new(::inlean_runtime::Function::from_raw(x_1));"), "{foldl}");
-    assert!(foldl.contains("::inlean_runtime::collections::vec::foldl(|p0: ::inlean_runtime::Generic<'a>, p1: &::std::string::String| -> ::inlean_runtime::Generic<'a> {"), "{foldl}");
+    assert!(foldl.contains("::inlean_runtime::collections::vec::foldl(|p0: ::inlean_runtime::Generic<'a, 0>, p1: &::std::string::String| -> ::inlean_runtime::Generic<'a, 0> {"), "{foldl}");
     assert!(!foldl.contains("returned_by_a_trusted_function"), "{foldl}");
     let filter = shim(&code, "Inlean.Instances.«Vec String».filter");
     assert!(filter.contains("returned_by_a_trusted_function::<::std::vec::Vec<::std::string::String>>();"), "{filter}");
@@ -666,6 +667,7 @@ fn the_shims_of_operations_that_take_a_function() {
         ("Inlean.Instances.«VecDeque UInt64».all", "vec_deque::all"),
         ("Inlean.Instances.«VecDeque UInt64».filter", "vec_deque::filter"),
         ("Inlean.Instances.«VecDeque UInt64».map", "vec_deque::map"),
+        ("Inlean.Instances.«VecDeque UInt64».find?", "vec_deque::find"),
         ("Inlean.Instances.«HashMap String UInt64».fold", "hash_map::fold"),
         ("Inlean.Instances.«HashMap String UInt64».any", "hash_map::any"),
         ("Inlean.Instances.«HashMap String UInt64».all", "hash_map::all"),
@@ -679,7 +681,7 @@ fn the_shims_of_operations_that_take_a_function() {
     }
     // A map's entry is two arguments.
     let fold = shim(&code, "Inlean.Instances.«HashMap String UInt64».fold");
-    assert!(fold.contains("|p0: ::inlean_runtime::Generic<'a>, p1: &::std::string::String, p2: &u64| -> ::inlean_runtime::Generic<'a> {"), "{fold}");
+    assert!(fold.contains("|p0: ::inlean_runtime::Generic<'a, 0>, p1: &::std::string::String, p2: &u64| -> ::inlean_runtime::Generic<'a, 0> {"), "{fold}");
     // No export lists the collection: no `toArray`.
     assert!(!code.contains("toArray`, which runs"), "{code}");
 }
@@ -704,6 +706,8 @@ fn the_operations_that_take_a_function_run() {
             assert_eq!(bumped(d.clone(), 1), [4, 5].into_iter().collect::<VecDeque<_>>());
             assert_eq!(deque_sum(&d), 10);
             assert_eq!(deque_tests(&d), (true, false));
+            assert_eq!(deque_first(&d, 2), Some(3));
+            assert_eq!(deque_first(&d, 4), None);
             let m: HashMap<String, u64> = [(s("a"), 1), (s("bbb"), 5), (s("cc"), 7)].into_iter().collect();
             assert_eq!(total(&m), 13);
             assert_eq!(short(m.clone()), [(s("a"), 1), (s("cc"), 7)].into_iter().collect::<HashMap<_, _>>());

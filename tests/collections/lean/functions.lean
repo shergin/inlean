@@ -3,8 +3,8 @@ open Inlean
 
 /-
 The operations of the collections of `import Inlean` that take a function, checked by
-`tests/functions.rs`: `foldl`, `any`, `all`, `filter`, `map` and `find?` on `Vec`, the same but
-`find?` on `VecDeque`, and `fold`, `any`, `all` and `filter` on `HashMap` and `HashSet`.
+`tests/functions.rs`: `foldl`, `any`, `all`, `filter`, `map` and `find?` on `Vec` and
+`VecDeque`, and `fold`, `any`, `all` and `filter` on `HashMap` and `HashSet`.
 
 Each `*_run` export does all of them over the Rust collection, and each `*_model` export does
 the same over Lean's own: an `Array` for `Vec` and `VecDeque`, `Std.HashMap` and `Std.HashSet`
@@ -64,15 +64,14 @@ def arrayRun (key : α → UInt64) (change : α → α) (v : Array α) (r : UInt
    v.foldl (fun acc a => acc.push (key a)) #[], v.foldl (fun acc a => acc * 31 + key a) r)
 
 def dequeRun [VecDeque.Ops α] (key : α → UInt64) (change : α → α) (d : VecDeque α) (r : UInt64) :
-    VecDeque α × VecDeque α × Bool × Bool × Array UInt64 × UInt64 :=
-  (d.filter (fun a => picked (key a) r), d.map change,
+    VecDeque α × VecDeque α × Option α × Bool × Bool × Array UInt64 × UInt64 :=
+  (d.filter (fun a => picked (key a) r), d.map change, d.find? (fun a => picked (key a) r),
    d.any (fun a => picked (key a) r), d.all (fun a => picked (key a) r),
    d.foldl (fun acc a => acc.push (key a)) #[], d.foldl (fun acc a => acc * 31 + key a) r)
 
 def dequeModel (key : α → UInt64) (change : α → α) (v : Array α) (r : UInt64) :
-    Array α × Array α × Bool × Bool × Array UInt64 × UInt64 :=
-  let (f, m, _, a, l, k, n) := arrayRun key change v r
-  (f, m, a, l, k, n)
+    Array α × Array α × Option α × Bool × Bool × Array UInt64 × UInt64 :=
+  arrayRun key change v r
 
 def natKey (n : Nat) : UInt64 := n.toUInt64
 def ptKey (p : Pt) : UInt64 := p.x
@@ -197,6 +196,10 @@ theorem foldl_push (v : Vec α) (a : α) {β : Type} (f : β → α → β) (ini
     (v.push a).foldl f init = f (v.foldl f init) a := by
   simp
 end
+
+theorem deque_find?_isSome {α : Type} [VecDeque.Ops α] (d : VecDeque α) (p : α → Bool) :
+    (d.find? p).isSome ↔ ∃ a, a ∈ d.items ∧ p a := by
+  simp
 
 theorem deque_map_size {α : Type} [VecDeque.Ops α] (d : VecDeque α) (f : α → α) : (d.map f).size = d.size := by
   simp

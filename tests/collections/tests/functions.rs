@@ -53,12 +53,6 @@ fn vec_reference<T: Clone>(key: impl Fn(&T) -> u64, change: impl Fn(&T) -> T, v:
     )
 }
 
-/// The same without `find?`, as `dequeRun` gives it.
-fn deque_of<T>(r: VecResult<T>) -> (Vec<T>, (Vec<T>, (bool, (bool, (Vec<u64>, u64))))) {
-    let (f, (m, (_, rest))) = r;
-    (f, (m, rest))
-}
-
 fn texts(n: usize) -> Vec<String> {
     (0..n).map(|i| ["", "a", "ß", "日本", "abc", "tea"][i % 6].repeat(i % 4 + 1)).collect()
 }
@@ -146,11 +140,11 @@ fn a_vec_deque() {
             d.rotate_left(size / 2);
             let order: Vec<u64> = d.iter().copied().collect();
             let run = balanced(|| deque_u64_run(&d, r));
-            let deques = |(f, (m, rest)): (Vec<u64>, (Vec<u64>, (bool, (bool, (Vec<u64>, u64)))))| {
+            let deques = |(f, (m, rest)): VecResult<u64>| {
                 (f.into_iter().collect::<VecDeque<_>>(), (m.into_iter().collect::<VecDeque<_>>(), rest))
             };
             assert_eq!(run, deques(deque_u64_model(&order, r)), "{size} {r}");
-            assert_eq!(run, deques(deque_of(vec_reference(|x| *x, |x| x.wrapping_mul(2).wrapping_add(r), &order, r))));
+            assert_eq!(run, deques(vec_reference(|x| *x, |x| x.wrapping_mul(2).wrapping_add(r), &order, r)));
 
             let t = texts(size);
             let d: VecDeque<String> = t.iter().cloned().collect();

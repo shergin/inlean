@@ -125,16 +125,16 @@ fn the_shims_of_functions() {
     let iterate = shim(&code, "iterate");
     assert!(iterate.contains("unsafe fn m_l_iterate<'a>("), "{iterate}");
     assert!(
-        iterate.contains("|p0: ::inlean_runtime::Generic<'a>, p1: &::inlean_runtime::Nat| -> ::inlean_runtime::Generic<'a> {"),
+        iterate.contains("|p0: ::inlean_runtime::Generic<'a, 0>, p1: &::inlean_runtime::Nat| -> ::inlean_runtime::Generic<'a, 0> {"),
         "{iterate}"
     );
     assert!(iterate.contains("p0.into_raw()"), "{iterate}");
     // No parameter for the type: Lean passes nothing for it.
     assert!(!iterate.contains("x_0"), "{iterate}");
     let swap = shim(&code, "swap");
-    assert!(swap.contains("::inlean_runtime::codec::Prod<::inlean_runtime::codec::Generic<'a>, ::inlean_runtime::codec::Generic<'a>>"), "{swap}");
+    assert!(swap.contains("::inlean_runtime::codec::Prod<::inlean_runtime::codec::Generic<'a, 1>, ::inlean_runtime::codec::Generic<'a, 0>>"), "{swap}");
     let same = shim(&code, "same");
-    assert!(same.contains("::inlean_runtime::codec::Generic<'a> as ::inlean_runtime::Codec>::lend(&l1, |a1| crate::same(a1))"), "{same}");
+    assert!(same.contains("::inlean_runtime::codec::Generic<'a, 0> as ::inlean_runtime::Codec>::lend(&l1, |a1| crate::same(a1))"), "{same}");
     // A declaration with no type parameter has no lifetime.
     assert!(!shim(&code, "count").contains("<'a>"), "{code}");
 }
@@ -219,7 +219,7 @@ fn what_a_rust_function_cannot_keep() {
     let f = "pub fn f(mut g: impl FnMut(&Nat) -> Nat, n: Nat) -> Nat { g(&n) }\n";
     let h_keeps = "pub fn h<B: 'static>(b: B) -> B { b }\n";
     let errors = support::compile_errors(&format!("use ::inlean_runtime::Nat;\n{f}{h_keeps}{generated}"), main);
-    assert!(errors.contains("lifetime may not live long enough") || errors.contains("may not live long enough"), "{errors}");
+    assert!(errors.contains("argument requires that `'a` must outlive `'static`"), "{errors}");
     let h_sends = "pub fn h<B: Send>(b: B) -> B { b }\n";
     let errors = support::compile_errors(&format!("use ::inlean_runtime::Nat;\n{f}{h_sends}{generated}"), main);
     assert!(errors.contains("cannot be sent between threads safely"), "{errors}");
@@ -236,6 +236,8 @@ fn two_type_parameters_are_two_rust_types() {
     let program = format!("pub fn pick<A>(_a: A, b: A) -> A {{ b }}\n{generated}");
     let errors = support::compile_errors(&program, "assert_eq!(k(\"hello\", 7), \"hello\");");
     assert!(errors.contains("mismatched types"), "{errors}");
+    assert!(errors.contains("expected struct `Generic<'_, 0>`"), "{errors}");
+    assert!(errors.contains("found struct `Generic<'_, 1>`"), "{errors}");
 }
 
 /// A Rust value that a callback receives goes into Lean, which can keep it in a constant that
@@ -384,4 +386,56 @@ fn type_parameters_of_every_kind() {
         assert_eq!(::inlean_runtime::live_objects(), live);
         "#,
     );
+}
+
+/// Two and three type parameters, each its own Rust type: bare, in a pair, in an `Option` and
+/// an `Array`, and as the argument and the result of a function.
+#[test]
+fn several_type_parameters() {
+    let snippet = "@[extern \"pair\"] def pair {α β : Type} (a : α) (b : β) : α × β := (a, b)\n\
+                   @[extern \"apply\"] def apply {α β : Type} (f : α → β) (a : α) : β := f a\n\
+                   @[extern \"second\"] def second {α β : Type} (_a : α) (b : Option β) : Option β := b\n\
+                   @[extern \"collect\"] def collect {α β γ : Type} (f : α → β → γ) (a : α) (bs : Array β) : Array γ := bs.map (f a)\n\
+                   @[export k_pair] def kPair (s : String) (n : UInt64) : String × UInt64 := pair s n\n\
+                   @[export k_apply] def kApply (n : Nat) : String := apply (fun m => toString (m + 1)) n\n\
+                   @[export k_second] def kSecond (n : UInt64) (s : Option String) : Option String := second n s\n\
+                   @[export k_collect] def kCollect (sep : String) (ns : Array Nat) : Array String :=\n  \
+                   collect (fun s n => s ++ toString n) sep ns";
+    let options = trusted(&[("pair", "crate::pair"), ("apply", "crate::apply"), ("second", "crate::second"), ("collect", "crate::collect")]);
+    let generated = code(snippet, &options);
+    let collect = shim(&generated, "collect");
+    assert!(
+        collect.contains(
+            "|p0: ::inlean_runtime::Generic<'a, 0>, p1: ::inlean_runtime::Generic<'a, 1>| -> ::inlean_runtime::Generic<'a, 2> {"
+        ),
+        "{collect}"
+    );
+    let rust = "pub fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) }\n\
+                pub fn apply<A, B>(f: impl FnOnce(A) -> B, a: A) -> B { f(a) }\n\
+                pub fn second<A, B>(_a: A, b: Option<B>) -> Option<B> { b }\n\
+                pub fn collect<A: Clone, B, C>(mut f: impl FnMut(A, B) -> C, a: A, bs: Vec<B>) -> Vec<C> {\n\
+                    bs.into_iter().map(|b| f(a.clone(), b)).collect()\n}\n";
+    support::run(
+        &format!("{rust}{generated}"),
+        r##"
+        use ::inlean_runtime::Nat;
+        let round = || {
+            assert_eq!(k_pair("s", u64::MAX), ("s".to_owned(), u64::MAX));
+            assert_eq!(k_apply(Nat::from(u128::MAX)), "340282366920938463463374607431768211456");
+            assert_eq!(k_second(1, Some("x".to_owned())), Some("x".to_owned()));
+            assert_eq!(k_second(1, None), None);
+            assert_eq!(k_collect("#", vec![Nat::from(1u8), Nat::from(u128::MAX)]), vec!["#1".to_owned(), "#340282366920938463463374607431768211455".to_owned()]);
+            assert_eq!(k_collect("#", Vec::<Nat>::new()), Vec::<String>::new());
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "##,
+    );
+    // Taking the result of the function as the type of its argument, where the two differ,
+    // does not compile.
+    let wrong = rust.replace("pub fn apply<A, B>(f: impl FnOnce(A) -> B, a: A) -> B { f(a) }", "pub fn apply<A, B>(_f: impl FnOnce(A) -> B, a: A) -> A { a }");
+    let errors = support::compile_errors(&format!("{wrong}{generated}"), "let _ = k_apply(1u8);");
+    assert!(errors.contains("mismatched types"), "{errors}");
 }
