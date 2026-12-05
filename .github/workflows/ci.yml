@@ -110,7 +110,7 @@ jobs:
       # even when the tests failed, so that both results are known.
       - name: Package
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.rust == 'stable' }}
-        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-bench
+        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-bench
 
       # As docs.rs builds them: DOCS_RS forbids downloading Lean, and a warning is an error.
       - name: Build the docs
@@ -154,4 +154,4 @@ jobs:
         run: >-
           cargo miri test -p inlean-runtime --no-fail-fast
           --test array --test boundary --test codec --test codec_except --test int_type
-          --test limbs --test nat_type --test refcount --test sarray --test scalar
+          --test limbs --test nat_type --test opaque --test refcount --test sarray --test scalar

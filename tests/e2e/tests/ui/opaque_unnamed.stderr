@@ -1,0 +1,5 @@
+error: `urlKeep` takes `u : Url`, but `Url` is an opaque type with no Rust type; name one in Cargo.toml, as `"Url" = "crate::..."` under `[package.metadata.inlean.opaque]`
+ --> tests/ui/opaque_unnamed.rs:6:9
+  |
+6 |     def urlKeep (u : Url) : Url := u
+  |         ^^^^^^^

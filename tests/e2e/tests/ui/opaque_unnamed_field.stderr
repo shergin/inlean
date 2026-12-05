@@ -1,0 +1,5 @@
+error: `routeWeight` cannot be exported: the type `Route` has a field `url : Url`, but `Url` is an opaque type with no Rust type; name one in Cargo.toml, as `"Url" = "crate::..."` under `[package.metadata.inlean.opaque]`
+  --> tests/ui/opaque_unnamed_field.rs:10:9
+   |
+10 |     def routeWeight (r : Route) : UInt32 := r.weight
+   |         ^^^^^^^^^^^

@@ -1,0 +1,22 @@
+[package]
+name = "inlean-opaque"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# Rust types that Lean only carries: the block declares each as `opaque Name : Type`.
+[package.metadata.inlean.opaque]
+"Url" = "crate::Url"
+"Wide" = "crate::Wide"
+"Zst" = "crate::Zst"
+"Shared" = "crate::SharedNode"
+"Fragile" = "crate::Fragile"
+"Token" = "crate::Token"
+
+# A primitive type of the crate over an opaque type: `Token` crosses as the crate's `TokenId`.
+[package.metadata.inlean.types]
+"Token" = "crate::TokenPrimitive"
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }

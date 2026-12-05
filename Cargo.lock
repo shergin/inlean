@@ -76,6 +76,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "inlean-opaque"
+version = "0.0.0"
+dependencies = [
+ "inlean",
+]
+
+[[package]]
 name = "inlean-primitive"
 version = "0.0.0"
 dependencies = [

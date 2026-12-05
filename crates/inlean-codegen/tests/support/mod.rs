@@ -41,6 +41,30 @@ pub fn run_strict(code: &str, main_body: &str) {
     run_with(code, main_body, &[]);
 }
 
+/// Compiles `code` with `main_body` as the body of `main`, checks that the compiler rejects it,
+/// and returns the compiler's output.
+pub fn compile_errors(code: &str, main_body: &str) -> String {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let rlib = runtime_rlib();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("emit-fail-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("{code}\nfn main() {{\n{main_body}\n}}\n");
+    let main = dir.join("main.rs");
+    std::fs::write(&main, &source).unwrap();
+    let output = Command::new(rustc())
+        .args(["--edition", "2021", "--crate-type", "bin", "-A", "warnings", "-o"])
+        .arg(dir.join("main"))
+        .arg("--extern")
+        .arg(format!("inlean_runtime={}", rlib.display()))
+        .arg(&main)
+        .output()
+        .expect("cannot run rustc");
+    assert!(!output.status.success(), "generated code compiles:\n--- source ---\n{source}");
+    let _ = std::fs::remove_dir_all(&dir);
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
 pub fn run_with(code: &str, main_body: &str, extra: &[&str]) {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let rlib = runtime_rlib();
