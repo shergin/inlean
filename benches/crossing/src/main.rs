@@ -81,6 +81,80 @@ type Node = Rc<String>;
 #[derive(Clone, Debug, PartialEq)]
 struct Blob([u8; 1024]);
 
+/// One step of a 64-bit mixer, trusted for `mix`.
+fn mix(x: u64) -> u64 {
+    (x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+}
+
+/// `a * b / c` in 128 bits, trusted for `mulDiv`.
+fn mul_div(a: u64, b: u64, c: u64) -> Option<u64> {
+    if c == 0 {
+        return None;
+    }
+    u64::try_from(a as u128 * b as u128 / c as u128).ok()
+}
+
+// `black_box` keeps the compiler from computing these once for the whole loop: their argument
+// does not change from one iteration to the next.
+
+/// The length of a lent string in bytes, trusted for `strSizeLent`.
+fn str_size_lent(s: &str) -> u64 {
+    black_box(s).len() as u64
+}
+
+/// The length of a string given up, trusted for `strSizeOwned`.
+fn str_size_owned(s: String) -> u64 {
+    black_box(s).len() as u64
+}
+
+/// The low 64 bits of a lent `Nat`, trusted for `natLowLent`.
+fn nat_low_lent(k: &Nat) -> u64 {
+    let k = black_box(k);
+    match u128::try_from(k) {
+        Ok(value) => value as u64,
+        Err(_) => k.to_limbs()[0],
+    }
+}
+
+/// The low 64 bits of a `Nat` given up, trusted for `natLowOwned`.
+fn nat_low_owned(k: Nat) -> u64 {
+    nat_low_lent(&k)
+}
+
+/// A counter that Lean holds as this Rust value, for the structure `Counter`.
+#[derive(Clone, Debug, PartialEq)]
+struct Counter(u64);
+
+impl Counter {
+    fn incr(self) -> Counter {
+        // The model counts in `Nat`: past `u64::MAX` there is no right answer to return.
+        Counter(self.0.checked_add(1).expect("counter overflow"))
+    }
+
+    fn value(&self) -> Nat {
+        Nat::from(self.0)
+    }
+}
+
+/// Numbers that Lean holds as this Rust value, for the structure `Bag`.
+#[derive(Clone, Debug, PartialEq)]
+struct Bag(Vec<u64>);
+
+impl Bag {
+    /// Adds one to the number at `i` modulo the length, in place.
+    fn bump(mut self, i: u64) -> Bag {
+        let len = self.0.len() as u64;
+        if len > 0 {
+            let slot = &mut self.0[(i % len) as usize];
+            *slot = slot.wrapping_add(1);
+        }
+        self
+    }
+}
+
+/// Iterations of the loop inside each call of a `loop_*` export.
+const LOOP: usize = 10_000;
+
 const BATCHES: usize = 21;
 const BATCH_TIME: Duration = Duration::from_millis(5);
 
@@ -112,6 +186,28 @@ fn bench<I, O>(rows: &mut Vec<Row>, name: &str, mut setup: impl FnMut() -> I, mu
     let mut times: Vec<f64> = (0..BATCHES).map(|_| batch(iterations)).collect();
     times.sort_by(f64::total_cmp);
     rows.push(Row { name: name.to_string(), median: times[BATCHES / 2], min: times[0] });
+}
+
+/// As `bench`, for a call that runs a loop of `per_call` iterations: the time is per iteration.
+fn bench_loop<I, O>(
+    rows: &mut Vec<Row>,
+    name: &str,
+    per_call: usize,
+    setup: impl FnMut() -> I,
+    call: impl FnMut(I) -> O,
+) {
+    bench(rows, name, setup, call);
+    let row = rows.last_mut().expect("bench adds a row");
+    row.median /= per_call as f64;
+    row.min /= per_call as f64;
+}
+
+fn print_rows(title: &str, rows: &[Row]) {
+    let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(0).max(title.len());
+    println!("{:<width$}  {:>10}  {:>10}", title, "median ns", "min ns");
+    for row in rows {
+        println!("{:<width$}  {:>10.1}  {:>10.1}", row.name, row.median, row.min);
+    }
 }
 
 /// `len` ASCII letters, different for each `seed`.
@@ -158,6 +254,9 @@ fn main() {
     assert_eq!(lean::same_label(label.clone()), label);
     assert!(Rc::ptr_eq(&lean::same_node(node.clone()), &node));
     assert_eq!(lean::same_blob(blob.clone()), blob);
+    let counter = Counter(42);
+    assert_eq!(lean::same_counter(counter.clone()), counter);
+    assert_eq!(lean::same_counter(&counter), counter);
 
     let mut rows = Vec::new();
     let r = &mut rows;
@@ -186,9 +285,71 @@ fn main() {
     bench(r, "opaque Rc<String>, by value", || node.clone(), lean::same_node);
     bench(r, "opaque [u8; 1024], by value", || blob.clone(), lean::same_blob);
 
-    let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(0);
-    println!("{:<width$}  {:>10}  {:>10}", "case", "median ns", "min ns");
-    for row in &rows {
-        println!("{:<width$}  {:>10.1}  {:>10.1}", row.name, row.median, row.min);
+    bench(r, "foreign Counter (u64), by value", || counter.clone(), lean::same_counter);
+    bench(r, "foreign Counter (u64), by ref", || (), |()| lean::same_counter(&counter));
+
+    // The foreign level: a loop inside one call, timed per iteration.
+    let n = LOOP as u64;
+    let text4k = text(4096, 0);
+    let big = Nat::from((1u128 << 100) + 12345);
+    let bag16 = Bag((0..16).collect());
+    let bag64k = Bag((0..65536).collect());
+    let mut expected_mix = 7u64;
+    let mut expected_mul_div = 7u64;
+    for _ in 0..LOOP {
+        expected_mix = mix(expected_mix);
+        let quotient = mul_div(expected_mul_div, 0xf000_0000_0000_0000, 0xffff_ffff_ffff_ffc5);
+        expected_mul_div = quotient.unwrap_or(0).wrapping_add(0x9e37_79b9_7f4a_7c15);
     }
+    let bumped = |bag: &Bag| (0..n).fold(bag.clone(), Bag::bump);
+
+    assert_eq!(lean::loop_alone(n, 7), 7 + n);
+    assert_eq!(lean::loop_mix_rust(n, 7), expected_mix);
+    assert_eq!(lean::loop_mix_lean(n, 7), expected_mix);
+    assert_eq!(lean::loop_bitvec_alone(n, 7), 7u64.wrapping_add(n.wrapping_mul(0x9e37_79b9_7f4a_7c15)));
+    assert_eq!(lean::loop_mul_div_rust(n, 7), expected_mul_div);
+    assert_eq!(lean::loop_mul_div_lean(n, 7), expected_mul_div);
+    for s in [&text64, &text4k] {
+        let total = s.len() as u64 * n;
+        assert_eq!(lean::loop_str_lent(n, s.as_str()), total);
+        assert_eq!(lean::loop_str_owned(n, s.as_str()), total);
+        assert_eq!(lean::loop_str_lean(n, s.as_str()), total);
+    }
+    assert_eq!(lean::loop_nat_lent(n, &big), 12345 * n);
+    assert_eq!(lean::loop_nat_owned(n, &big), 12345 * n);
+    assert_eq!(lean::loop_nat_lean(n, &big), 12345 * n);
+    assert_eq!(lean::loop_counter_foreign(n, Counter(5)), Nat::from(5 + n));
+    assert_eq!(lean::loop_counter_lean(n, 5u64), Nat::from(5 + n));
+    for bag in [&bag16, &bag64k] {
+        assert_eq!(lean::loop_bag(n, bag.clone()), bumped(bag));
+        assert_eq!(lean::loop_array(n, bag.0.clone()), bumped(bag).0);
+    }
+
+    let mut loops = Vec::new();
+    let l = &mut loops;
+    bench_loop(l, "loop alone (UInt64 + 1), Lean", LOOP, || (), |()| lean::loop_alone(n, 7));
+    bench_loop(l, "UInt64 mixer, trusted Rust",LOOP, || (), |()| lean::loop_mix_rust(n, 7));
+    bench_loop(l, "UInt64 mixer, Lean", LOOP, || (), |()| lean::loop_mix_lean(n, 7));
+    bench_loop(l, "BitVec 64 + constant alone, Lean", LOOP, || (), |()| lean::loop_bitvec_alone(n, 7));
+    bench_loop(l, "mulDiv BitVec 64, trusted Rust (u128)", LOOP, || (), |()| lean::loop_mul_div_rust(n, 7));
+    bench_loop(l, "mulDiv BitVec 64, Lean model (Nat)", LOOP, || (), |()| lean::loop_mul_div_lean(n, 7));
+    bench_loop(l, "String 64 B size, lent (@&), trusted Rust", LOOP, || (), |()| lean::loop_str_lent(n, text64.as_str()));
+    bench_loop(l, "String 64 B size, owned, trusted Rust", LOOP, || (), |()| lean::loop_str_owned(n, text64.as_str()));
+    bench_loop(l, "String 64 B size, Lean", LOOP, || (), |()| lean::loop_str_lean(n, text64.as_str()));
+    bench_loop(l, "String 4 KiB size, lent (@&), trusted Rust", LOOP, || (), |()| lean::loop_str_lent(n, text4k.as_str()));
+    bench_loop(l, "String 4 KiB size, owned, trusted Rust", LOOP, || (), |()| lean::loop_str_owned(n, text4k.as_str()));
+    bench_loop(l, "String 4 KiB size, Lean", LOOP, || (), |()| lean::loop_str_lean(n, text4k.as_str()));
+    bench_loop(l, "Nat 2^100 low bits, lent (@&), trusted Rust", LOOP, || (), |()| lean::loop_nat_lent(n, &big));
+    bench_loop(l, "Nat 2^100 low bits, owned, trusted Rust", LOOP, || (), |()| lean::loop_nat_owned(n, &big));
+    bench_loop(l, "Nat 2^100 low bits, Lean", LOOP, || (), |()| lean::loop_nat_lean(n, &big));
+    bench_loop(l, "Counter incr, foreign (Rust u64)", LOOP, || Counter(5), |c| lean::loop_counter_foreign(n, c));
+    bench_loop(l, "Counter incr, Lean structure (Nat)", LOOP, || (), |()| lean::loop_counter_lean(n, 5u64));
+    bench_loop(l, "Bag update, foreign Vec<u64> 16", LOOP, || bag16.clone(), |b| lean::loop_bag(n, b));
+    bench_loop(l, "Bag update, foreign Vec<u64> 65536", LOOP, || bag64k.clone(), |b| lean::loop_bag(n, b));
+    bench_loop(l, "Array UInt64 16 update, Lean", LOOP, || bag16.0.clone(), |xs| lean::loop_array(n, xs));
+    bench_loop(l, "Array UInt64 65536 update, Lean", LOOP, || bag64k.0.clone(), |xs| lean::loop_array(n, xs));
+
+    print_rows("case", &rows);
+    println!();
+    print_rows(&format!("foreign level, per iteration of a {LOOP}-step loop in Lean"), &loops);
 }

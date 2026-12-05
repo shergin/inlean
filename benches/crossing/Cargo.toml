@@ -18,5 +18,22 @@ publish = false
 "Node" = "crate::Node"
 "Blob" = "crate::Blob"
 
+# Rust values that stand for structures of the block.
+[package.metadata.inlean.foreign]
+"Counter" = "crate::Counter"
+"Bag" = "crate::Bag"
+
+# Rust functions that run in place of `@[extern]` declarations of the block.
+[package.metadata.inlean.trusted]
+"mix" = "crate::mix"
+"mulDiv" = "crate::mul_div"
+"strSizeLent" = "crate::str_size_lent"
+"strSizeOwned" = "crate::str_size_owned"
+"natLowLent" = "crate::nat_low_lent"
+"natLowOwned" = "crate::nat_low_owned"
+"Counter.incr" = "crate::Counter::incr"
+"Counter.value" = "crate::Counter::value"
+"Bag.bump" = "crate::Bag::bump"
+
 [dependencies]
 inlean = { path = "../../crates/inlean" }
