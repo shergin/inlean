@@ -636,6 +636,7 @@ dependencies = [
  "num-bigint 0.4.8",
  "num-bigint 0.5.1",
  "ruint",
+ "trybuild",
 ]
 
 [[package]]
