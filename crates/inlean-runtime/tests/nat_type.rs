@@ -166,6 +166,31 @@ fn hash_agrees_with_equality() {
     assert!(!set.contains(&Nat::from(6u64)));
 }
 
+/// Limbs lent by `limbs` and taken by `from_limbs_iter` make numbers equal, hashed and
+/// ordered like the same numbers made any other way.
+#[test]
+fn lent_and_iterated_limbs_agree_with_other_conversions() {
+    let start = live_objects();
+    for text in ["0", "1", "9223372036854775807", "9223372036854775808", "18446744073709551615", "18446744073709551616", "340282366920938463463374607431768211456"] {
+        let x = n(text);
+        let y = Nat::from_limbs_iter(x.limbs().iter().copied().chain([0, 0, 0]));
+        assert_eq!(y, x);
+        assert_eq!(hash(&y), hash(&x));
+        assert_eq!(y.cmp(&x), std::cmp::Ordering::Equal);
+        assert_eq!(y.to_string(), text);
+        assert_eq!(*y.limbs(), *x.limbs());
+        assert_eq!(x.limbs().len(), x.to_limbs().len());
+        let set: std::collections::HashSet<Nat> = [x.clone(), y].into_iter().collect();
+        assert_eq!(set.len(), 1);
+    }
+    assert_eq!(Nat::from_limbs_iter([SMALL_MAX + 1]), Nat::from(SMALL_MAX + 1));
+    assert_eq!(*Nat::from(SMALL_MAX).limbs(), [SMALL_MAX]);
+    assert_eq!(*Nat::from(SMALL_MAX + 1).limbs(), [SMALL_MAX + 1]);
+    assert!(Nat::from_limbs_iter([0u64; 0]) < Nat::from_limbs_iter([1]));
+    assert!(Nat::from_limbs_iter([u64::MAX]) < Nat::from_limbs_iter([0, 1]));
+    assert_eq!(live_objects(), start);
+}
+
 #[test]
 fn clone_and_drop_balance() {
     let start = live_objects();

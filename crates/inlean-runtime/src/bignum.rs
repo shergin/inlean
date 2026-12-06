@@ -957,6 +957,77 @@ mod tests {
         assert_eq!(v(&sub(&[5, 7], &[5, 7])), Vec::<u64>::new());
     }
 
+    /// An iterator over limbs that reports whatever size it is told to.
+    struct Hinted {
+        limbs: std::vec::IntoIter<u64>,
+        hint: (usize, Option<usize>),
+    }
+
+    impl Iterator for Hinted {
+        type Item = u64;
+
+        fn next(&mut self) -> Option<u64> {
+            self.limbs.next()
+        }
+
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            self.hint
+        }
+    }
+
+    /// Collecting keeps every limb in order, zeros included, whether the iterator's size
+    /// hint is right, too small or too large, and whether the limbs fit inline or not.
+    #[test]
+    fn limbs_collect_from_iterators_with_any_size_hint() {
+        let mut rng = Rng(0xc011);
+        for len in [0usize, 1, 2, INLINE - 1, INLINE, INLINE + 1, 2 * INLINE, 17, 64, 1000] {
+            let model: Vec<u64> = (0..len).map(|k| if k % 3 == 0 { 0 } else { rng.next() }).collect();
+            let check = |limbs: Limbs, what: &str| {
+                assert_eq!(&*limbs, &model[..], "{len} limbs, {what}");
+                if len > INLINE {
+                    assert!(limbs.spilled, "{len} limbs, {what}");
+                }
+            };
+            check(model.iter().copied().collect(), "exact");
+            check(model.clone().into_iter().collect(), "owned");
+            check(model.iter().copied().filter(|_| true).collect(), "filter");
+            let mut source = model.iter().copied();
+            check(std::iter::from_fn(|| source.next()).collect(), "from_fn");
+            let (head, tail) = model.split_at(len / 2);
+            let mut tail = tail.iter().copied();
+            check(head.iter().copied().chain(std::iter::from_fn(|| tail.next())).collect(), "chain");
+            let hints = [(0, None), (0, Some(0)), (1, Some(1)), (len / 2, None), (len, Some(len)), (len + 1, None), (INLINE, Some(INLINE)), (INLINE + 1, None), (2 * len + 9, Some(2 * len + 9)), (5000, None)];
+            for hint in hints {
+                check(Hinted { limbs: model.clone().into_iter(), hint }.collect(), &format!("hint {hint:?}"));
+            }
+            // A collected value stays usable: pushed and popped like any other.
+            let mut limbs: Limbs = Hinted { limbs: model.clone().into_iter(), hint: (len + 50, None) }.collect();
+            let mut grown = model.clone();
+            for k in 0..20u64 {
+                limbs.push(k);
+                grown.push(k);
+            }
+            assert_eq!(&*limbs, &grown[..]);
+            while let Some(top) = grown.pop() {
+                assert_eq!(limbs.pop(), Some(top));
+            }
+            assert_eq!(limbs.pop(), None);
+        }
+        // An over-estimate that does not exceed the inline capacity stays inline.
+        let limbs: Limbs = Hinted { limbs: vec![1, 2, 3].into_iter(), hint: (INLINE, Some(INLINE)) }.collect();
+        assert!(!limbs.spilled);
+        assert_eq!(&*limbs, &[1, 2, 3]);
+        // One beyond it reserves on the heap even if it yields little.
+        let limbs: Limbs = Hinted { limbs: vec![1, 2, 3].into_iter(), hint: (INLINE + 1, None) }.collect();
+        assert!(limbs.spilled);
+        assert!(limbs.heap.capacity() > INLINE);
+        assert_eq!(&*limbs, &[1, 2, 3]);
+        // A long iterator that says it is long gets its room at once.
+        let limbs: Limbs = (0..100u64).collect();
+        assert!(limbs.heap.capacity() >= 100);
+        assert_eq!(&*limbs, &(0..100).collect::<Vec<u64>>()[..]);
+    }
+
     /// A number made of zeros inline and on the heap, after other values used the storage.
     #[test]
     fn zeros_are_zero() {
