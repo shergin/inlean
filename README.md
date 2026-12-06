@@ -317,20 +317,6 @@ build](https://github.com/shergin/inlean/blob/main/docs/guide/trust.md#what-fail
 and [principle 3](https://github.com/shergin/inlean/blob/main/docs/principles/3-what-you-proved-is-what-runs.md)
 says why.
 
-## Status
-
-inlean is an early prototype. It is for Lean written as part of a Rust program; running
-existing Lean programs is not the goal. Lean code in a block is pure: there is no IO yet, no
-thunks, and no type indexed by a value crosses the boundary. Each block is a Lean file of its
-own, and blocks do not see each other's definitions. A missing runtime primitive or an
-unsupported boundary type fails the build and names what is missing.
-
-CI runs the full test suite on macOS and Linux, each on ARM64 and x86-64, with stable Rust, and
-also with Rust 1.88 on macOS ARM64 and Linux x86-64. Windows is not supported.
-[Limits](https://github.com/shergin/inlean/blob/main/docs/guide/blocks.md#limits) and [known
-gaps](https://github.com/shergin/inlean/blob/main/DESIGN.md#known-gaps-in-what-is-built) say
-what else is missing.
-
 ## Documentation
 
 - [The guide](https://github.com/shergin/inlean/blob/main/docs/guide/README.md):
