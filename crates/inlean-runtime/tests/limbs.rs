@@ -1,8 +1,9 @@
-//! `Nat` as 64-bit limbs, the power-of-two shortcuts of `nat_mod`, `nat_div` and `nat_pow`
-//! against computations that avoid them, and the recycling of small objects.
+//! `Nat` as 64-bit limbs, copied, lent and taken from iterators, the power-of-two shortcuts
+//! of `nat_mod`, `nat_div` and `nat_pow` against computations that avoid them, and the
+//! recycling of small objects.
 
 use inlean_runtime::nat;
-use inlean_runtime::{live_objects, Nat, Obj, TooLarge};
+use inlean_runtime::{is_scalar, live_objects, Constant, Limbs, Nat, Obj, TooLarge};
 
 const SMALL_MAX: u64 = (usize::MAX >> 1) as u64;
 
@@ -438,4 +439,349 @@ fn many_threads_with_short_lives() {
     })
     .join()
     .unwrap();
+}
+
+// Limbs lent by `Nat::limbs` and taken from an iterator by `Nat::from_limbs_iter`.
+
+/// `len` random limbs whose top one is not zero.
+fn number(rng: &mut Rng, len: usize) -> Vec<u64> {
+    let mut limbs = rng.limbs(len);
+    if let Some(top) = limbs.last_mut() {
+        *top |= 1 << (rng.next() % 64);
+    }
+    limbs
+}
+
+fn hash(value: &Nat) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
+/// The same number in the same representation: the pointer bits themselves for a number
+/// stored there, and an object with the same limbs otherwise.
+fn assert_same_representation(a: &Nat, b: &Nat) {
+    assert_eq!(a, b);
+    assert_eq!(hash(a), hash(b), "{a}");
+    assert_eq!(is_scalar(a.as_raw()), is_scalar(b.as_raw()), "{a}");
+    if is_scalar(a.as_raw()) {
+        assert_eq!(a.as_raw(), b.as_raw(), "{a}");
+    }
+    assert_eq!(*a.limbs(), *b.limbs());
+}
+
+/// Reads limbs through `AsRef`, as a generic consumer would.
+fn sum_of(limbs: impl AsRef<[u64]>) -> u128 {
+    limbs.as_ref().iter().map(|&x| x as u128).sum()
+}
+
+#[test]
+fn borrowed_limbs_at_the_small_and_word_boundaries() {
+    let start = live_objects();
+    let zero = Nat::from(0u8);
+    let limbs = zero.limbs();
+    assert!(limbs.is_empty());
+    assert_eq!(limbs.len(), 0);
+    assert_eq!(limbs.as_ref(), &[] as &[u64]);
+    assert_eq!(limbs.iter().count(), 0);
+    assert_eq!(format!("{limbs:?}"), "[]");
+    assert!(Nat::from_limbs(&[0, 0]).limbs().is_empty());
+    assert!(Nat::default().limbs().is_empty());
+    for v in [1u64, 2, SMALL_MAX - 1, SMALL_MAX, SMALL_MAX + 1, SMALL_MAX + 2, u64::MAX - 1, u64::MAX] {
+        let n = Nat::from(v);
+        // The largest number in the pointer bits and the smallest object.
+        assert_eq!(is_scalar(n.as_raw()), v <= SMALL_MAX, "{v}");
+        let limbs = n.limbs();
+        assert_eq!(*limbs, [v]);
+        assert_eq!(&*limbs, &n.to_limbs()[..]);
+        assert_eq!(limbs.len(), 1);
+        assert!(!limbs.is_empty());
+        assert_eq!(limbs[0], v);
+        assert_eq!(limbs.first(), Some(&v));
+        assert_eq!(limbs.get(1), None);
+        assert_eq!(limbs.as_ref(), &[v]);
+        assert_eq!(limbs.iter().copied().collect::<Vec<u64>>(), vec![v]);
+        assert_eq!(limbs.to_vec(), vec![v]);
+        assert_eq!(sum_of(limbs), v as u128);
+        assert_eq!(format!("{limbs:?}"), format!("[{v}]"));
+        assert_eq!(format!("{limbs:?}"), format!("{:?}", n.to_limbs()));
+    }
+    for v in [1u128 << 64, (1 << 64) + 1, (SMALL_MAX as u128) << 64, u128::MAX - 1, u128::MAX] {
+        let n = Nat::from(v);
+        assert_eq!(*n.limbs(), [v as u64, (v >> 64) as u64], "{v}");
+        assert_eq!(n.limbs()[1], (v >> 64) as u64);
+        assert_eq!(sum_of(n.limbs()), (v as u64) as u128 + (v >> 64));
+        assert_eq!(format!("{:?}", n.limbs()), format!("[{}, {}]", v as u64, (v >> 64) as u64));
+    }
+    assert_eq!(live_objects(), start);
+}
+
+#[test]
+fn borrowed_limbs_of_many_limbs() {
+    let start = live_objects();
+    let mut rng = Rng(6);
+    let lens = [2usize, 3, 4, 7, 8, 9, 10, 16, 17, 20, 33, 64, size(1000, 100)];
+    for len in lens {
+        for _ in 0..size(5, 1) {
+            let limbs = number(&mut rng, len);
+            let n = Nat::from_limbs(&limbs);
+            let lent = n.limbs();
+            assert_eq!(&*lent, &limbs[..], "{len} limbs");
+            assert_eq!(&*lent, &n.to_limbs()[..]);
+            assert_eq!(lent.len(), len);
+            assert_eq!(lent[len - 1], limbs[len - 1]);
+            assert_eq!(lent[..2], limbs[..2]);
+            assert_eq!(lent.last(), limbs.last());
+            assert_eq!(format!("{lent:?}"), format!("{limbs:?}"));
+            // Borrowed from the object: every loan is the same memory, and a copy is not.
+            assert_eq!(n.limbs().as_ptr(), lent.as_ptr());
+            let copy = n.to_limbs();
+            assert_ne!(copy.as_ptr(), lent.as_ptr());
+        }
+    }
+    // With the top limbs of the source sometimes zero, the lent limbs have none.
+    for len in 0..=20 {
+        for _ in 0..size(10, 2) {
+            let limbs = rng.limbs(len);
+            let n = Nat::from_limbs(&limbs);
+            assert_eq!(&*n.limbs(), &trimmed(&limbs)[..], "{limbs:?}");
+            assert_ne!(n.limbs().last(), Some(&0));
+        }
+    }
+    assert_eq!(live_objects(), start);
+}
+
+#[test]
+fn borrowed_limbs_are_copy_and_live_together() {
+    let start = live_objects();
+    for n in [Nat::from(0u8), Nat::from(7u8), Nat::from(SMALL_MAX), Nat::from(u64::MAX), Nat::from_limbs(&[1, 2, 3, 4, 5, 6, 7, 8, 9])] {
+        let a = n.limbs();
+        let b = n.limbs();
+        let c = a;
+        #[allow(clippy::clone_on_copy)]
+        let d = b.clone();
+        // All four are alive and read the same limbs.
+        assert_eq!(*a, *b);
+        assert_eq!(*c, *d);
+        assert_eq!(*a, *d);
+        assert_eq!(&*a, &n.to_limbs()[..]);
+        let pairs: Vec<(u64, u64)> = a.iter().copied().zip(c.iter().copied()).collect();
+        assert!(pairs.iter().all(|(x, y)| x == y));
+        assert_eq!(pairs.len(), n.to_limbs().len());
+        // Copied into a vector of loans.
+        let many = [a; 3];
+        assert!(many.iter().all(|l| **l == *b));
+    }
+    assert_eq!(live_objects(), start);
+}
+
+#[test]
+fn limbs_from_an_iterator_agree_with_from_limbs() {
+    let start = live_objects();
+    let mut rng = Rng(7);
+    let lens: Vec<usize> = (0..=20).chain([31, 32, 33, 64, size(1000, 200)]).collect();
+    for len in lens {
+        for _ in 0..size(10, 2) {
+            let limbs = rng.limbs(len);
+            let expected = Nat::from_limbs(&limbs);
+            assert_same_representation(&Nat::from_limbs_iter(limbs.iter().copied()), &expected);
+            assert_same_representation(&Nat::from_limbs_iter(limbs.clone()), &expected);
+            let mut by_ref = limbs.iter().copied();
+            assert_same_representation(&Nat::from_limbs_iter(by_ref.by_ref()), &expected);
+            assert_eq!(by_ref.next(), None);
+            // The top limb never zero, so that every length is reached.
+            let limbs = number(&mut rng, len);
+            let n = Nat::from_limbs_iter(limbs.iter().copied());
+            assert_same_representation(&n, &Nat::from_limbs(&limbs));
+            assert_eq!(n.to_limbs(), limbs);
+        }
+    }
+    assert_eq!(live_objects(), start);
+}
+
+#[test]
+fn limbs_from_an_iterator_with_zero_top_limbs() {
+    let start = live_objects();
+    let zero = Nat::from(0u8);
+    let empty: [u64; 0] = [];
+    for zeros in [empty.to_vec(), vec![0], vec![0, 0], vec![0; 8], vec![0; 9], vec![0; 20]] {
+        let n = Nat::from_limbs_iter(zeros.iter().copied());
+        assert_same_representation(&n, &zero);
+        assert!(n.limbs().is_empty());
+    }
+    assert_same_representation(&Nat::from_limbs_iter(std::iter::repeat_n(0, 100)), &zero);
+    assert_same_representation(&Nat::from_limbs_iter([5, 0, 0]), &Nat::from(5u8));
+    assert_same_representation(&Nat::from_limbs_iter([0, 1, 0, 0]), &Nat::from(1u128 << 64));
+    for v in [SMALL_MAX, SMALL_MAX + 1, u64::MAX] {
+        for pad in [0usize, 1, 7, 8, 12] {
+            let n = Nat::from_limbs_iter(std::iter::once(v).chain(std::iter::repeat_n(0, pad)));
+            assert_same_representation(&n, &Nat::from(v));
+            assert_eq!(*n.limbs(), [v]);
+        }
+    }
+    // Nine nonzero limbs and then zeros: past the inline buffer, trimmed to nine.
+    let nine: Vec<u64> = (1..=9).collect();
+    let n = Nat::from_limbs_iter(nine.iter().copied().chain([0; 11]));
+    assert_same_representation(&n, &Nat::from_limbs(&nine));
+    assert_eq!(n.limbs().len(), 9);
+    drop(n);
+    assert_eq!(live_objects(), start);
+}
+
+#[test]
+fn limbs_from_an_iterator_across_the_inline_buffer() {
+    let start = live_objects();
+    for len in [1usize, 7, 8, 9, 10, 16, 17] {
+        let limbs: Vec<u64> = (0..len as u64).map(|k| u64::MAX - k).collect();
+        let expected = Nat::from_limbs(&limbs);
+        assert_same_representation(&Nat::from_limbs_iter(limbs.iter().copied()), &expected);
+        assert_same_representation(&Nat::from_limbs_iter(limbs.iter().copied().filter(|_| true)), &expected);
+        assert_eq!(*Nat::from_limbs_iter(limbs.clone()).limbs(), limbs[..]);
+        // Exactly 8 and 9 limbs whose top ones are zero.
+        let mut padded = limbs[..1].to_vec();
+        padded.resize(len, 0);
+        assert_same_representation(&Nat::from_limbs_iter(padded), &Nat::from(u64::MAX));
+    }
+    assert_eq!(live_objects(), start);
+}
+
+/// An iterator over limbs that reports whatever size it is told to.
+struct Hinted {
+    limbs: std::vec::IntoIter<u64>,
+    hint: (usize, Option<usize>),
+}
+
+impl Iterator for Hinted {
+    type Item = u64;
+
+    fn next(&mut self) -> Option<u64> {
+        self.limbs.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.hint
+    }
+}
+
+#[test]
+fn limbs_from_iterators_whose_size_hints_are_wrong() {
+    let start = live_objects();
+    let mut rng = Rng(8);
+    for len in [0usize, 1, 2, 7, 8, 9, 17, 64, size(300, 40)] {
+        let limbs = number(&mut rng, len);
+        let expected = Nat::from_limbs(&limbs);
+        // Lower bounds of zero for an iterator of any length.
+        let filtered = limbs.iter().copied().filter(|_| true);
+        assert_eq!(filtered.size_hint().0, 0);
+        assert_same_representation(&Nat::from_limbs_iter(filtered), &expected);
+        let mut source = limbs.iter().copied();
+        let from_fn = std::iter::from_fn(|| source.next());
+        assert_same_representation(&Nat::from_limbs_iter(from_fn), &expected);
+        let mut tail = limbs.iter().copied().skip(1);
+        let chained = limbs.first().copied().into_iter().chain(std::iter::from_fn(|| tail.next()));
+        assert_same_representation(&Nat::from_limbs_iter(chained), &expected);
+        // An exact size, and one that only knows its upper bound.
+        let exact = (0..len).map(|k| limbs[k]);
+        assert_eq!(exact.len(), len);
+        assert_same_representation(&Nat::from_limbs_iter(exact), &expected);
+        assert_same_representation(&Nat::from_limbs_iter(limbs.iter().copied().take_while(|_| true)), &expected);
+        // Lies in both directions, including ones that claim more than they give.
+        for hint in [(0, None), (0, Some(0)), (1, Some(1)), (len / 2, None), (len + 1, None), (len * 2 + 9, Some(len * 2 + 9)), (1000, None), (9, Some(9)), (8, Some(8))] {
+            let n = Nat::from_limbs_iter(Hinted { limbs: limbs.clone().into_iter(), hint });
+            assert_same_representation(&n, &expected);
+        }
+        // Long ones that give zeros on top.
+        let padded = Hinted { limbs: limbs.iter().copied().chain([0; 12]).collect::<Vec<u64>>().into_iter(), hint: (2, Some(3)) };
+        assert_same_representation(&Nat::from_limbs_iter(padded), &expected);
+    }
+    assert_eq!(live_objects(), start);
+}
+
+#[test]
+fn borrowed_limbs_round_trip() {
+    let start = live_objects();
+    let mut rng = Rng(9);
+    for len in (0..=20).chain([64, size(1000, 100)]) {
+        for _ in 0..size(10, 2) {
+            let n = Nat::from_limbs(&rng.limbs(len));
+            let back = Nat::from_limbs_iter(n.limbs().iter().copied());
+            assert_same_representation(&back, &n);
+            assert_same_representation(&Nat::from_limbs(&n.limbs()), &n);
+            // Through decimal, an independent representation; slow for long numbers under Miri.
+            if len <= size(1000, 3) {
+                let parsed: Nat = n.to_string().parse().unwrap();
+                assert_eq!(*parsed.limbs(), *n.limbs());
+            }
+        }
+    }
+    for v in [0u64, 1, SMALL_MAX, SMALL_MAX + 1, u64::MAX] {
+        let n = Nat::from(v);
+        assert_same_representation(&Nat::from_limbs_iter(n.limbs().iter().copied()), &n);
+    }
+    assert_eq!(live_objects(), start);
+}
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+#[test]
+fn borrowed_limbs_are_read_on_other_threads() {
+    assert_send_sync::<Limbs<'static>>();
+    assert_send_sync::<Limbs<'_>>();
+    let numbers = vec![
+        Nat::from(0u8),
+        Nat::from(7u8),
+        Nat::from(SMALL_MAX),
+        Nat::from(SMALL_MAX + 1),
+        Nat::from(u64::MAX),
+        Nat::from_limbs(&[0, 1]),
+        Nat::from_limbs(&(1..=20).collect::<Vec<u64>>()),
+    ];
+    let expected: Vec<Vec<u64>> = numbers.iter().map(Nat::to_limbs).collect();
+    // Loans made here and sent to the threads, and loans the threads make of shared numbers.
+    let lent: Vec<Limbs<'_>> = numbers.iter().map(Nat::limbs).collect();
+    let (numbers, expected) = (&numbers, &expected);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let lent = lent.clone();
+            scope.spawn(move || {
+                for _ in 0..size(50, 2) {
+                    for ((n, l), e) in numbers.iter().zip(&lent).zip(expected) {
+                        assert_eq!(&**l, &e[..]);
+                        assert_eq!(&*n.limbs(), &e[..]);
+                        assert_eq!(Nat::from_limbs_iter(l.iter().copied()), *n);
+                    }
+                }
+            });
+        }
+        // Shared by reference too.
+        let shared = &lent;
+        scope.spawn(move || assert!(shared.iter().zip(expected).all(|(l, e)| **l == e[..])));
+    });
+}
+
+/// The limbs of a persistent number, which is never counted: lent like any other, on any
+/// thread at once.
+#[test]
+fn borrowed_limbs_of_a_persistent_number() {
+    static BIG: Constant = Constant::new();
+    unsafe fn init() -> Obj {
+        Nat::from_limbs(&[11, 12, 13]).into_raw()
+    }
+    let n = unsafe { Nat::owning(BIG.get(init)) };
+    let start = live_objects();
+    assert_eq!(*n.limbs(), [11, 12, 13]);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..size(50, 2) {
+                    let lent = n.limbs();
+                    assert_eq!(*lent, [11, 12, 13]);
+                    assert_eq!(Nat::from_limbs_iter(lent.iter().copied()), n);
+                }
+            });
+        }
+    });
+    drop(n);
+    assert_eq!(live_objects(), start);
 }
