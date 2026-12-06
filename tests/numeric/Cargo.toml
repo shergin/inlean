@@ -1,0 +1,17 @@
+[package]
+name = "inlean-numeric-tests"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# Primitive types are crate-wide, so the types of `inlean-numeric` are tested in a crate of
+# their own, where `Nat`, `Int` and `BitVec 256` are a library's types.
+[package.metadata.inlean.types]
+"Nat" = "::inlean_numeric::num_bigint_05::BigUint"
+"Int" = "::inlean_numeric::num_bigint_05::BigInt"
+"BitVec 256" = "::inlean_numeric::ruint_1::U256"
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }
+inlean-numeric = { path = "../../crates/inlean-numeric", features = ["num-bigint-04", "num-bigint-05", "ruint-1"] }
