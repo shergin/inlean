@@ -1,0 +1,29 @@
+[package]
+name = "inlean-numeric"
+description = "Big-integer types of other crates as Lean's Nat, Int and BitVec in inlean"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["lean", "lean4", "bigint", "num-bigint", "ruint"]
+categories = ["mathematics", "development-tools"]
+include = ["src/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+# One feature for each library and major version, off by default. A feature adds one module
+# and nothing else, so a later major version of a library is a new feature beside the old one,
+# and this crate's own version stays that of `inlean`.
+[features]
+num-bigint-04 = ["dep:num-bigint-04"]
+num-bigint-05 = ["dep:num-bigint-05"]
+ruint-1 = ["dep:ruint-1"]
+
+[dependencies]
+inlean.workspace = true
+num-bigint-04 = { package = "num-bigint", version = "0.4", optional = true }
+num-bigint-05 = { package = "num-bigint", version = "0.5", optional = true }
+ruint-1 = { package = "ruint", version = "1", optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
