@@ -5,7 +5,8 @@
 /// `[package.metadata.inlean.types]`.
 ///
 /// Every `BigUint` is a `Nat` and every `Nat` a `BigUint`, so nothing can fail in either
-/// direction. A crossing copies the limbs once.
+/// direction. A crossing copies the limbs, and a number of up to 512 bits allocates nothing
+/// but the result.
 ///
 /// ```
 /// use inlean::Primitive;
@@ -35,7 +36,8 @@ impl inlean::Primitive for BigUint {
 /// `[package.metadata.inlean.types]`.
 ///
 /// Every `BigInt` is an `Int` and every `Int` a `BigInt`, so nothing can fail in either
-/// direction. A crossing copies the limbs once.
+/// direction. A crossing copies the limbs, and a number of up to 512 bits allocates nothing
+/// but the result.
 ///
 /// ```
 /// use inlean::Primitive;
@@ -64,13 +66,29 @@ impl inlean::Primitive for BigInt {
     }
 }
 
+/// How many limbs are split into 32-bit digits on the stack: 512 bits, as many as inlean
+/// gathers on the stack in the other direction.
+const INLINE: usize = 8;
+
 /// The number with these 64-bit limbs, least significant first. `num-bigint` takes digits of
-/// 32 bits, so a number above 128 bits goes through a buffer of them.
+/// 32 bits and copies them into its own, so a number above 128 bits goes through a buffer of
+/// such digits: on the stack up to 512 bits, and on the heap above.
 fn magnitude(limbs: &[u64]) -> num_bigint::BigUint {
+    let halves = |limb: u64| [limb as u32, (limb >> 32) as u32];
     match *limbs {
         [] => num_bigint::BigUint::default(),
         [low] => num_bigint::BigUint::from(low),
         [low, high] => num_bigint::BigUint::from((high as u128) << 64 | low as u128),
-        _ => num_bigint::BigUint::new(limbs.iter().flat_map(|&limb| [limb as u32, (limb >> 32) as u32]).collect()),
+        _ if limbs.len() <= INLINE => {
+            let mut digits = [0u32; 2 * INLINE];
+            for (pair, &limb) in digits.chunks_exact_mut(2).zip(limbs) {
+                pair.copy_from_slice(&halves(limb));
+            }
+            num_bigint::BigUint::from_slice(&digits[..2 * limbs.len()])
+        }
+        _ => {
+            let digits: Vec<u32> = limbs.iter().copied().flat_map(halves).collect();
+            num_bigint::BigUint::from_slice(&digits)
+        }
     }
 }

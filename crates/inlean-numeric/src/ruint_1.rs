@@ -8,7 +8,7 @@ pub use ::ruint_1 as ruint;
 
 /// Lean's `BitVec BITS` as a [`ruint::Uint<BITS, LIMBS>`], for a width that is a multiple of
 /// 64 other than 64 and 128: the widths inlean gives as `[u64; LIMBS]`. `BITS` must be
-/// `64 * LIMBS`, or the crate does not compile.
+/// `64 * LIMBS`, or a crate that names the marker for a `BitVec` does not compile.
 ///
 /// `Cargo.toml` takes a path without arguments, so name one of the aliases of this module,
 /// such as [`U256`], or an alias of the crate's own for another width:
