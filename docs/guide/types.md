@@ -16,7 +16,7 @@ Values cross the boundary as the types Rust programs already use:
 | `Except ε α` | `impl Pass<Result<T, E>>` | `Result<T, E>` |
 | `Std.HashMap κ α`, `Std.HashSet κ` | `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `HashMap<K, V>`, `HashSet<K>` |
 | a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
-| a primitive type the crate names in `Cargo.toml` (see [Your own types](primitive-types.md)) | `impl Pass<T>` | `T` |
+| a primitive type the crate names in `Cargo.toml` (see [Your own types](primitive-types.md) and [Big-integer libraries](numeric.md)) | `impl Pass<T>` | `T` |
 | an opaque type of the block that the crate names in `Cargo.toml` (see [Opaque types](opaque-types.md)) | `impl Pass<T>`, `T` the named Rust type | `T` |
 | a structure or inductive type of the block that the crate names in `Cargo.toml` (see [Foreign types](foreign-types.md)) | `impl Pass<T>`, `T` the named Rust type | `T` |
 | `Inlean.Vec α`, `Inlean.VecDeque α`, `Inlean.HashMap κ α`, `Inlean.HashSet κ` (see [Collections](collections.md)) | `impl Pass<Vec<T>>`, `impl Pass<VecDeque<T>>`, `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<K>` |
@@ -55,10 +55,17 @@ slice, on an Apple M1 Pro; [DESIGN.md](../../DESIGN.md#cost-of-a-crossing) has t
 integer: each holds a number of its own. A number that fits a machine word less one bit costs
 nothing extra. A larger one is copied where it would otherwise be shared: by `clone()`, when it
 is passed to an exported function by reference, and when it comes out of Lean while Lean still
-holds it, as in a result `(n, n)`. A `Nat` also converts from
-and to 64-bit limbs, least significant first: `Nat::from_limbs(&[u64])`, `nat.to_limbs()`,
-`Nat::from([u64; N])`, and `<[u64; N]>::try_from(&nat)`, which fails with `TooLarge` when the
-number needs more limbs.
+holds it, as in a result `(n, n)`.
+
+A `Nat` also converts from and to 64-bit limbs, least significant first:
+`Nat::from_limbs(&[u64])`, `Nat::from_limbs_iter`, which takes them from an iterator,
+`nat.to_limbs()`, `Nat::from([u64; N])`, and `<[u64; N]>::try_from(&nat)`, which fails with
+`TooLarge` when the number needs more limbs. `nat.limbs()` lends them without a copy, as an
+`inlean::Limbs`, which derefs to `[u64]`. An `Int` is a sign and a magnitude:
+`Int::from_parts(negative, magnitude)` makes one from a `Nat`, and `int.is_negative()` and
+`int.magnitude()`, which lends the limbs of the absolute value, take one apart. So a number of
+any size converts to another library's type and back without going through decimal digits.
+[Big-integer libraries](numeric.md) has the markers for `num-bigint` and `ruint`.
 
 ## BitVec
 

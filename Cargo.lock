@@ -606,6 +606,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "inlean-docs-numeric"
+version = "0.0.0"
+dependencies = [
+ "inlean",
+ "inlean-numeric",
+]
+
+[[package]]
 name = "inlean-e2e"
 version = "0.0.0"
 dependencies = [

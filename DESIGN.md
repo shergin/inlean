@@ -55,7 +55,8 @@ Works today, end to end:
   arrays. Lean code may use these freely inside, float literals included.
 - At the boundary: `Nat` as `inlean::Nat`, `String` as `String`, `Array α` as `Vec<T>`,
   `Option α` as `Option<T>`, pairs as tuples, `BitVec w` as an unsigned integer or 64-bit
-  limbs, nested freely; and any Lean type as a Rust type the crate names in its `Cargo.toml`.
+  limbs, nested freely; and any Lean type as a Rust type the crate names in its `Cargo.toml`,
+  such as the types of `num-bigint` and `ruint` through `inlean-numeric`.
   A parameter that may own something is `impl Pass<T>`: the value, which moves into Lean, or a
   reference, which is copied, or lent when Lean holds the type unconverted.
 - Opaque types: a type the block declares `opaque Name : Type` stands for a Rust type the
@@ -183,7 +184,9 @@ policy check ─► IR (ir.rs) ─► Rust source (emit.rs) ─► TokenStream
 Crates: `inlean` (facade: macros plus the runtime re-exported as `__rt`), `inlean-macros`,
 `inlean-codegen` (plain library, so the translator is testable and usable from tools),
 `inlean-runtime`. No third-party dependencies: the JSON reader and SHA-256 are in-tree, which
-keeps the macro's build time and supply chain minimal.
+keeps the macro's build time and supply chain minimal. Beside them, `inlean-numeric` has the
+primitive types for big-integer libraries, each library an optional dependency behind a feature
+(see Big-integer libraries).
 
 ### Recovering the text
 
@@ -276,7 +279,11 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   a shift, and a number is reduced modulo one by a mask, not by division; this is the
   operation behind every `BitVec` result. The loops index plain slices of limbs, Knuth's
   algorithm estimates each quotient digit with word-sized divisions, and freeing a number
-  skips the walk over child objects, since it has none.
+  skips the walk over child objects, since it has none. `Nat::limbs` and
+  `Int::magnitude` lend the limbs of a number as a slice (`Limbs`, which derefs to `[u64]`),
+  with nothing copied or allocated, and `Nat::from_limbs_iter` and `Int::from_parts` make a
+  number from limbs and a sign, so another library's integer converts in both directions
+  without decimal digits.
 - **Strings, byte arrays, float arrays and arrays are one kind of object**: a header
   followed by a Rust value, which is a `String`, a `Vec<u8>`, a `Vec<f64>` or a `Vec` of
   objects. The operations are written once, generic in the
@@ -695,7 +702,8 @@ Why a trait on a marker type, named once in `Cargo.toml`, and not a conversion a
 
 The same works for any Lean type, not only bit vectors. `Nat` can be a fixed 512-bit integer
 with `type Lean = inlean::Nat`, `Nat::from_limbs` one way and `<[u64; 8]>::try_from(nat)` the
-other.
+other. For the types of big-integer libraries the markers are in `inlean-numeric` (see
+Big-integer libraries).
 
 ### Cost of wide integers
 
@@ -727,6 +735,51 @@ formula that comes to about eight times a native fixed-width library.
 foreign type, not a primitive one. That mechanism now exists (see Trusted functions and foreign
 types); the type has not been brought back. With it a 256-bit
 wrapping add took about 46 ns, against 74 ns for `BitVec`, and the swap formula about 252 ns.
+
+### Big-integer libraries
+
+`inlean-numeric` has the primitive types for the integers of other crates: `BigUint` and
+`BigInt` of `num-bigint` for `Nat` and `Int`, and `Uint<BITS, LIMBS>` of `ruint` for
+`BitVec BITS`. Each is a marker that implements `Primitive`, and a crate names it under
+`[package.metadata.inlean.types]`, as in `"Nat" = "::inlean_numeric::num_bigint_04::BigUint"`.
+The guide's [Big-integer libraries](docs/guide/numeric.md) shows the use.
+
+- **A crate of its own, not features of `inlean`.** The core keeps no external dependencies,
+  and a library's major version never becomes part of `inlean`'s public API. The crate is in
+  this repository. The cost: a crate other than `inlean` cannot implement
+  `From<BigUint> for inlean::Nat` (the orphan rule), so the choice is the crate-wide one of the
+  `types` table. With `"Nat"` named, a parameter takes the library's type or a reference to
+  it, not a machine integer such as `5u32`.
+- **One feature for each library and major version.** A feature is named for both
+  (`num-bigint-04`, `num-bigint-05`, `ruint-1`) and adds one module (`num_bigint_04`,
+  `num_bigint_05`, `ruint_1`), which exports the library it was built with. `inlean-numeric`
+  is released with `inlean` at the same version, so it cannot change its major version when a
+  library does: a new major version of a library is a new feature beside the old one.
+- **A marker is named after the Rust type the user gets**: `num_bigint_04::BigUint` gives a
+  `num_bigint::BigUint`, and `ruint_1::U256` a `ruint::aliases::U256`.
+- **Converted at each crossing.** A value crosses with a copy of its limbs: `Nat::limbs` and
+  `Int::magnitude` lend inlean's, and `Nat::from_limbs_iter` and `Int::from_parts` take the
+  library's. A number of up to 512 bits allocates nothing but the result; a larger one also uses
+  one temporary buffer. `num-bigint` takes only 32-bit digits and copies them into its own, so a
+  `BigUint` above 128 bits is made from a buffer of such digits, on the stack up to 512 bits and
+  on the heap above. `Nat::from_limbs_iter` gathers up to 512 bits on the stack, and a larger
+  number in a heap buffer, before it allocates the object. Inside Lean a number is still
+  inlean's own object, and its arithmetic is still inlean's in-tree code (see Open decisions,
+  item 1): a library named here is never what Lean computes with.
+- **Exact.** `Primitive` asks for total conversions and for a value that goes to Lean and comes
+  back to be the same value. Every `BigUint` is a `Nat` and the reverse, and every `BigInt` an
+  `Int` and the reverse, so nothing can fail in either direction. `Uint<BITS, LIMBS>` is checked
+  to have `BITS == 64 * LIMBS`; any other `Uint` has bit patterns that are not values, and could
+  not stand for a `BitVec`. The check is a constant assertion evaluated when the conversions are
+  instantiated, so a wrong width fails `cargo build` and `cargo test` but not `cargo check` or
+  rust-analyzer; it concerns only an alias a crate defines for another width, since the aliases
+  of `ruint_1` are all exact. `BitVec 64` and `BitVec 128`, which inlean gives as `u64` and
+  `u128`, have the markers `U64` and `U128`. `alloy-primitives` re-exports the types of `ruint`,
+  so its `U256` is covered where it is built with `ruint` 1. The crate is
+  `#![forbid(unsafe_code)]`.
+- **Not included.** `crypto-bigint`: its guarantees of constant time and of zeroized memory
+  would end at the boundary. Other libraries, such as `malachite`, `rug` and `dashu`, can be
+  added as features on demand.
 
 ### Opaque types
 
@@ -1326,8 +1379,8 @@ Not supported: types with indices or with parameters that are not types (`Vec3 (
 types that do not use a parameter in any field, and types with a proof as a field, since a
 Rust value cannot carry the proof.
 
-Planned: unboxed arrays of the other scalar types, and optional features for `num-bigint` and
-`serde`.
+Planned: unboxed arrays of the other scalar types, and an optional feature for `serde`. The
+types of `num-bigint` are in `inlean-numeric` instead (see Big-integer libraries).
 
 Lean's objects are counted without synchronization, so the generated code and the objects it
 handles stay on the thread that called the export. What reaches Rust code is a Rust value:
@@ -1550,7 +1603,17 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 
 ## Open decisions
 
-1. Big-number arithmetic: keep the in-tree schoolbook code, or depend on `num-bigint`.
+1. Big-number arithmetic: keep the in-tree schoolbook code, or depend on `num-bigint`. Decided
+   2026-12-05: keep the in-tree code. At the sizes inlean is tuned for, `num-bigint` uses the
+   same schoolbook multiplication (up to 32 limbs, 2048 bits) and the same Knuth algorithm D,
+   so it would not be faster. A `BigUint` owns a `Vec`, so each large intermediate would cost a
+   second allocation or a copy in and out, where now a result of up to 512 bits is built on the
+   stack and allocated once with its limbs in the object. It would not make crossings free
+   unless the internal type were the user's own `BigUint`, which would pin a public dependency
+   to one major version. And it would be the core's first external dependency. To revisit if
+   numbers of thousands of bits are computed inside Lean: `nat.rs` and `int.rs` reach the
+   arithmetic only through the functions of `bignum.rs` over limb slices, so a faster path
+   above a size threshold can go behind them later.
 2. Visibility of exports. Now: `pub` in the enclosing module, so a private module keeps them
    private. Alternative: a visibility prefix in the macro input.
 3. Lean's `panic!` and out-of-bounds `arr[i]!`: Lean prints a message and continues with a

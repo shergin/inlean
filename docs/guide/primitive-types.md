@@ -5,7 +5,9 @@ and in the fields of generated types. The type may come from another crate. Fixe
 integer libraries such as `ruint`, `primitive-types` or `ethnum` keep their words as `u64` or
 `u128` limbs, so a 256-bit integer of one of them can be `BitVec 256` with a copy of four
 limbs each way. Implement `inlean::Primitive` on a marker type of the crate, which keeps the
-orphan rule out of the way. `Lean` is the type inlean uses by default, `Rust` the one wanted:
+orphan rule out of the way. `Lean` is the type inlean uses by default, `Rust` the one wanted.
+For `num-bigint` and `ruint` the markers exist already, in the crate `inlean-numeric` (see
+[Big-integer libraries](numeric.md)); the example below is how such a marker is written:
 
 ```rust
 pub struct U256Primitive;
@@ -42,7 +44,10 @@ of a primitive type is `impl Pass<T>` like any other, so it takes the value or a
 it; a result or a field is the type itself. A generated type with a field of such a type
 derives only `Clone`, `Debug` and `PartialEq`, since nothing more is known about the foreign
 type. The same works for other Lean types: a primitive with `type Lean = inlean::Nat` can make
-`Nat` a 512-bit integer through `Nat::from_limbs` and `<[u64; 8]>::try_from`.
+`Nat` a 512-bit integer through `Nat::from_limbs` and `<[u64; 8]>::try_from`. A number of any
+size converts through `Nat::limbs`, which lends the limbs without a copy, and
+`Nat::from_limbs_iter`; an `Int` through `Int::is_negative`, `Int::magnitude` and
+`Int::from_parts`. These are what the markers of `inlean-numeric` use.
 
 `to_lean` converts a value the caller keeps. A value that is given up goes through
 `into_lean(value: Self::Rust) -> Self::Lean`, which by default calls `to_lean`. Implement it
