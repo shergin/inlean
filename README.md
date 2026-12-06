@@ -94,27 +94,27 @@ documentation of every exported function that can reach it.
 ### Rust types in, Rust types out
 
 ```rust
-inlean::lean!(r#"
-structure Line where
-  item : String
-  quantity : UInt32
-  unitPrice : UInt64
+inlean::lean! {
+    structure Line where
+      item : String
+      quantity : UInt32
+      unitPrice : UInt64
 
-inductive OrderError where
-  | empty
-  | noQuantity (item : String)
-  | tooLarge (total : Nat)
+    inductive OrderError where
+      | empty
+      | noQuantity (item : String)
+      | tooLarge (total : Nat)
 
-@[export order_total]
-def orderTotal (lines : Array Line) : Except OrderError UInt64 := do
-  if lines.isEmpty then throw .empty
-  let mut total := 0
-  for l in lines do
-    if l.quantity == 0 then throw (.noQuantity l.item)
-    total := total + l.quantity.toNat * l.unitPrice.toNat
-  if total ≥ 2 ^ 64 then throw (.tooLarge total)
-  return total.toUInt64
-"#);
+    @[export order_total]
+    def orderTotal (lines : Array Line) : Except OrderError UInt64 := do
+      if lines.isEmpty then throw .empty
+      let mut total := 0
+      for l in lines do
+        if l.quantity == 0 then throw (.noQuantity l.item)
+        total := total + l.quantity.toNat * l.unitPrice.toNat
+      if total >= 2 ^ 64 then throw (.tooLarge total)
+      return total.toUInt64
+}
 
 fn main() {
     let tea = Line { item: "tea".into(), quantity: 2, unit_price: 450 };
@@ -138,24 +138,25 @@ fn main() {
 ```rust
 use std::collections::HashMap;
 
-inlean::lean!(r#"
-import Inlean
-open Inlean
+inlean::lean! {
+    import Inlean
+    open Inlean
 
-instantiate HashMap String UInt64
-instantiate Vec String
+    instantiate HashMap String UInt64
+    instantiate Vec String
 
-@[export total]
-def total (prices : HashMap String UInt64) (order : Vec String) : UInt64 :=
-  order.toArray.foldl (fun sum item => sum + (prices.get? item).getD 0) 0
+    @[export total]
+    def total (prices : HashMap String UInt64) (order : Vec String) : UInt64 :=
+      order.toArray.foldl (fun sum item => sum + (prices.get? item).getD 0) 0
 
-@[export restock]
-def restock (prices : HashMap String UInt64) (item : String) (price : UInt64) : HashMap String UInt64 :=
-  prices.insert item price
+    @[export restock]
+    def restock (prices : HashMap String UInt64) (item : String) (price : UInt64) :
+        HashMap String UInt64 :=
+      prices.insert item price
 
-theorem restock_get (prices : HashMap String UInt64) (item : String) (price : UInt64) :
-    (restock prices item price).get? item = some price := by simp [restock]
-"#);
+    theorem restock_get (prices : HashMap String UInt64) (item : String) (price : UInt64) :
+        (restock prices item price).get? item = some price := by simp [restock]
+}
 
 fn main() {
     let prices = HashMap::from([("tea".to_owned(), 400), ("milk".to_owned(), 120)]);
@@ -183,18 +184,18 @@ pub fn mul_div(a: u64, b: u64, c: u64) -> Option<u64> {
     u64::try_from(a as u128 * b as u128 / c as u128).ok()
 }
 
-inlean::lean!(r#"
-@[extern "mul_div"]
-def mulDiv (a b c : BitVec 64) : Option (BitVec 64) :=
-  if c.toNat = 0 ∨ 2 ^ 64 ≤ a.toNat * b.toNat / c.toNat then none
-  else some (BitVec.ofNat 64 (a.toNat * b.toNat / c.toNat))
+inlean::lean! {
+    @[extern "mul_div"]
+    def mulDiv (a b c : BitVec 64) : Option (BitVec 64) :=
+      if c.toNat == 0 || 2 ^ 64 <= a.toNat * b.toNat / c.toNat then none
+      else some (BitVec.ofNat 64 (a.toNat * b.toNat / c.toNat))
 
-@[export quote]
-def quote (amount price scale : BitVec 64) : Option (BitVec 64) := mulDiv amount price scale
+    @[export quote]
+    def quote (amount price scale : BitVec 64) : Option (BitVec 64) := mulDiv amount price scale
 
-theorem quote_zero (x y : BitVec 64) : quote x y 0 = none := by
-  simp [quote, mulDiv]
-"#);
+    theorem quote_zero (x y : BitVec 64) : quote x y 0 = none := by
+      simp [quote, mulDiv]
+}
 
 fn main() {
     println!("{:?}", quote(1 << 40, 1 << 20, 1 << 10)); // Some(1125899906842624)
@@ -278,7 +279,7 @@ A block takes one of three forms:
 
 | Form | Use it for |
 | --- | --- |
-| `lean! { ... }` | short definitions in plain ASCII; the block must lex as Rust tokens |
+| `lean! { ... }` | definitions and proofs in plain ASCII; the block must lex as Rust tokens |
 | `lean!(r#" ... "#)` | any Lean text, with Unicode (`∀`, `≤`, `⟨⟩`) or primes (`x'`) |
 | `lean_file!("src/proofs.lean")` | real proofs, with Lean's own editor support: goals, hovers, errors as you type |
 

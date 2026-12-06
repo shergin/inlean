@@ -7,7 +7,7 @@ Lean code in a block may use, and what it cannot use yet.
 
 | Form | Use it for |
 | --- | --- |
-| `lean! { ... }` | short definitions in plain ASCII |
+| `lean! { ... }` | definitions and proofs in plain ASCII |
 | `lean!(r#" ... "#)` | anything with Unicode (`∀`, `≤`, `⟨⟩`) or primes (`x'`) |
 | `lean_file!("src/x.lean")` | real proofs |
 
