@@ -6,11 +6,17 @@ rust-version = "1.88"
 publish = false
 
 # Primitive types are crate-wide, so the types of `inlean-numeric` are tested in a crate of
-# their own, where `Nat`, `Int` and `BitVec 256` are a library's types.
+# their own, where `Nat`, `Int` and `BitVec` of 64, 128, 256 and 512 bits are a library's
+# types. A table maps `Nat` and `Int` to one release of `num-bigint`; the other release is
+# enabled below so that both build together, and its conversions are tested in
+# `crates/inlean-numeric/tests`.
 [package.metadata.inlean.types]
 "Nat" = "::inlean_numeric::num_bigint_05::BigUint"
 "Int" = "::inlean_numeric::num_bigint_05::BigInt"
+"BitVec 64" = "::inlean_numeric::ruint_1::U64"
+"BitVec 128" = "::inlean_numeric::ruint_1::U128"
 "BitVec 256" = "::inlean_numeric::ruint_1::U256"
+"BitVec 512" = "::inlean_numeric::ruint_1::U512"
 
 [dependencies]
 inlean = { path = "../../crates/inlean" }
