@@ -346,6 +346,43 @@ pub(crate) unsafe fn ordering(a: Obj, b: Obj) -> Ordering {
     compare(a, b)
 }
 
+/// The integer with a sign and the magnitude `n`, a `Nat`; zero is zero with either sign.
+/// Consumes `n`.
+pub(crate) unsafe fn of_sign_magnitude(negative: bool, n: Obj) -> Obj {
+    if is_scalar(n) {
+        // Below 2^63: in the pointer bits again when it fits there, and one new object if not.
+        return write(Signed { negative, magnitude: magnitude_of(unbox(n) as u128) });
+    }
+    // 2^63 or more, so the integer is an object with the same limbs: this one, as in
+    // `nat_to_int`, unless the sign has to be written and something else reads the object.
+    if !negative {
+        return n;
+    }
+    if crate::object::is_exclusive(n) {
+        crate::nat::set_negative(n);
+        return n;
+    }
+    let result = alloc_big(big_parts(n).1, true);
+    dec(n);
+    result
+}
+
+/// Whether an integer is below zero.
+pub(crate) unsafe fn is_negative(a: Obj) -> bool {
+    match small(a) {
+        Some(value) => value < 0,
+        None => big_parts(a).0,
+    }
+}
+
+/// The magnitude of an integer as a borrower reads it, in the form of `nat::lend_limbs`.
+pub(crate) unsafe fn lend_magnitude<'a>(a: Obj) -> (u64, &'a [u64]) {
+    match small(a) {
+        Some(value) => (value.unsigned_abs(), &[]),
+        None => (0, big_parts(a).1),
+    }
+}
+
 /// Feeds the sign and the limbs of an `Int` to a hasher: equal for equal numbers.
 pub(crate) unsafe fn hash<H: std::hash::Hasher>(a: Obj, state: &mut H) {
     use std::hash::Hash;

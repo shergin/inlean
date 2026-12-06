@@ -157,9 +157,78 @@ impl Nat {
         Nat(nat::of_limbs(limbs))
     }
 
+    /// The number with the 64-bit limbs an iterator gives, least significant first: for a
+    /// library that hands out its limbs one at a time. Up to 512 bits are gathered on the
+    /// stack.
+    ///
+    /// ```
+    /// use inlean_runtime::Nat;
+    /// assert_eq!(Nat::from_limbs_iter([0, 1]), Nat::from(1u128 << 64));
+    /// ```
+    pub fn from_limbs_iter(limbs: impl IntoIterator<Item = u64>) -> Nat {
+        Nat(nat::of_limb_iter(limbs.into_iter()))
+    }
+
     /// The 64-bit limbs of the number, least significant first, without leading zeros.
     pub fn to_limbs(&self) -> Vec<u64> {
         unsafe { nat::with_limbs(self.0, <[u64]>::to_vec) }
+    }
+
+    /// The 64-bit limbs of the number, least significant first and without leading zeros,
+    /// borrowed: a slice of `u64`, with nothing copied or allocated.
+    ///
+    /// ```
+    /// use inlean_runtime::Nat;
+    /// let n = Nat::from(1u128 << 64);
+    /// assert_eq!(*n.limbs(), [0, 1]);
+    /// assert!(Nat::from(0u8).limbs().is_empty());
+    /// ```
+    pub fn limbs(&self) -> Limbs<'_> {
+        let (small, big) = unsafe { nat::lend_limbs(self.0) };
+        Limbs { small, big }
+    }
+}
+
+/// The 64-bit limbs of a number, least significant first and without leading zeros, as
+/// [`Nat::limbs`] and [`Int::magnitude`] lend them. It is a slice of `u64`; zero has no
+/// limbs.
+///
+/// ```
+/// use inlean_runtime::Nat;
+/// let n = Nat::from(u64::MAX);
+/// let limbs = n.limbs();
+/// assert_eq!(limbs.len(), 1);
+/// assert_eq!(limbs.iter().sum::<u64>(), u64::MAX);
+/// ```
+#[derive(Clone, Copy)]
+pub struct Limbs<'a> {
+    /// A number kept in the pointer bits, which has no limbs in memory to borrow. Zero when
+    /// `big` has the limbs.
+    small: u64,
+    /// The limbs of a number that is an object. Empty when `small` has the number.
+    big: &'a [u64],
+}
+
+impl std::ops::Deref for Limbs<'_> {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        match self.small {
+            0 => self.big,
+            _ => std::slice::from_ref(&self.small),
+        }
+    }
+}
+
+impl AsRef<[u64]> for Limbs<'_> {
+    fn as_ref(&self) -> &[u64] {
+        self
+    }
+}
+
+impl fmt::Debug for Limbs<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
     }
 }
 
@@ -351,6 +420,40 @@ impl From<i128> for Int {
 impl From<Nat> for Int {
     fn from(value: Nat) -> Int {
         Int(unsafe { crate::int::nat_to_int(value.into_raw()) })
+    }
+}
+
+impl Int {
+    /// The integer with a sign and a magnitude: `-magnitude` when `negative`, and
+    /// `magnitude` otherwise. Zero is zero with either sign. The magnitude is given up, so
+    /// that a large one becomes the integer without a copy.
+    ///
+    /// ```
+    /// use inlean_runtime::{Int, Nat};
+    /// assert_eq!(Int::from_parts(true, Nat::from(7u8)), Int::from(-7));
+    /// assert_eq!(Int::from_parts(true, Nat::from(0u8)), Int::from(0));
+    /// ```
+    pub fn from_parts(negative: bool, magnitude: Nat) -> Int {
+        Int(unsafe { crate::int::of_sign_magnitude(negative, magnitude.into_raw()) })
+    }
+
+    /// Whether the integer is below zero.
+    pub fn is_negative(&self) -> bool {
+        unsafe { crate::int::is_negative(self.0) }
+    }
+
+    /// The 64-bit limbs of the integer's absolute value, least significant first and without
+    /// leading zeros, borrowed like [`Nat::limbs`].
+    ///
+    /// ```
+    /// use inlean_runtime::Int;
+    /// let n = Int::from(-(1i128 << 64));
+    /// assert!(n.is_negative());
+    /// assert_eq!(*n.magnitude(), [0, 1]);
+    /// ```
+    pub fn magnitude(&self) -> Limbs<'_> {
+        let (small, big) = unsafe { crate::int::lend_magnitude(self.0) };
+        Limbs { small, big }
     }
 }
 
