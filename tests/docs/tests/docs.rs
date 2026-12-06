@@ -37,7 +37,7 @@ const DOCUMENTS: &[Document] = &[
     ("README.md", &[
         Whole(example!("readme_midpoint")),
         Whole(example!("readme_order_total")),
-        Whole(example!("collections_total")), // the first example of collections.md
+        Whole(example!("readme_collections")),
         Whole(example!("readme_quote")),
     ]),
     ("docs/guide/collections.md", &[
