@@ -237,7 +237,10 @@ A Rust type of the crate takes part in a block at one of three levels, each name
 | [foreign](https://github.com/shergin/inlean/blob/main/docs/guide/foreign-types.md) | carries it unconverted; Rust functions operate on it, and proofs use a Lean type of the block as its model | that each of those functions matches its model |
 
 [Choosing a level](https://github.com/shergin/inlean/blob/main/docs/guide/choosing-a-level.md)
-compares them, and compares the collections of `import Inlean` with Lean's own.
+compares them, and compares the collections of `import Inlean` with Lean's own. The crate
+`inlean-numeric` has primitive types for `num-bigint` and `ruint`, so that `Nat`, `Int` and
+`BitVec` can be their `BigUint`, `BigInt` and `Uint` ([big-integer
+libraries](https://github.com/shergin/inlean/blob/main/docs/guide/numeric.md)).
 
 ## How it works
 
@@ -333,6 +336,7 @@ what else is missing.
   [writing a block](https://github.com/shergin/inlean/blob/main/docs/guide/blocks.md),
   [types at the boundary](https://github.com/shergin/inlean/blob/main/docs/guide/types.md),
   [your own types](https://github.com/shergin/inlean/blob/main/docs/guide/primitive-types.md),
+  [big-integer libraries](https://github.com/shergin/inlean/blob/main/docs/guide/numeric.md),
   [opaque types](https://github.com/shergin/inlean/blob/main/docs/guide/opaque-types.md),
   [Rust functions in a block](https://github.com/shergin/inlean/blob/main/docs/guide/rust-functions.md),
   [foreign types](https://github.com/shergin/inlean/blob/main/docs/guide/foreign-types.md),

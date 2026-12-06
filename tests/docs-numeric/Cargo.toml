@@ -1,0 +1,20 @@
+[package]
+name = "inlean-docs-numeric"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# The Rust examples of docs/guide/numeric.md and crates/inlean-numeric/README.md, one binary each
+# in `src/bin/`, checked as `tests/docs` checks the other documents and with the same code. The
+# tables are the documents' `toml` blocks. They make `Nat`, `Int` and `BitVec 256` a library's
+# types for the whole crate, which the examples of `tests/docs` must not see.
+
+[package.metadata.inlean.types]
+"Nat" = "::inlean_numeric::num_bigint_04::BigUint"
+"Int" = "::inlean_numeric::num_bigint_04::BigInt"
+"BitVec 256" = "::inlean_numeric::ruint_1::U256"
+
+[dependencies]
+inlean = { path = "../../crates/inlean" }
+inlean-numeric = { path = "../../crates/inlean-numeric", features = ["num-bigint-04", "ruint-1"] }

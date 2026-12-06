@@ -8,6 +8,8 @@ How to use inlean, one subject per page. The [README](../../README.md) is the ov
   becomes, and when a value is moved or copied.
 - [Your own types](primitive-types.md): how a Rust type of the crate's choosing, such as a
   256-bit integer, stands for a Lean type.
+- [Big-integer libraries](numeric.md): how `inlean-numeric` makes `Nat`, `Int` and `BitVec` the
+  types of `num-bigint` or `ruint`, and what it converts.
 - [Opaque types](opaque-types.md): how Lean code carries a Rust value that it never looks
   inside, such as a handle or an `Arc`.
 - [Rust functions in a block](rust-functions.md): how a Lean declaration runs as a Rust function

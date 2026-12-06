@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Nat::limbs` and `Int::magnitude` lend the 64-bit limbs of a number, least significant first
+  and without leading zeros, as an `inlean::Limbs`, which derefs to `[u64]`; nothing is copied
+  or allocated. `Nat::from_limbs_iter` makes a number from an iterator of limbs, gathering up
+  to 512 bits on the stack. `Int::from_parts` makes an integer from a sign and a `Nat`, and
+  `Int::is_negative` gives the sign. An `Int` beyond `i128` no longer has to go through
+  decimal digits. See [Nat and Int](docs/guide/types.md#nat-and-int).
+- `inlean-numeric`, a crate of primitive types for big-integer libraries: with the feature
+  `num-bigint-04` or `num-bigint-05`, `Nat` and `Int` can be `num-bigint`'s `BigUint` and
+  `BigInt`; with `ruint-1`, `BitVec w` can be `ruint`'s `Uint<w, w/64>`. A crate names the
+  markers under `[package.metadata.inlean.types]`. The crate is released with `inlean`, at the
+  same version. See [big-integer libraries](docs/guide/numeric.md).
+- CI builds `inlean-numeric` with no features, with each feature alone and with all of them,
+  and runs its tests and the examples of its documents.
+
 ## 0.2.0 - 2026-12-05
 
 ### Added

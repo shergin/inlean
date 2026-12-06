@@ -20,40 +20,20 @@
 //! and ends in a comment, `println!("{}", x); // 15`, states a line of output. The program must
 //! print those lines, in that order, with any other lines between them. A comment on any other
 //! line is a remark.
+//!
+//! A document whose examples need tables of their own in `Cargo.toml`, such as a library's type
+//! for `Nat`, is checked by another crate in the same way, through the shared `harness` module:
+//! it is listed in `ELSEWHERE` here and in `DOCUMENTS` there. `tests/docs-numeric` checks the
+//! pages about `inlean-numeric`.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+mod harness;
 
-/// A binary of this crate, and its executable.
-#[derive(Clone, Copy)]
-struct Example {
-    name: &'static str,
-    exe: &'static str,
-}
+use std::path::Path;
 
-macro_rules! example {
-    ($name:literal) => {
-        Example { name: $name, exe: env!(concat!("CARGO_BIN_EXE_", $name)) }
-    };
-}
-
-/// What becomes of a `rust` or `lean` block of a document.
-enum Block {
-    /// `src/bin/<name>.rs` is the block.
-    Whole(Example),
-    /// `src/bin/<name>.rs` contains the block.
-    Part(Example),
-    /// The block is not compiled, for the reason given. Every block is compiled today.
-    #[allow(dead_code)]
-    Fragment(&'static str),
-}
-
-use Block::*;
+use harness::{example, fenced_blocks, read, Block::*, Document, Fenced};
 
 /// The `rust` and `lean` blocks of each document that has any, in order.
-const DOCUMENTS: &[(&str, &[Block])] = &[
+const DOCUMENTS: &[Document] = &[
     ("README.md", &[
         Whole(example!("readme_midpoint")),
         Whole(example!("readme_order_total")),
@@ -121,249 +101,44 @@ const ERRORS: &[Error] = &[
     },
 ];
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+/// The documents another crate checks, with the crate.
+const ELSEWHERE: &[(&str, &str)] = &[("docs/guide/numeric.md", "tests/docs-numeric")];
 
-fn read(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-/// A fenced block of a document: its language, the line of its opening fence, and its text,
-/// without the indentation of the fence.
-struct Fenced {
-    lang: String,
-    line: usize,
-    text: String,
-}
-
-fn fenced_blocks(doc: &str) -> Vec<Fenced> {
-    let mut blocks = Vec::new();
-    let mut open: Option<(Fenced, usize)> = None;
-    for (i, line) in read(&root().join(doc)).lines().enumerate() {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
-        match &mut open {
-            None if trimmed.starts_with("```") => {
-                let lang = trimmed[3..].trim().to_owned();
-                open = Some((Fenced { lang, line: i + 1, text: String::new() }, indent));
-            }
-            None => {}
-            Some(_) if trimmed == "```" => blocks.push(open.take().unwrap().0),
-            Some((block, indent)) => {
-                block.text.push_str(line.get(*indent..).unwrap_or(""));
-                block.text.push('\n');
-            }
-        }
-    }
-    assert!(open.is_none(), "{doc}: a fenced block is not closed");
-    blocks
-}
-
-/// README.md and every page of the guide.
-fn documents() -> Vec<String> {
-    let mut docs = vec!["README.md".to_owned()];
-    let guide = root().join("docs/guide");
-    let mut pages: Vec<String> = fs::read_dir(&guide)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".md"))
-        .map(|name| format!("docs/guide/{name}"))
-        .collect();
-    pages.sort();
-    docs.extend(pages);
+/// The documents this crate checks: README.md and the guide, but those of `ELSEWHERE`.
+fn checked() -> Vec<String> {
+    let mut docs = harness::documents();
+    docs.retain(|doc| !ELSEWHERE.iter().any(|(d, _)| d == doc));
     docs
-}
-
-fn source(example: &Example) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin").join(format!("{}.rs", example.name))
-}
-
-/// The first line at which two texts differ, for a message.
-fn first_difference(doc: &str, file: &str) -> String {
-    let (mut a, mut b) = (doc.lines(), file.lines());
-    for n in 1.. {
-        match (a.next(), b.next()) {
-            (Some(x), Some(y)) if x == y => continue,
-            (None, None) => return "they differ only in line endings".to_owned(),
-            (x, y) => {
-                let show = |l: Option<&str>| l.map_or("(no line)".to_owned(), |l| format!("`{l}`"));
-                return format!("line {n} of the block is {}, of the file {}", show(x), show(y));
-            }
-        }
-    }
-    unreachable!()
 }
 
 #[test]
 fn every_block_is_compiled_or_listed() {
-    let mut errors = Vec::new();
-    let mut used = BTreeSet::new();
-    let docs = documents();
-    for (doc, _) in DOCUMENTS {
-        if !docs.iter().any(|d| d == doc) {
-            errors.push(format!("{doc} is listed in DOCUMENTS but does not exist"));
-        }
-    }
-    for doc in &docs {
-        let blocks: Vec<Fenced> = fenced_blocks(doc)
-            .into_iter()
-            .filter(|b| b.lang == "rust" || b.lang == "lean")
-            .collect();
-        let listed = DOCUMENTS.iter().find(|(d, _)| d == doc).map_or(&[][..], |(_, l)| *l);
-        if blocks.len() != listed.len() {
-            let lines: Vec<String> =
-                blocks.iter().map(|b| format!("{} at line {}", b.lang, b.line)).collect();
-            errors.push(format!(
-                "{doc} has {} `rust` and `lean` blocks ({}), and DOCUMENTS in \
-                 tests/docs/tests/docs.rs lists {}: add each new block to the list, in the order \
-                 of the document, and its program to tests/docs/src/bin/",
-                blocks.len(),
-                lines.join(", "),
-                listed.len(),
-            ));
-            continue;
-        }
-        for (n, (block, entry)) in blocks.iter().zip(listed).enumerate() {
-            let what = format!("{doc}, {} block {} (line {})", block.lang, n + 1, block.line);
-            let (example, whole) = match entry {
-                Whole(example) => (example, true),
-                Part(example) => (example, false),
-                Fragment(_) => continue,
-            };
-            used.insert(example.name);
-            let path = source(example);
-            let file = read(&path);
-            let same = if whole { file == block.text } else { file.contains(&block.text) };
-            if !same {
-                let detail = if whole {
-                    first_difference(&block.text, &file)
-                } else {
-                    "the file does not contain the block".to_owned()
-                };
-                errors.push(format!(
-                    "{what} is not what tests/docs/src/bin/{}.rs compiles: {detail}. Copy the \
-                     block into the file, or correct the document",
-                    example.name,
-                ));
-            }
-        }
-    }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin");
-    for entry in fs::read_dir(dir).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        let name = name.trim_end_matches(".rs");
-        if !used.contains(name) {
-            errors.push(format!("tests/docs/src/bin/{name}.rs is in no list of DOCUMENTS"));
-        }
-    }
-    assert!(errors.is_empty(), "\n{}\n", errors.join("\n\n"));
-}
-
-/// The comment at the end of a line, outside string literals.
-fn trailing_comment(line: &str) -> Option<&str> {
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, c) in line.char_indices() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' if in_string => escaped = true,
-            '"' => in_string = !in_string,
-            '/' if !in_string && line[i..].starts_with("//") => return Some(line[i + 2..].trim()),
-            _ => {}
-        }
-    }
-    None
+    harness::every_block_is_compiled_or_listed(DOCUMENTS, &checked());
 }
 
 #[test]
 fn examples_print_what_the_documents_say() {
-    let mut errors = Vec::new();
-    let mut run = BTreeSet::new();
-    for (doc, blocks) in DOCUMENTS {
-        for block in *blocks {
-            let (Whole(example) | Part(example)) = block else { continue };
-            if !run.insert(example.name) {
-                continue;
-            }
-            let output = Command::new(example.exe).output().unwrap();
-            let stdout = String::from_utf8(output.stdout).unwrap();
-            if !output.status.success() {
-                errors.push(format!(
-                    "{doc}: tests/docs/src/bin/{}.rs failed, {}:\n{}{}",
-                    example.name,
-                    output.status,
-                    stdout,
-                    String::from_utf8_lossy(&output.stderr),
-                ));
-                continue;
-            }
-            let file = read(&source(example));
-            let stated =
-                file.lines().filter(|l| l.contains("println!(")).filter_map(trailing_comment);
-            let mut printed = stdout.lines();
-            for line in stated {
-                if !printed.any(|p| p == line) {
-                    errors.push(format!(
-                        "{doc}: tests/docs/src/bin/{}.rs does not print `{line}` where its comment \
-                         says so. It printed:\n{stdout}",
-                        example.name,
-                    ));
-                    break;
-                }
-            }
-        }
-    }
-    assert!(errors.is_empty(), "\n{}\n", errors.join("\n\n"));
-}
-
-/// The entries of the tables under `[package.metadata.inlean]` in a TOML text, as
-/// (table, key, value).
-fn inlean_entries(toml: &str) -> Vec<(String, String, String)> {
-    let mut table = String::new();
-    let mut entries = Vec::new();
-    for line in toml.lines().map(str::trim) {
-        if line.starts_with('[') {
-            table = line.trim_matches(|c| c == '[' || c == ']').to_owned();
-        } else if table.starts_with("package.metadata.inlean")
-            && line.contains('=')
-            && !line.starts_with('#')
-        {
-            let (key, value) = line.split_once('=').unwrap();
-            entries.push((table.clone(), key.trim().to_owned(), value.trim().to_owned()));
-        }
-    }
-    entries
+    harness::examples_print_what_the_documents_say(DOCUMENTS);
 }
 
 #[test]
 fn toml_entries_are_in_cargo_toml() {
-    let manifest = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
-    let present: BTreeSet<_> = inlean_entries(&manifest).into_iter().collect();
+    harness::toml_entries_are_in_cargo_toml(&checked());
+}
+
+/// A document left to another crate is one that crate lists.
+#[test]
+fn documents_elsewhere_are_checked_there() {
     let mut errors = Vec::new();
-    // The key of each entry, with the value and the document it was first seen with.
-    let mut bound: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
-    for doc in documents() {
-        for block in fenced_blocks(&doc).into_iter().filter(|b| b.lang == "toml") {
-            for (table, key, value) in inlean_entries(&block.text) {
-                let seen = bound
-                    .entry((table.clone(), key.clone()))
-                    .or_insert((value.clone(), doc.clone()));
-                if seen.0 != value {
-                    errors.push(format!(
-                        "{doc} binds {key} under [{table}] to {value}, {} to {}: one crate has \
-                         one set of tables, so the two examples need crates of their own",
-                        seen.1, seen.0,
-                    ));
-                }
-                if !present.contains(&(table.clone(), key.clone(), value.clone())) {
-                    errors.push(format!(
-                        "{doc}, toml block at line {}: `{key} = {value}` under [{table}] is not in \
-                         tests/docs/Cargo.toml",
-                        block.line,
-                    ));
-                }
-            }
+    for (doc, krate) in ELSEWHERE {
+        if !harness::root().join(doc).exists() {
+            errors.push(format!("{doc} is listed in ELSEWHERE but does not exist"));
+        }
+        let tests = read(&harness::root().join(krate).join("tests/docs.rs"));
+        if !tests.contains(&format!("\"{doc}\"")) {
+            errors.push(format!(
+                "{doc} is left to {krate}, and {krate}/tests/docs.rs does not list it"
+            ));
         }
     }
     assert!(errors.is_empty(), "\n{}\n", errors.join("\n\n"));

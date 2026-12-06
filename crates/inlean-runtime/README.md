@@ -10,8 +10,8 @@ the operations of `Vec`, `VecDeque`, `HashMap` and `HashSet` in a block.
 
 This crate is an implementation detail of inlean. Its API follows Lean's runtime, not Rust
 conventions, and changes with the pinned Lean release: depend on `inlean`, which re-exports
-the types user code needs (`Generic`, `Int`, `Nat`, `ParseIntError`, `ParseNatError`, `Pass`,
-`Primitive`, `TooLarge`). See the
+the types user code needs (`Generic`, `Int`, `Limbs`, `Nat`, `ParseIntError`, `ParseNatError`,
+`Pass`, `Primitive`, `TooLarge`). See the
 [guide](https://github.com/shergin/inlean/blob/main/docs/guide/README.md).
 
 ## License
