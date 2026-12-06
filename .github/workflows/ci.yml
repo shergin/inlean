@@ -126,15 +126,32 @@ jobs:
       # are known.
       - name: Package
         if: ${{ !cancelled() && matrix.os == 'macos-26' && matrix.rust == 'stable' }}
-        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-foreign --exclude inlean-collections --exclude inlean-bench --exclude inlean-docs
+        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-foreign --exclude inlean-collections --exclude inlean-numeric-tests --exclude inlean-bench --exclude inlean-docs --exclude inlean-docs-numeric
 
       # As docs.rs builds them: DOCS_RS forbids downloading Lean, and a warning is an error.
+      # `inlean-numeric` is built with all its features, as its `[package.metadata.docs.rs]`
+      # asks; the other crates have none.
       - name: Build the docs
         if: ${{ !cancelled() && matrix.os == 'macos-26' && matrix.rust == 'stable' }}
         env:
           DOCS_RS: "1"
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps -p inlean -p inlean-macros -p inlean-codegen -p inlean-runtime
+        run: cargo doc --no-deps --all-features -p inlean -p inlean-macros -p inlean-codegen -p inlean-runtime -p inlean-numeric
+
+      # Each feature of `inlean-numeric` adds a module of its own, and a user turns on one or
+      # some of them. In the workspace the features of a crate are unified across its members,
+      # so the steps above build it only with the features some member asks for; here it is
+      # tested with all of them and built with none and with each alone, which catches code
+      # that one feature needs and only another one brings. The features do not depend on the
+      # machine, so this runs once per workflow.
+      - name: Test inlean-numeric by feature
+        if: ${{ !cancelled() && matrix.os == 'macos-26' && matrix.rust == 'stable' }}
+        run: |
+          cargo test -p inlean-numeric --all-features
+          cargo build -p inlean-numeric --no-default-features
+          for feature in num-bigint-04 num-bigint-05 ruint-1; do
+            cargo build -p inlean-numeric --no-default-features --features "$feature"
+          done
 
   # The runtime is unsafe by necessity: it ports Lean's reference-counted objects and keeps
   # Rust values inside them. Miri runs its tests and reports undefined behaviour and leaked
