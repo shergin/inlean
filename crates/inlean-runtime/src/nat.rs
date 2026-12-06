@@ -442,6 +442,28 @@ pub(crate) unsafe fn with_limbs<R>(a: Obj, read: impl FnOnce(&[u64]) -> R) -> R 
     read(limbs(a, &mut scratch))
 }
 
+/// A number as a borrower reads it: the value of a number in the pointer bits, which has no
+/// limbs in memory, or the limbs of an object. The other of the two is zero or empty.
+pub(crate) unsafe fn lend_limbs<'a>(a: Obj) -> (u64, &'a [u64]) {
+    if is_scalar(a) {
+        (unbox(a) as u64, &[])
+    } else {
+        (0, big_parts(a).1)
+    }
+}
+
+/// The number with the limbs an iterator gives, least significant first. Up to 512 bits are
+/// gathered on the stack, so only the number itself is allocated.
+pub(crate) fn of_limb_iter(limbs: impl Iterator<Item = u64>) -> Obj {
+    from_limbs(&limbs.collect::<bignum::Limbs>())
+}
+
+/// Makes a big number negative in place. The caller owns the only reference to `o`, which
+/// becomes an `Int`.
+pub(crate) unsafe fn set_negative(o: Obj) {
+    (*o.header().cast::<Big>()).negative = true;
+}
+
 pub(crate) const OPS: &[&str] = &[
     "usize_to_nat", "uint64_to_nat", "uint8_to_nat", "uint16_to_nat", "uint32_to_nat",
     "uint8_of_nat", "uint16_of_nat", "uint32_of_nat", "uint64_of_nat", "usize_of_nat",

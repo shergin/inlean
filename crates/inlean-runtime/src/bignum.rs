@@ -120,7 +120,13 @@ impl From<&[u64]> for Limbs {
 
 impl FromIterator<u64> for Limbs {
     fn from_iter<I: IntoIterator<Item = u64>>(limbs: I) -> Limbs {
+        let limbs = limbs.into_iter();
         let mut out = Limbs::new();
+        // An iterator that says it is long gets its room at once.
+        let expected = limbs.size_hint().0;
+        if expected > INLINE {
+            out.spill(expected);
+        }
         for limb in limbs {
             out.push(limb);
         }

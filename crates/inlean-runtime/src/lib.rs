@@ -27,7 +27,7 @@ mod types;
 
 pub use object::*;
 pub use codec::{Codec, Pass, Primitive, Repr, Value};
-pub use types::{Generic, Int, Nat, ParseIntError, ParseNatError, TooLarge};
+pub use types::{Generic, Int, Limbs, Nat, ParseIntError, ParseNatError, TooLarge};
 
 /// Resolves the name of a function of Lean's C runtime, such as `lean_nat_add`, to the Rust
 /// path of its port relative to this crate, such as `nat::nat_add`.
