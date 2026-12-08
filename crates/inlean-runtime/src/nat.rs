@@ -4,6 +4,9 @@
 //! is a heap object holding limbs. Every function keeps that invariant, so equal numbers have
 //! equal representations. As in `lean.h`, arguments are borrowed and results are owned,
 //! except for the `_mk` conversions, which consume their argument.
+//!
+//! Nearly every number is in the pointer bits. The common operations handle that case in an
+//! inlined function and leave the rest to one that is called, whose name ends in `_big`.
 
 use crate::bignum;
 use crate::object::{box_, dec, inc, is_scalar, new_header, unbox, Header, Obj, TAG_MPZ};
@@ -111,8 +114,19 @@ fn from_limbs(mut limbs: &[u64]) -> Obj {
     }
 }
 
+#[inline]
 fn from_u64(value: u64) -> Obj {
-    from_limbs(&[value])
+    if value <= MAX_SMALL as u64 {
+        box_(value as usize)
+    } else {
+        from_u64_big(value)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn from_u64_big(value: u64) -> Obj {
+    alloc_big(&[value], false)
 }
 
 fn from_u128(value: u128) -> Obj {
@@ -125,10 +139,16 @@ unsafe fn binary(a: Obj, b: Obj, op: impl FnOnce(&[u64], &[u64]) -> bignum::Limb
     from_limbs(&op(limbs(a, &mut sa), limbs(b, &mut sb)))
 }
 
+#[inline]
 unsafe fn compare(a: Obj, b: Obj) -> Ordering {
     if is_scalar(a) && is_scalar(b) {
         return unbox(a).cmp(&unbox(b));
     }
+    compare_big(a, b)
+}
+
+#[inline(never)]
+unsafe fn compare_big(a: Obj, b: Obj) -> Ordering {
     let (mut sa, mut sb) = ([0u64; 1], [0u64; 1]);
     bignum::compare(limbs(a, &mut sa), limbs(b, &mut sb))
 }
@@ -138,26 +158,32 @@ unsafe fn small(o: Obj) -> Option<usize> {
     is_scalar(o).then(|| unbox(o))
 }
 
+#[inline]
 pub fn usize_to_nat(n: usize) -> Obj {
     from_u64(n as u64)
 }
 
+#[inline]
 pub fn unsigned_to_nat(n: u32) -> Obj {
     from_u64(n as u64)
 }
 
+#[inline]
 pub fn uint64_to_nat(n: u64) -> Obj {
     from_u64(n)
 }
 
+#[inline]
 pub fn uint8_to_nat(n: u8) -> Obj {
     box_(n as usize)
 }
 
+#[inline]
 pub fn uint16_to_nat(n: u16) -> Obj {
     box_(n as usize)
 }
 
+#[inline]
 pub fn uint32_to_nat(n: u32) -> Obj {
     from_u64(n as u64)
 }
@@ -168,19 +194,25 @@ pub fn cstr_to_nat(digits: &str) -> Obj {
 }
 
 /// The lowest 64 bits of a number.
+#[inline]
 unsafe fn low_bits(o: Obj) -> u64 {
-    let mut scratch = [0u64; 1];
-    limbs(o, &mut scratch).first().copied().unwrap_or(0)
+    if is_scalar(o) {
+        unbox(o) as u64
+    } else {
+        big_parts(o).1.first().copied().unwrap_or(0)
+    }
 }
 
 macro_rules! of_nat {
     ($($name:ident $mk:ident $ty:ty),*) => {$(
         /// The number modulo the width of the result.
+        #[inline]
         pub unsafe fn $name(a: Obj) -> $ty {
             low_bits(a) as $ty
         }
 
         /// Like the function without `_mk`, but consumes the argument.
+        #[inline]
         pub unsafe fn $mk(a: Obj) -> $ty {
             let result = low_bits(a) as $ty;
             dec(a);
@@ -197,54 +229,84 @@ of_nat!(
     usize_of_nat usize_of_nat_mk usize
 );
 
+#[inline]
 pub unsafe fn int8_of_nat(a: Obj) -> u8 {
     low_bits(a) as u8
 }
 
+#[inline]
 pub unsafe fn int16_of_nat(a: Obj) -> u16 {
     low_bits(a) as u16
 }
 
+#[inline]
 pub unsafe fn int32_of_nat(a: Obj) -> u32 {
     low_bits(a) as u32
 }
 
+#[inline]
 pub unsafe fn int64_of_nat(a: Obj) -> u64 {
     low_bits(a)
 }
 
+#[inline]
 pub unsafe fn isize_of_nat(a: Obj) -> usize {
     low_bits(a) as usize
 }
 
+#[inline]
 pub unsafe fn nat_succ(a: Obj) -> Obj {
     nat_add(a, box_(1))
 }
 
+#[inline]
 pub unsafe fn nat_add(a: Obj, b: Obj) -> Obj {
     if is_scalar(a) && is_scalar(b) {
         // Each is below 2^63, so the sum fits a word.
         return from_u64(unbox(a) as u64 + unbox(b) as u64);
     }
+    nat_add_big(a, b)
+}
+
+#[inline(never)]
+unsafe fn nat_add_big(a: Obj, b: Obj) -> Obj {
     binary(a, b, bignum::add)
 }
 
 /// Truncated subtraction: zero when `b` is larger.
+#[inline]
 pub unsafe fn nat_sub(a: Obj, b: Obj) -> Obj {
     if is_scalar(a) && is_scalar(b) {
         return box_(unbox(a).saturating_sub(unbox(b)));
     }
+    nat_sub_big(a, b)
+}
+
+#[inline(never)]
+unsafe fn nat_sub_big(a: Obj, b: Obj) -> Obj {
     if compare(a, b) == Ordering::Less {
         return box_(0);
     }
     binary(a, b, bignum::sub)
 }
 
+#[inline]
 pub unsafe fn nat_pred(a: Obj) -> Obj {
     nat_sub(a, box_(1))
 }
 
+#[inline]
 pub unsafe fn nat_mul(a: Obj, b: Obj) -> Obj {
+    if is_scalar(a) && is_scalar(b) {
+        if let Some(product) = unbox(a).checked_mul(unbox(b)) {
+            return from_u64(product as u64);
+        }
+    }
+    nat_mul_big(a, b)
+}
+
+#[inline(never)]
+unsafe fn nat_mul_big(a: Obj, b: Obj) -> Obj {
     if is_scalar(a) && is_scalar(b) {
         return from_u128(unbox(a) as u128 * unbox(b) as u128);
     }
@@ -252,10 +314,16 @@ pub unsafe fn nat_mul(a: Obj, b: Obj) -> Obj {
 }
 
 /// Division rounding down; zero when the divisor is zero.
+#[inline]
 pub unsafe fn nat_div(a: Obj, b: Obj) -> Obj {
     if is_scalar(a) && is_scalar(b) {
         return box_(unbox(a).checked_div(unbox(b)).unwrap_or(0));
     }
+    nat_div_big(a, b)
+}
+
+#[inline(never)]
+unsafe fn nat_div_big(a: Obj, b: Obj) -> Obj {
     if b == box_(0) {
         return box_(0);
     }
@@ -271,10 +339,16 @@ pub unsafe fn nat_div_exact(a: Obj, b: Obj) -> Obj {
 }
 
 /// Remainder; the dividend when the divisor is zero.
+#[inline]
 pub unsafe fn nat_mod(a: Obj, b: Obj) -> Obj {
     if is_scalar(a) && is_scalar(b) {
         return box_(unbox(a).checked_rem(unbox(b)).unwrap_or(unbox(a)));
     }
+    nat_mod_big(a, b)
+}
+
+#[inline(never)]
+unsafe fn nat_mod_big(a: Obj, b: Obj) -> Obj {
     let (mut sa, mut sb) = ([0u64; 1], [0u64; 1]);
     let (x, y) = (limbs(a, &mut sa), limbs(b, &mut sb));
     // The dividend is its own remainder when the divisor is zero or larger. With a power of
@@ -294,14 +368,17 @@ pub unsafe fn nat_mod(a: Obj, b: Obj) -> Obj {
     })
 }
 
+#[inline]
 pub unsafe fn nat_dec_eq(a: Obj, b: Obj) -> u8 {
     (compare(a, b) == Ordering::Equal) as u8
 }
 
+#[inline]
 pub unsafe fn nat_dec_lt(a: Obj, b: Obj) -> u8 {
     (compare(a, b) == Ordering::Less) as u8
 }
 
+#[inline]
 pub unsafe fn nat_dec_le(a: Obj, b: Obj) -> u8 {
     (compare(a, b) != Ordering::Greater) as u8
 }
@@ -331,7 +408,16 @@ pub unsafe fn nat_shiftl(a: Obj, b: Obj) -> Obj {
     binary(a, b, |x, _| bignum::shl(x, bits))
 }
 
+#[inline]
 pub unsafe fn nat_shiftr(a: Obj, b: Obj) -> Obj {
+    if is_scalar(a) && is_scalar(b) {
+        return box_(u32::try_from(unbox(b)).ok().and_then(|bits| unbox(a).checked_shr(bits)).unwrap_or(0));
+    }
+    nat_shiftr_big(a, b)
+}
+
+#[inline(never)]
+unsafe fn nat_shiftr_big(a: Obj, b: Obj) -> Obj {
     match small(b) {
         Some(bits) => binary(a, b, |x, _| bignum::shr(x, bits)),
         // Shifting out more bits than fit in memory leaves nothing.
@@ -428,8 +514,6 @@ pub unsafe fn ordering(a: Obj, b: Obj) -> Ordering {
     compare(a, b)
 }
 
-/// The functions of this module that generated code may call, named as in `lean.h` without
-/// the `lean_` prefix.
 /// The number with these limbs, least significant first. Only a number of 2^63 or more
 /// allocates.
 pub(crate) fn of_limbs(limbs: &[u64]) -> Obj {
@@ -464,6 +548,8 @@ pub(crate) unsafe fn set_negative(o: Obj) {
     (*o.header().cast::<Big>()).negative = true;
 }
 
+/// The functions of this module that generated code may call, named as in `lean.h` without
+/// the `lean_` prefix.
 pub(crate) const OPS: &[&str] = &[
     "usize_to_nat", "uint64_to_nat", "uint8_to_nat", "uint16_to_nat", "uint32_to_nat",
     "uint8_of_nat", "uint16_of_nat", "uint32_of_nat", "uint64_of_nat", "usize_of_nat",

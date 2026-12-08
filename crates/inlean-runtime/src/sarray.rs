@@ -101,6 +101,7 @@ pub unsafe fn byte_array_into_vec(a: Obj) -> Vec<u8> {
 }
 
 /// The bytes of a `ByteArray`.
+#[inline]
 pub unsafe fn bytes<'a>(a: Obj) -> &'a [u8] {
     items::<u8>(a)
 }
@@ -143,6 +144,7 @@ pub unsafe fn byte_array_data(a: Obj) -> Obj {
     crate::array::from_vec(boxed)
 }
 
+#[inline]
 pub unsafe fn byte_array_size(a: Obj) -> Obj {
     box_(bytes(a).len())
 }
@@ -158,6 +160,7 @@ pub unsafe fn byte_array_uget(a: Obj, i: usize) -> u8 {
     bytes(a)[i]
 }
 
+#[inline]
 pub unsafe fn byte_array_fget(a: Obj, i: Obj) -> u8 {
     bytes(a)[unbox(i)]
 }

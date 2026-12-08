@@ -38,17 +38,20 @@ pub unsafe fn into_vec(a: Obj) -> Vec<Obj> {
 }
 
 /// The elements of an array.
+#[inline]
 pub unsafe fn elements<'a>(a: Obj) -> &'a [Obj] {
     held::<Vec<Obj>>(a)
 }
 
 /// The elements of an array the caller owns, for changing in place: `a` itself if nothing
 /// else refers to it, and otherwise a copy, with the reference to `a` given up.
+#[inline]
 unsafe fn exclusive<'a>(a: Obj) -> (Obj, &'a mut Vec<Obj>) {
     held_mut(a)
 }
 
 /// An index given as a `Nat`, if it is inside an array of `len` elements.
+#[inline]
 unsafe fn index(i: Obj, len: usize) -> Option<usize> {
     (is_scalar(i) && unbox(i) < len).then(|| unbox(i))
 }
@@ -58,10 +61,12 @@ fn out_of_bounds() -> ! {
     panic!("inlean: index out of bounds")
 }
 
+#[inline]
 pub unsafe fn array_size(a: Obj) -> usize {
     elements(a).len()
 }
 
+#[inline]
 pub unsafe fn array_get_size(a: Obj) -> Obj {
     box_(elements(a).len())
 }
@@ -98,25 +103,30 @@ pub unsafe fn array_to_list(a: Obj) -> Obj {
     list
 }
 
+#[inline]
 pub unsafe fn array_uget_borrowed(a: Obj, i: usize) -> Obj {
     elements(a)[i]
 }
 
+#[inline]
 pub unsafe fn array_uget(a: Obj, i: usize) -> Obj {
     let item = elements(a)[i];
     inc(item);
     item
 }
 
+#[inline]
 pub unsafe fn array_fget_borrowed(a: Obj, i: Obj) -> Obj {
     elements(a)[unbox(i)]
 }
 
+#[inline]
 pub unsafe fn array_fget(a: Obj, i: Obj) -> Obj {
     array_uget(a, unbox(i))
 }
 
 /// The element at `i`. Lean's `arr[i]!`: an index outside the array is a panic.
+#[inline]
 pub unsafe fn array_get_borrowed(_default: Obj, a: Obj, i: Obj) -> Obj {
     match index(i, elements(a).len()) {
         Some(i) => elements(a)[i],
@@ -124,23 +134,27 @@ pub unsafe fn array_get_borrowed(_default: Obj, a: Obj, i: Obj) -> Obj {
     }
 }
 
+#[inline]
 pub unsafe fn array_get(default: Obj, a: Obj, i: Obj) -> Obj {
     let item = array_get_borrowed(default, a, i);
     inc(item);
     item
 }
 
+#[inline]
 pub unsafe fn array_uset(a: Obj, i: usize, value: Obj) -> Obj {
     let (a, items) = exclusive(a);
     dec(std::mem::replace(&mut items[i], value));
     a
 }
 
+#[inline]
 pub unsafe fn array_fset(a: Obj, i: Obj, value: Obj) -> Obj {
     array_uset(a, unbox(i), value)
 }
 
 /// Lean's `arr.set! i v`: an index outside the array is a panic.
+#[inline]
 pub unsafe fn array_set(a: Obj, i: Obj, value: Obj) -> Obj {
     match index(i, elements(a).len()) {
         Some(i) => array_uset(a, i, value),
@@ -148,6 +162,7 @@ pub unsafe fn array_set(a: Obj, i: Obj, value: Obj) -> Obj {
     }
 }
 
+#[inline]
 pub unsafe fn array_push(a: Obj, value: Obj) -> Obj {
     let (a, items) = exclusive(a);
     items.push(value);
@@ -163,12 +178,14 @@ pub unsafe fn array_pop(a: Obj) -> Obj {
     a
 }
 
+#[inline]
 pub unsafe fn array_uswap(a: Obj, i: usize, j: usize) -> Obj {
     let (a, items) = exclusive(a);
     items.swap(i, j);
     a
 }
 
+#[inline]
 pub unsafe fn array_fswap(a: Obj, i: Obj, j: Obj) -> Obj {
     array_uswap(a, unbox(i), unbox(j))
 }

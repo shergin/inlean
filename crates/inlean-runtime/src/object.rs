@@ -392,6 +392,7 @@ pub(crate) unsafe fn take_held<T: Hold>(o: Obj) -> T {
 
 /// The value of an object the caller owns, for changing in place: `o` itself if nothing
 /// else refers to it, and otherwise a copy, with the reference to `o` given up.
+#[inline]
 pub(crate) unsafe fn held_mut<'a, T: Hold>(o: Obj) -> (Obj, &'a mut T) {
     let o = if is_exclusive(o) {
         o
@@ -609,6 +610,7 @@ unsafe fn ctor_fields(o: Obj) -> *mut Obj {
 
 /// A constructor object with `num_objs` object fields, `num_usize` word-sized scalar fields
 /// and `scalar_size` bytes of other scalar fields, all uninitialized.
+#[inline]
 pub unsafe fn alloc_ctor(tag: u32, num_objs: u32, num_usize: u32, scalar_size: u32) -> Obj {
     let size = HEADER + (num_objs + num_usize) as usize * WORD + scalar_size as usize;
     let size = size.next_multiple_of(WORD.max(8));
@@ -727,6 +729,7 @@ pub unsafe fn unbox_uint32(o: Obj) -> u32 {
     }
 }
 
+#[inline]
 pub unsafe fn box_uint64(value: u64) -> Obj {
     let o = alloc_ctor(0, 0, 0, 8);
     ctor_set_uint64(o, 0, 0, value);
