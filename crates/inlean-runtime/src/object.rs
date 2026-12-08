@@ -6,6 +6,10 @@
 //! lowest bit set. The functions here are the ones generated code calls, with the semantics
 //! of the functions of the same names in Lean's `lean.h`. They are `unsafe` in the same way:
 //! the caller, which is code Lean's compiler produced, owns the reference counting.
+//!
+//! In a debug build they check what an object can tell about itself: that it is an object and
+//! of the expected kind, and that a field is inside it. A mistake in generated code then panics
+//! instead of reading the wrong memory.
 
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::Cell;
@@ -60,6 +64,7 @@ pub fn box_(n: usize) -> Obj {
 
 #[inline(always)]
 pub fn unbox(o: Obj) -> usize {
+    debug_assert!(is_scalar(o), "inlean: an object where a number was expected");
     o.0.addr() >> 1
 }
 
@@ -93,13 +98,54 @@ pub(crate) fn new_header(tag: u8, other: u8, size: u16) -> Header {
 
 #[inline(always)]
 unsafe fn rc(o: Obj) -> &'static Cell<i32> {
+    debug_assert!(!is_scalar(o), "inlean: a number where an object was expected");
     &(*o.0).rc
 }
 
 /// The kind of a heap object.
 #[inline(always)]
 pub unsafe fn ptr_tag(o: Obj) -> u8 {
+    debug_assert!(!is_scalar(o), "inlean: a number where an object was expected");
     (*o.0).tag
+}
+
+/// Checks, in a debug build, that `o` is an object of the kind `tag`.
+#[inline(always)]
+pub(crate) unsafe fn check_kind(o: Obj, tag: u8) {
+    debug_assert!(ptr_tag(o) == tag, "inlean: an object of kind {} where kind {tag} was expected", ptr_tag(o));
+}
+
+/// Checks, in a debug build, that `o` is a constructor object with an object field `i`.
+#[inline(always)]
+unsafe fn check_field(o: Obj, i: u32) {
+    debug_assert!(
+        ptr_tag(o) <= MAX_CTOR_TAG && i < (*o.0).other as u32,
+        "inlean: no object field {i} in an object of kind {} with {}",
+        ptr_tag(o),
+        (*o.0).other
+    );
+}
+
+/// Checks, in a debug build, that `o` is a constructor object with `size` bytes of scalar
+/// fields at `offset` bytes after its header.
+#[inline(always)]
+unsafe fn check_scalar(o: Obj, offset: usize, size: usize) {
+    debug_assert!(
+        ptr_tag(o) <= MAX_CTOR_TAG
+            && offset >= (*o.0).other as usize * WORD
+            && HEADER + offset + size <= (*o.0).size as usize,
+        "inlean: no scalar field of {size} bytes at {offset} in an object of kind {} and {} bytes",
+        ptr_tag(o),
+        (*o.0).size
+    );
+}
+
+/// Checks, in a debug build, that `o` is an object that holds a `T`. Two external types are of
+/// one kind, and are not told apart.
+#[inline(always)]
+unsafe fn check_held<T: Hold>(o: Obj) {
+    check_kind(o, T::TAG);
+    debug_assert!((*o.0).other == T::OTHER, "inlean: an object that holds a value of another type");
 }
 
 /// The constructor index of a value of an inductive type.
@@ -373,12 +419,14 @@ pub(crate) fn hold<T: Hold>(value: T) -> Obj {
 /// The value an object holds.
 #[inline(always)]
 pub(crate) unsafe fn held<'a, T: Hold>(o: Obj) -> &'a T {
+    check_held::<T>(o);
     &(*o.0.cast::<Held<T>>()).value
 }
 
 /// The value out of an object nothing else refers to. Gives up the object, and leaves what
 /// the value refers to with the value.
 pub(crate) unsafe fn take_held<T: Hold>(o: Obj) -> T {
+    check_held::<T>(o);
     let held = o.0.cast::<Held<T>>();
     let value = std::ptr::addr_of!((*held).value).read();
     if fits_blocks::<T>() {
@@ -401,6 +449,7 @@ pub(crate) unsafe fn held_mut<'a, T: Hold>(o: Obj) -> (Obj, &'a mut T) {
         dec_ref(o);
         copy
     };
+    check_held::<T>(o);
     (o, &mut (*o.0.cast::<Held<T>>()).value)
 }
 
@@ -621,11 +670,13 @@ pub unsafe fn alloc_ctor(tag: u32, num_objs: u32, num_usize: u32, scalar_size: u
 
 #[inline(always)]
 pub unsafe fn ctor_get(o: Obj, i: u32) -> Obj {
+    check_field(o, i);
     *ctor_fields(o).add(i as usize)
 }
 
 #[inline(always)]
 pub unsafe fn ctor_set(o: Obj, i: u32, value: Obj) {
+    check_field(o, i);
     *ctor_fields(o).add(i as usize) = value;
 }
 
@@ -637,6 +688,7 @@ pub unsafe fn ctor_set_tag(o: Obj, tag: u32) {
 /// Drops field `i` of a constructor object that is about to be reused.
 #[inline(always)]
 pub unsafe fn ctor_release(o: Obj, i: u32) {
+    check_field(o, i);
     let field = ctor_fields(o).add(i as usize);
     dec(*field);
     // The object may still be freed instead of reused; the field must not be dropped twice.
@@ -673,11 +725,13 @@ pub unsafe fn reuse(memory: Obj, tag: u32, num_objs: u32, num_usize: u32, scalar
 
 #[inline(always)]
 pub unsafe fn ctor_get_usize(o: Obj, slot: u32) -> usize {
+    check_scalar(o, slot as usize * WORD, WORD);
     ctor_fields(o).add(slot as usize).cast::<usize>().read()
 }
 
 #[inline(always)]
 pub unsafe fn ctor_set_usize(o: Obj, slot: u32, value: usize) {
+    check_scalar(o, slot as usize * WORD, WORD);
     ctor_fields(o).add(slot as usize).cast::<usize>().write(value);
 }
 
@@ -686,12 +740,14 @@ macro_rules! ctor_scalars {
         /// Reads the scalar `offset` bytes after the first `slots` word-sized fields.
         #[inline(always)]
         pub unsafe fn $get(o: Obj, slots: u32, offset: u32) -> $ty {
+            check_scalar(o, slots as usize * WORD + offset as usize, size_of::<$ty>());
             ctor_fields(o).cast::<u8>().add(slots as usize * WORD + offset as usize).cast::<$ty>().read_unaligned()
         }
 
         /// Writes the scalar `offset` bytes after the first `slots` word-sized fields.
         #[inline(always)]
         pub unsafe fn $set(o: Obj, slots: u32, offset: u32, value: $ty) {
+            check_scalar(o, slots as usize * WORD + offset as usize, size_of::<$ty>());
             ctor_fields(o).cast::<u8>().add(slots as usize * WORD + offset as usize).cast::<$ty>().write_unaligned(value);
         }
     )*};
@@ -809,6 +865,8 @@ pub unsafe fn alloc_closure(function: *const (), arity: u32, num_fixed: u32) -> 
 
 #[inline(always)]
 pub unsafe fn closure_set(o: Obj, i: u32, value: Obj) {
+    check_kind(o, TAG_CLOSURE);
+    debug_assert!(i < (*o.0.cast::<Closure>()).num_fixed as u32, "inlean: no argument {i} in a closure");
     *closure_args(o).add(i as usize) = value;
 }
 
@@ -858,6 +916,7 @@ unsafe fn call(function: *const (), args: &[Obj]) -> Obj {
 /// With fewer arguments than the function still needs, the result is a new closure. With
 /// more, the function's result is applied to the rest.
 pub unsafe fn apply(f: Obj, args: &[Obj]) -> Obj {
+    check_kind(f, TAG_CLOSURE);
     let closure = f.0.cast::<Closure>();
     let (function, arity, fixed) = ((*closure).function, (*closure).arity as usize, (*closure).num_fixed as usize);
     let stored = std::slice::from_raw_parts(closure_args(f), fixed);

@@ -36,6 +36,7 @@ pub(crate) fn alloc_big(limbs: &[u64], negative: bool) -> Obj {
 
 /// The sign and the limbs of a big-number object.
 pub(crate) unsafe fn big_parts<'a>(o: Obj) -> (bool, &'a [u64]) {
+    crate::object::check_kind(o, TAG_MPZ);
     let big = o.header().cast::<Big>();
     ((*big).negative, std::slice::from_raw_parts(big.add(1).cast::<u64>(), (*big).len))
 }
