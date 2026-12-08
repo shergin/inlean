@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The runtime's common operations are inlined into generated code. On an Apple M1 Pro, a loop
+  that sums an array of structures went from 12.3 to 1.7 ns per element, and `Array.qsort` of
+  10,000 numbers from 255 to 94 ns per element.
+- Debug builds check object kinds and field bounds in the runtime: a mistake in generated code
+  panics instead of reading the wrong memory.
+
+### Fixed
+
+- `Array.replicate` of a heap value with more than 2^32 copies could free the value more than
+  once. A reference count that overflows now stops, and the object is never freed.
+
 ## 0.2.1
 
 ### Added
