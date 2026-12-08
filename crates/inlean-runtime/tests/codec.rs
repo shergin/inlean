@@ -19,11 +19,15 @@ fn balanced<T>(f: impl FnOnce() -> T) -> T {
 fn scalar_round_trip<R: Repr + PartialEq + std::fmt::Debug>(value: R, allocates: bool) {
     let start = live_objects();
     let object = value.into_object();
-    assert_eq!(live_objects() - start, allocates as isize, "{value:?}");
+    if cfg!(debug_assertions) {
+        assert_eq!(live_objects() - start, allocates as isize, "{value:?}");
+    }
     assert_eq!(is_scalar(object), !allocates, "{value:?}");
     let shared = unsafe { R::share(object) };
     assert_eq!(shared, value);
-    assert_eq!(live_objects() - start, allocates as isize, "share gave the object up");
+    if cfg!(debug_assertions) {
+        assert_eq!(live_objects() - start, allocates as isize, "share gave the object up");
+    }
     let taken = unsafe { R::take(object) };
     assert_eq!(taken, value);
     assert_eq!(live_objects(), start, "take kept the object");
@@ -81,7 +85,9 @@ fn an_object_representation_counts_its_references() {
 fn a_value_releases_its_reference_when_dropped() {
     let start = live_objects();
     let value = codec::String::into_lean("dropped".to_owned());
-    assert_eq!(live_objects(), start + 1);
+    if cfg!(debug_assertions) {
+        assert_eq!(live_objects(), start + 1);
+    }
     drop(value);
     assert_eq!(live_objects(), start);
 
@@ -93,7 +99,9 @@ fn a_value_releases_its_reference_when_dropped() {
     drop(other);
     assert!(unsafe { is_exclusive(raw) });
     let raw = value.into_raw();
-    assert!(live_objects() > start);
+    if cfg!(debug_assertions) {
+        assert!(live_objects() > start);
+    }
     unsafe { dec(raw) };
     assert_eq!(live_objects(), start);
 

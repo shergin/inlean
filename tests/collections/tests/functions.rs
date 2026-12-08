@@ -342,8 +342,11 @@ fn a_function_that_panics() {
     ];
     // The fold's step held the accumulator, a `UInt64` that a closure takes as an object, and
     // the map's step held the key it was given and did not use: each is one object that the
-    // unwinding skipped. The other steps had given everything they held to `boom`.
-    assert_eq!(lost, [0, 0, 1, 1, 0]);
+    // unwinding skipped. The other steps had given everything they held to `boom`. Objects are
+    // only counted in debug builds.
+    if cfg!(debug_assertions) {
+        assert_eq!(lost, [0, 0, 1, 1, 0]);
+    }
     assert_eq!(v, vec![1, 2, 13, 4]);
     assert_eq!(*d, [1, 13, 2].into_iter().collect::<VecDeque<_>>());
     // Later calls work and leave nothing.

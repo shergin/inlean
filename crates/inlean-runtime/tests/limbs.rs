@@ -337,7 +337,9 @@ fn pools_of_finished_threads() {
                 static KEEP: std::cell::RefCell<Vec<Nat>> = const { std::cell::RefCell::new(Vec::new()) };
             }
             KEEP.with(|keep| keep.borrow_mut().push(total));
-            assert_eq!(live_objects(), start + 1);
+            if cfg!(debug_assertions) {
+                assert_eq!(live_objects(), start + 1);
+            }
         })
         .join()
         .unwrap();

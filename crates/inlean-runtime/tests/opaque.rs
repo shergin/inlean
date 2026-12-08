@@ -119,7 +119,9 @@ fn moves_in_and_out() {
 fn one_object_per_value() {
     let start = live_objects();
     let value = Opaque::<Text>::into_lean(text('o'));
-    assert_eq!(live_objects() - start, 1);
+    if cfg!(debug_assertions) {
+        assert_eq!(live_objects() - start, 1);
+    }
     drop(value);
     assert_eq!(live_objects(), start);
 }
