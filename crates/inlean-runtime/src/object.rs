@@ -32,7 +32,8 @@ pub const CLOSURE_MAX_ARGS: usize = 16;
 #[repr(C)]
 pub struct Header {
     /// Positive: the number of references, owned by one thread. Zero: the object is
-    /// persistent, lives forever, and is never counted or mutated.
+    /// persistent, lives forever, and is never counted or mutated. Negative: there were more
+    /// references than a count can hold, so the object is no longer counted and never freed.
     rc: Cell<i32>,
     /// For a constructor object, its size in bytes.
     size: u16,
@@ -115,15 +116,17 @@ pub unsafe fn obj_tag(o: Obj) -> u32 {
 pub unsafe fn inc_ref(o: Obj) {
     let count = rc(o);
     if count.get() > 0 {
-        count.set(count.get() + 1);
+        // Past the largest count this is negative, which stops the counting.
+        count.set(count.get().wrapping_add(1));
     }
 }
 
 #[inline(always)]
-pub unsafe fn inc_ref_n(o: Obj, n: u32) {
+pub unsafe fn inc_ref_n(o: Obj, n: usize) {
     let count = rc(o);
     if count.get() > 0 {
-        count.set(count.get() + n as i32);
+        let sum = i32::try_from(n).ok().and_then(|n| count.get().checked_add(n));
+        count.set(sum.unwrap_or(i32::MIN));
     }
 }
 
@@ -135,7 +138,7 @@ pub unsafe fn inc(o: Obj) {
 }
 
 #[inline(always)]
-pub unsafe fn inc_n(o: Obj, n: u32) {
+pub unsafe fn inc_n(o: Obj, n: usize) {
     if !is_scalar(o) {
         inc_ref_n(o, n);
     }

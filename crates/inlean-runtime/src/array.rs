@@ -190,7 +190,7 @@ pub unsafe fn mk_array(n: Obj, value: Obj) -> Obj {
     let n = unbox(n);
     match n {
         0 => dec(value),
-        _ => crate::object::inc_n(value, n as u32 - 1),
+        _ => crate::object::inc_n(value, n - 1),
     }
     dec(box_(n));
     from_vec(vec![value; n])
