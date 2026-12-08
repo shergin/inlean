@@ -102,6 +102,18 @@ fn pairs() -> Vec<(Nat, Nat)> {
         let a = add(&binop(nat::nat_mul, &b, &q), &r);
         out.push((a, b));
     }
+    // Products of two small numbers on each side of 2^63 and 2^64: 2^63 - 1, 2^63, 2^63 + 1,
+    // 2^64 - 1, 2^64 and 2^64 + 1.
+    for (a, b) in [
+        (7u64, 1_317_624_576_693_539_401u64),
+        (1 << 31, 1 << 32),
+        (3, 3_074_457_345_618_258_603),
+        ((1 << 32) - 1, (1 << 32) + 1),
+        (1 << 32, 1 << 32),
+        (274_177, 67_280_421_310_721),
+    ] {
+        out.push((Nat::from(a), Nat::from(b)));
+    }
     out
 }
 
@@ -290,6 +302,34 @@ fn nat_primitives_agree_with_lean() {
     eprintln!("checked {checked} results for {} pairs against Lean", texts.len());
     assert!(failures.is_empty(), "{} disagreements with Lean:\n{}", failures.len(), failures.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
     assert_eq!(leaked, 0, "objects leaked by the Nat primitives");
+}
+
+/// Right shifts by whole amounts, which the test above keeps below 300, and `u64` and `usize`
+/// to `Nat` and back, against Lean. A shift of 2^32 or 2^32 + 1 is 0 or 1 in a `u32`.
+#[test]
+fn far_shifts_and_words_agree_with_lean() {
+    let numbers = numbers(&mut Rng(2026));
+    let mut shifts: Vec<Nat> = [0u64, 1, 62, 63, 64, 65, 127, 128, 1 << 32, (1 << 32) + 1].map(Nat::from).into();
+    for k in [33u32, 63, 64] {
+        shifts.extend([sub(&pow2(k), &Nat::from(1u8)), pow2(k)]);
+    }
+    let list = |v: &[Nat]| v.iter().map(Nat::to_string).collect::<Vec<_>>().join(",");
+    let source = format!(
+        "#eval show IO Unit from do\n  let shifts := (\"{}\".splitOn \",\").map String.toNat!\n  for a in (\"{}\".splitOn \",\").map String.toNat! do\n    \
+         IO.println s!\"{{a.toUInt64.toNat}} {{a.toUSize.toNat}} {{shifts.map (a >>> ·)}}\"\n",
+        list(&shifts),
+        list(&numbers)
+    );
+    let stdout = run_lean(&source, "far-shifts");
+    assert_eq!(stdout.lines().count(), numbers.len(), "{stdout}");
+    for (a, lean) in numbers.iter().zip(stdout.lines()) {
+        let (word, size) = unsafe {
+            let (word, size) = (nat::uint64_of_nat(a.as_raw()), nat::usize_of_nat(a.as_raw()));
+            (Nat::from_raw(nat::uint64_to_nat(word)), Nat::from_raw(nat::usize_to_nat(size)))
+        };
+        let shifted: Vec<String> = shifts.iter().map(|b| binop(nat::nat_shiftr, a, b).to_string()).collect();
+        assert_eq!(format!("{word} {size} [{}]", shifted.join(", ")), lean, "{a}");
+    }
 }
 
 /// `float_of_nat` above 2^64 against Lean's `Float.ofNat`: round to nearest, ties to even,

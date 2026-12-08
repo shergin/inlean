@@ -3,6 +3,7 @@
 //! debug builds.
 
 use inlean_runtime::*;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 fn assert_balanced(f: impl FnOnce()) {
     let start = live_objects();
@@ -202,4 +203,128 @@ fn nat_into_and_from_objects() {
             assert_eq!(back, copy);
         }
     });
+}
+
+/// An object after `share` has made more references to it than a count can hold. It is no
+/// longer counted, so giving up references must not free it, and it is never exclusive.
+fn assert_never_freed(share: impl FnOnce(Obj)) {
+    assert_balanced(|| unsafe {
+        let o = box_uint64(0xdead_beef);
+        share(o);
+        // Checked first: with a wrong count, the `dec`s below would free the object.
+        assert!(!is_exclusive(o), "the count started over");
+        for _ in 0..4 {
+            dec(o);
+        }
+        inc(o);
+        dec(o);
+        dec(o);
+        // Freeing an owner gives up a reference as well.
+        let owner = alloc_ctor(0, 1, 0, 0);
+        ctor_set(owner, 0, o);
+        dec(owner);
+        assert!(!is_exclusive(o));
+        assert_eq!(unbox_uint64(o), 0xdead_beef);
+        // Nothing else frees it.
+        free_object(o);
+    });
+}
+
+#[test]
+fn a_count_that_overflows_stops() {
+    const MAX: usize = i32::MAX as usize;
+    // From 1 past the largest count, in one step and in two.
+    assert_never_freed(|o| unsafe { inc_ref_n(o, MAX) });
+    assert_never_freed(|o| unsafe {
+        inc_ref_n(o, MAX - 1);
+        inc_ref(o);
+    });
+    // Numbers of references that are negative or -1 as an `i32`.
+    assert_never_freed(|o| unsafe { inc_ref_n(o, MAX + 1) });
+    assert_never_freed(|o| unsafe { inc_ref_n(o, u32::MAX as usize) });
+}
+
+/// 2^32 more references are none at all in a `u32`.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_count_is_not_cut_to_32_bits() {
+    assert_never_freed(|o| unsafe { inc_n(o, 1 << 32) });
+    assert_never_freed(|o| unsafe { inc_n(o, (1 << 32) + 1) });
+}
+
+/// `mk_array` counted its copies in a `u32`, so 2^32 + 1 of them left the count at 1. The
+/// length here has the same low 32 bits and is too large for any array: `mk_array` counts the
+/// copies, then panics without allocating.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn mk_array_counts_more_than_32_bits_of_copies() {
+    assert_never_freed(|o| {
+        let result = catch_unwind(AssertUnwindSafe(|| unsafe { array::mk_array(box_((1 << 62) + 1), o) }));
+        assert!(result.is_err(), "an array of 2^62 + 1 elements");
+    });
+}
+
+/// The checks of a debug build. Each panics before it touches the memory, so the objects are
+/// whole afterwards and are freed as usual.
+#[cfg(debug_assertions)]
+mod checks {
+    use super::*;
+
+    fn assert_panics<T>(message: &str, f: impl FnOnce() -> T) {
+        let Err(panic) = catch_unwind(AssertUnwindSafe(f)) else { panic!("no panic, expected: {message}") };
+        let text = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
+        let text = text.expect("a panic with a message");
+        assert!(text.contains(message), "expected: {message}, got: {text}");
+    }
+
+    #[test]
+    fn object_field_out_of_bounds() {
+        assert_balanced(|| unsafe {
+            // The scalar after the last object field is inside the object, but is no object.
+            let o = alloc_ctor(0, 2, 0, 8);
+            ctor_set(o, 0, box_(1));
+            ctor_set(o, 1, box_(2));
+            ctor_set_uint64(o, 2, 0, 3);
+            assert_eq!(unbox(ctor_get(o, 1)), 2);
+            assert_panics("no object field 2", || ctor_get(o, 2));
+            assert_panics("no object field 2", || ctor_set(o, 2, box_(0)));
+            dec(o);
+        });
+    }
+
+    #[test]
+    fn scalar_field_out_of_bounds() {
+        assert_balanced(|| unsafe {
+            let o = alloc_ctor(0, 1, 0, 8);
+            ctor_set(o, 0, box_(1));
+            ctor_set_uint64(o, 1, 0, 2);
+            assert_eq!(ctor_get_uint64(o, 1, 0), 2);
+            assert_panics("no scalar field of 1 bytes", || ctor_get_uint8(o, 1, 8));
+            // Starts inside the object and ends past it.
+            assert_panics("no scalar field of 8 bytes", || ctor_get_uint64(o, 1, 1));
+            // An object field read as a scalar.
+            assert_panics("no scalar field of 8 bytes", || ctor_get_uint64(o, 0, 0));
+            dec(o);
+        });
+    }
+
+    #[test]
+    fn field_of_a_string() {
+        assert_balanced(|| unsafe {
+            let s = string::mk_string("text");
+            assert_panics("no object field 0", || ctor_get(s, 0));
+            assert_eq!(string::text(s), "text");
+            dec(s);
+        });
+    }
+
+    #[test]
+    fn numbers_and_objects_mixed_up() {
+        assert_balanced(|| unsafe {
+            let o = box_uint64(1);
+            assert_panics("an object where a number was expected", || unbox(o));
+            dec(o);
+            assert_panics("a number where an object was expected", || inc_ref(box_(1)));
+        });
+    }
 }
