@@ -85,9 +85,10 @@ missing primitive fails to compile and names it).
 1. **The "final IR" is still the right input, but it is no longer what the C backend reads.**
    Since Lean 4.30 the C emitter consumes impure LCNF, and the RC, boxing and reset/reuse passes
    moved there. `Lean.IR.Decl` is now a one-to-one lowering of that final LCNF, kept for the
-   interpreter. It is the only form whose bodies are persisted for imported modules (in `.ir`
-   files), and a non-`module` file loads all of it, so `Lean.IR.findEnvDecl` returns the body of
-   any standard library function. The driver reads that.
+   interpreter. Its bodies are persisted for imported modules (in `.ir` files), and a
+   non-`module` file loads all of it, so `Lean.IR.findEnvDecl` returns the body of any standard
+   library function. The driver reads that. The earlier base and mono phases are persisted too
+   (`baseExt`, `monoExt`); see Objects for why they are not the input.
 
 2. **The toolchain is looked up where Lean is run, and only when it is run.** The brief had a
    build script fetch it and proposed a shared directory convention for the code that runs
@@ -240,10 +241,17 @@ one `pub fn` wrapper per export beside it.
 
 A snippet whose functions use only unboxed scalars is emitted as safe Rust. Any other snippet
 is emitted whole in a second form: every function is an `unsafe fn` over `rt::Obj`, with the
-`inc`/`dec` instructions Lean's compiler placed, as its C emitter would write them. The stored
-IR has reset/reuse already expanded into `isShared`, `set` and `del`, which has no safe RAII
-equivalent, so a safe expansion would mean recompiling the standard library from an earlier
-phase. `#![forbid(unsafe_code)]` in a user crate does not reject `unsafe` in a proc macro's
+`inc`/`dec` instructions Lean's compiler placed, as its C emitter would write them.
+
+A safe expansion is possible for most code, and was decided against on 2026-12-07. It would
+start from Lean's base phase, which is stored for library code, has types and has no reference
+counts; `Rc::get_mut` and `mem::replace` do what reset and reuse do, as long as a cell keeps its
+Rust type. Of the 3,264 functions that the blocks in `tests/` and `benches/` reach, 93% have Rust
+types throughout. Some Lean code never can: a result type that depends on a value, an
+existential, a function generic in a monad, polymorphic recursion. So this form would stay, and
+inlean would have two backends and its own reference counting to maintain.
+
+`#![forbid(unsafe_code)]` in a user crate does not reject `unsafe` in a proc macro's
 expansion (checked). The wrapper of an export is always a safe function.
 
 The runtime (`inlean-runtime`) follows `lean.h`:
