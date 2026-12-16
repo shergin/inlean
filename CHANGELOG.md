@@ -1,31 +1,6 @@
 # Changelog
 
-## Unreleased
-
-### Added
-
-- `lean`, the `inlean` crate under another name: every item of `lean` is `inlean`'s, exported
-  again, and a type such as `Nat` is the same type under both names. A crate adds it with
-  `cargo add lean` and writes `lean::lean!`; it needs no dependency on `inlean`, because the
-  macros of `lean` generate code that names the runtime through `lean`. The crate is released
-  with `inlean`, at the same version. What is named for inlean keeps its name: the
-  `[package.metadata.inlean.*]` tables, `import Inlean`, the `INLEAN_` environment variables
-  and `.inlean/`. See [its README](crates/lean/README.md).
-
-### Changed
-
-- The runtime's common operations are inlined into generated code. On an Apple M1 Pro, a loop
-  that sums an array of structures went from 12.3 to 1.7 ns per element, and `Array.qsort` of
-  10,000 numbers from 255 to 94 ns per element.
-- Debug builds check object kinds and field bounds in the runtime: a mistake in generated code
-  panics instead of reading the wrong memory.
-
-### Fixed
-
-- `Array.replicate` of a heap value with more than 2^32 copies could free the value more than
-  once. A reference count that overflows now stops, and the object is never freed.
-
-## 0.2.1
+## 0.2.1 - 2026-12-16
 
 ### Added
 
@@ -40,8 +15,28 @@
   `BigInt`; with `ruint-1`, `BitVec w` can be `ruint`'s `Uint<w, w/64>`. A crate names the
   markers under `[package.metadata.inlean.types]`. The crate is released with `inlean`, at the
   same version. See [big-integer libraries](docs/guide/numeric.md).
+- `lean`, the `inlean` crate under another name: every item of `lean` is `inlean`'s, exported
+  again, and a type such as `Nat` is the same type under both names. A crate adds it with
+  `cargo add lean` and writes `lean::lean!`; it needs no dependency on `inlean`, because the
+  macros of `lean` generate code that names the runtime through `lean`. The crate is released
+  with `inlean`, at the same version. What is named for inlean keeps its name: the
+  `[package.metadata.inlean.*]` tables, `import Inlean`, the `INLEAN_` environment variables
+  and `.inlean/`. See [its README](crates/lean/README.md).
 - CI builds `inlean-numeric` with no features, with each feature alone and with all of them,
   and runs its tests and the examples of its documents.
+
+### Changed
+
+- The runtime's common operations are inlined into generated code. On an Apple M1 Pro, a loop
+  that sums an array of structures went from 12.3 to 1.7 ns per element, and `Array.qsort` of
+  10,000 numbers from 255 to 94 ns per element.
+- Debug builds check object kinds and field bounds in the runtime: a mistake in generated code
+  panics instead of reading the wrong memory.
+
+### Fixed
+
+- `Array.replicate` of a heap value with more than 2^32 copies could free the value more than
+  once. A reference count that overflows now stops, and the object is never freed.
 
 ## 0.2.0 - 2026-12-05
 
