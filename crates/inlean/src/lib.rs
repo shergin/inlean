@@ -47,3 +47,8 @@ pub use inlean_runtime::{Generic, Int, Limbs, Nat, ParseIntError, ParseNatError,
 /// The runtime that generated code calls. Not a public API.
 #[doc(hidden)]
 pub use inlean_runtime as __rt;
+
+/// The macros as the `lean` crate exports them: their expansions name the runtime through
+/// that crate, so that a crate can depend on it alone. Not a public API.
+#[doc(hidden)]
+pub use inlean_macros::{__lean_crate_lean, __lean_crate_lean_file};
