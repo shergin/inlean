@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- `lean`, the `inlean` crate under another name: every item of `lean` is `inlean`'s, exported
+  again, and a type such as `Nat` is the same type under both names. A crate adds it with
+  `cargo add lean` and writes `lean::lean!`; it needs no dependency on `inlean`, because the
+  macros of `lean` generate code that names the runtime through `lean`. The crate is released
+  with `inlean`, at the same version. What is named for inlean keeps its name: the
+  `[package.metadata.inlean.*]` tables, `import Inlean`, the `INLEAN_` environment variables
+  and `.inlean/`. See [its README](crates/lean/README.md).
+
 ### Changed
 
 - The runtime's common operations are inlined into generated code. On an Apple M1 Pro, a loop
