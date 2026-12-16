@@ -120,13 +120,13 @@ jobs:
       - name: Test
         run: cargo test --workspace --no-fail-fast
 
-      # The published crates, once per workflow (on macOS ARM64 with stable Rust); neither
-      # needs Lean. Packaging builds each crate from its tarball, which catches a file the
-      # `include` lists leave out. These run even when the tests failed, so that both results
-      # are known.
+      # The published crates, `lean` among them, once per workflow (on macOS ARM64 with stable
+      # Rust); none needs Lean. The members that are not published are excluded by name.
+      # Packaging builds each crate from its tarball, which catches a file the `include` lists
+      # leave out. These run even when the tests failed, so that both results are known.
       - name: Package
         if: ${{ !cancelled() && matrix.os == 'macos-26' && matrix.rust == 'stable' }}
-        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-foreign --exclude inlean-collections --exclude inlean-numeric-tests --exclude inlean-bench --exclude inlean-docs --exclude inlean-docs-numeric
+        run: cargo package --workspace --exclude demo --exclude inlean-e2e --exclude inlean-primitive --exclude inlean-opaque --exclude inlean-foreign --exclude inlean-collections --exclude inlean-numeric-tests --exclude inlean-facade --exclude inlean-facade-numeric --exclude inlean-bench --exclude inlean-docs --exclude inlean-docs-numeric
 
       # As docs.rs builds them: DOCS_RS forbids downloading Lean, and a warning is an error.
       # `inlean-numeric` is built with all its features, as its `[package.metadata.docs.rs]`
@@ -136,7 +136,7 @@ jobs:
         env:
           DOCS_RS: "1"
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps --all-features -p inlean -p inlean-macros -p inlean-codegen -p inlean-runtime -p inlean-numeric
+        run: cargo doc --no-deps --all-features -p inlean -p lean -p inlean-macros -p inlean-codegen -p inlean-runtime -p inlean-numeric
 
       # Each feature of `inlean-numeric` adds a module of its own, and a user turns on one or
       # some of them. In the workspace the features of a crate are unified across its members,

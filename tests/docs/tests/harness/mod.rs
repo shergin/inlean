@@ -1,8 +1,8 @@
 //! The checks of the documents' examples, shared by the crates that compile them: `tests/docs`,
-//! and `tests/docs-numeric`, which includes this file with `#[path]`. Each crate passes the
-//! documents it checks and its list of their blocks; paths and binaries are the crate's own,
-//! through `CARGO_MANIFEST_DIR` and `CARGO_BIN_EXE_<name>` as the crate that includes the file
-//! sees them.
+//! and `tests/docs-numeric` and `tests/facade`, which include this file with `#[path]`. Each
+//! crate passes the documents it checks and its list of their blocks; paths and binaries are the
+//! crate's own, through `CARGO_MANIFEST_DIR` and `CARGO_BIN_EXE_<name>` as the crate that
+//! includes the file sees them.
 
 // Each crate uses the part it needs.
 #![allow(dead_code)]

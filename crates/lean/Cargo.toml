@@ -1,0 +1,17 @@
+[package]
+name = "lean"
+description = "Inline Lean 4 in Rust, checked by Lean and compiled to Rust: the inlean crate under another name"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["lean", "lean4", "proof", "verification", "macro"]
+categories = ["development-tools", "compilers", "mathematics"]
+include = ["src/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+# Everything this crate exports is `inlean`'s, and the code its macros generate calls the
+# runtime of exactly that release, so the two are released together at the same version.
+[dependencies]
+inlean.workspace = true

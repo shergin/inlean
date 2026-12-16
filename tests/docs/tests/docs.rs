@@ -24,7 +24,10 @@
 //! A document whose examples need tables of their own in `Cargo.toml`, such as a library's type
 //! for `Nat`, is checked by another crate in the same way, through the shared `harness` module:
 //! it is listed in `ELSEWHERE` here and in `DOCUMENTS` there. `tests/docs-numeric` checks the
-//! pages about `inlean-numeric`.
+//! pages about `inlean-numeric`. A document outside README.md and the guide, which this crate
+//! does not check, is listed only there: `tests/docs-numeric` checks the README of
+//! `inlean-numeric`, and `tests/facade` the README of `lean`, whose example must build in a crate
+//! that does not depend on `inlean`.
 
 mod harness;
 
