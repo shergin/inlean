@@ -1,5 +1,6 @@
 //! The macros of `inlean`. Use them through the `inlean` crate, whose runtime their
-//! expansions refer to.
+//! expansions refer to, or through the `lean` crate, which exports the hidden pair whose
+//! expansions refer to the runtime by that crate's name.
 
 mod source;
 
@@ -10,28 +11,67 @@ use source::{Source, Spans};
 /// The path generated code uses for the runtime.
 const RUNTIME: &str = "::inlean::__rt";
 
-/// Lean code, checked by Lean when the crate is compiled and translated to Rust.
-///
-/// Every `@[export name]` function of the block becomes a Rust function `name`, public in
-/// the module the macro is used in. Each block is a separate Lean file: blocks do not see
-/// each other's declarations. The build fails, with the error at the offending line, if Lean
-/// reports an error or if a declaration depends on `sorry` or on an axiom other than
-/// `propext`, `Classical.choice` and `Quot.sound`. A declaration marked `@[extern]` fails it
-/// too, unless the crate names the Rust function that runs for it under
-/// `[package.metadata.inlean.trusted]` in its `Cargo.toml`; see [Rust functions in a
-/// block][rust-functions] in the guide.
-///
-/// The block must lex as Rust. Unicode operators, primes in names (`x'`), `//`, backslash,
-/// backtick and an odd number of apostrophes in a comment do not; pass such code as a raw
-/// string instead, `lean!(r#" ... "#)`, or keep it in a file and use [`lean_file!`].
-///
-/// [rust-functions]: https://github.com/shergin/inlean/blob/main/docs/guide/rust-functions.md
-#[proc_macro]
-pub fn lean(input: TokenStream) -> TokenStream {
+/// The same for a block of the `lean` crate, which is `inlean` under another name: a crate
+/// that depends on `lean` alone has no `::inlean` to name.
+const LEAN_CRATE_RUNTIME: &str = "::lean::__rt";
+
+/// Defines each macro twice: under its own name, where the expansion names the runtime
+/// through `inlean`, and under a hidden name that the `lean` crate exports as its own,
+/// where the expansion names the runtime through `lean`. The two have the same documentation,
+/// in which the macros link to each other by the name of the page and not by path: a path
+/// would lead from the pages of the `lean` crate to those of this one.
+macro_rules! entry_points {
+    ($($(#[$doc:meta])* $name:ident, $lean_crate_name:ident => $expand:ident;)*) => {$(
+        $(#[$doc])*
+        #[proc_macro]
+        pub fn $name(input: TokenStream) -> TokenStream {
+            $expand(input, RUNTIME)
+        }
+
+        $(#[$doc])*
+        #[doc(hidden)]
+        #[proc_macro]
+        pub fn $lean_crate_name(input: TokenStream) -> TokenStream {
+            $expand(input, LEAN_CRATE_RUNTIME)
+        }
+    )*};
+}
+
+entry_points! {
+    /// Lean code, checked by Lean when the crate is compiled and translated to Rust.
+    ///
+    /// Every `@[export name]` function of the block becomes a Rust function `name`, public in
+    /// the module the macro is used in. Each block is a separate Lean file: blocks do not see
+    /// each other's declarations. The build fails, with the error at the offending line, if
+    /// Lean reports an error or if a declaration depends on `sorry` or on an axiom other than
+    /// `propext`, `Classical.choice` and `Quot.sound`. A declaration marked `@[extern]` fails
+    /// it too, unless the crate names the Rust function that runs for it under
+    /// `[package.metadata.inlean.trusted]` in its `Cargo.toml`; see [Rust functions in a
+    /// block][rust-functions] in the guide.
+    ///
+    /// The block must lex as Rust. Unicode operators, primes in names (`x'`), `//`, backslash,
+    /// backtick and an odd number of apostrophes in a comment do not; pass such code as a raw
+    /// string instead, `lean!(r#" ... "#)`, or keep it in a file and use [`lean_file!`].
+    ///
+    /// [rust-functions]: https://github.com/shergin/inlean/blob/main/docs/guide/rust-functions.md
+    /// [`lean_file!`]: macro.lean_file.html
+    lean, __lean_crate_lean => block;
+
+    /// Like [`lean!`], for Lean code kept in a file: `lean_file!("src/proofs.lean")`.
+    ///
+    /// The path is relative to the directory of the crate's `Cargo.toml`. A file can be edited
+    /// with Lean's own tooling, and is free of the lexical limits of [`lean!`].
+    ///
+    /// [`lean!`]: macro.lean.html
+    lean_file, __lean_crate_lean_file => file;
+}
+
+/// Expands a block written in the macro's input, for code that names the runtime `runtime`.
+fn block(input: TokenStream, runtime: &str) -> TokenStream {
     let token_key = token_key(input.clone());
     match source::from_macro_input(input) {
-        Ok(source) => expand(&source, Some(&token_key)),
-        Err(reason) => match cached_by_tokens(&token_key) {
+        Ok(source) => expand(&source, Some(&token_key), runtime),
+        Err(reason) => match cached_by_tokens(&token_key, runtime) {
             Some(code) => code,
             // An editor's macro server does not give macros their source text. An empty
             // expansion there keeps the editor quiet; the compiler reports the real result.
@@ -41,15 +81,11 @@ pub fn lean(input: TokenStream) -> TokenStream {
     }
 }
 
-/// Like [`lean!`], for Lean code kept in a file: `lean_file!("src/proofs.lean")`.
-///
-/// The path is relative to the directory of the crate's `Cargo.toml`. A file can be edited
-/// with Lean's own tooling, and is free of the lexical limits of [`lean!`].
-#[proc_macro]
-pub fn lean_file(input: TokenStream) -> TokenStream {
+/// Expands a block kept in the file the macro's input names.
+fn file(input: TokenStream, runtime: &str) -> TokenStream {
     match source::from_file(input) {
         Ok((source, path)) => {
-            let mut out = expand(&source, None);
+            let mut out = expand(&source, None, runtime);
             // Makes the compiler rebuild the crate when the file changes. An editor's macro
             // server does not expand the block again for it, and rust-analyzer cannot give a
             // type to what it puts in the place of `include_bytes!`.
@@ -117,30 +153,33 @@ fn write_token_key(stream: TokenStream, key: &mut String) {
     }
 }
 
-fn by_tokens_path(token_key: &str) -> Option<std::path::PathBuf> {
+/// Where the expansion of a block with these tokens is kept. The expansion names the
+/// runtime, so the same tokens have one for each path the runtime goes by.
+fn by_tokens_path(token_key: &str, runtime: &str) -> Option<std::path::PathBuf> {
     let dir = inlean_codegen::lean::cache_dir().ok()?;
-    let digest = inlean_codegen::sha256::hex_digest_of_parts(&[inlean_codegen::lean::LEAN_VERSION.as_bytes(), token_key.as_bytes()]);
+    let parts = [inlean_codegen::lean::LEAN_VERSION.as_bytes(), runtime.as_bytes(), token_key.as_bytes()];
+    let digest = inlean_codegen::sha256::hex_digest_of_parts(&parts);
     Some(dir.join("by-tokens").join(format!("{digest}.rs")))
 }
 
 /// The last expansion of a block with these tokens, for when its text cannot be recovered.
-fn cached_by_tokens(token_key: &str) -> Option<TokenStream> {
-    std::fs::read_to_string(by_tokens_path(token_key)?).ok()?.parse().ok()
+fn cached_by_tokens(token_key: &str, runtime: &str) -> Option<TokenStream> {
+    std::fs::read_to_string(by_tokens_path(token_key, runtime)?).ok()?.parse().ok()
 }
 
-fn expand(source: &Source, token_key: Option<&str>) -> TokenStream {
+fn expand(source: &Source, token_key: Option<&str>, runtime: &str) -> TokenStream {
     if in_editor() && !inlean_codegen::lean::is_cached(&source.text) {
         // Never start Lean from an editor's macro server: it expands on every keystroke.
-        return token_key.and_then(cached_by_tokens).unwrap_or_default();
+        return token_key.and_then(|key| cached_by_tokens(key, runtime)).unwrap_or_default();
     }
     let digest = inlean_codegen::lean::key(&source.text);
     let module_name = format!("__inlean_{}", &digest[..16]);
-    match inlean_codegen::expand(&source.text, &module_name, RUNTIME, &crate_options()) {
+    match inlean_codegen::expand(&source.text, &module_name, runtime, &crate_options()) {
         Ok(expansion) => {
             for warning in &expansion.warnings {
                 eprintln!("warning: {}\n  --> {}", warning.message, source.location(warning));
             }
-            if let Some(path) = token_key.and_then(by_tokens_path) {
+            if let Some(path) = token_key.and_then(|key| by_tokens_path(key, runtime)) {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
