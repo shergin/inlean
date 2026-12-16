@@ -1,0 +1,26 @@
+[package]
+name = "inlean-facade"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# The blocks of this crate are written with the `lean` crate, which depends on `inlean` itself:
+# what they expand to must name nothing through `::inlean`, so `inlean` is in no table of this
+# manifest, dev-dependencies included (`tests/manifest.rs` checks that). The tables below keep
+# the name `inlean` whichever crate a block is written with.
+
+# A Rust function of the crate that an `@[extern]` declaration of a block runs.
+[package.metadata.inlean.trusted]
+"Url.host" = "crate::Url::host"
+
+# A Rust type that Lean only carries: the block declares it as `opaque Url : Type`.
+[package.metadata.inlean.opaque]
+"Url" = "crate::Url"
+
+# A primitive type of the crate in place of a structure the block declares.
+[package.metadata.inlean.types]
+"Point" = "crate::PointPrimitive"
+
+[dependencies]
+lean = { path = "../../crates/lean" }

@@ -1,0 +1,17 @@
+[package]
+name = "inlean-facade-numeric"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# A block written with the `lean` crate where `Nat` is a library's type, as `tests/facade` tests
+# the other blocks. Primitive types are crate-wide, so this is a crate of its own: `Nat` keeps
+# its default type in `tests/facade`. `inlean-numeric` depends on `inlean`, which is fine; this
+# crate itself must not (`tests/manifest.rs` in `tests/facade` checks this manifest too).
+[package.metadata.inlean.types]
+"Nat" = "::inlean_numeric::num_bigint_04::BigUint"
+
+[dependencies]
+lean = { path = "../../crates/lean" }
+inlean-numeric = { path = "../../crates/inlean-numeric", features = ["num-bigint-04"] }

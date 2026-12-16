@@ -623,6 +623,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "inlean-facade"
+version = "0.0.0"
+dependencies = [
+ "lean",
+]
+
+[[package]]
+name = "inlean-facade-numeric"
+version = "0.0.0"
+dependencies = [
+ "inlean-numeric",
+ "lean",
+]
+
+[[package]]
 name = "inlean-foreign"
 version = "0.0.0"
 dependencies = [
@@ -714,6 +729,13 @@ name = "konst_macro_rules"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
+
+[[package]]
+name = "lean"
+version = "0.2.1"
+dependencies = [
+ "inlean",
+]
 
 [[package]]
 name = "libc"
