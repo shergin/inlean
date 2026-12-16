@@ -1,9 +1,9 @@
 # inlean: inline Lean 4 in Rust, compiled to Rust
 
-The crate is `inlean` on crates.io. This document is the original brief reshaped by a research
-spike and a working prototype. Everything stated as fact here was checked against Lean 4.36.0
-and rustc 1.88 / 1.100 on macOS ARM64 unless another platform is named; the section "Checked
-facts" lists the measurements.
+The crate is `inlean` on crates.io, and `lean` is the same crate under another name. This
+document is the original brief reshaped by a research spike and a working prototype. Everything
+stated as fact here was checked against Lean 4.36.0 and rustc 1.88 / 1.100 on macOS ARM64 unless
+another platform is named; the section "Checked facts" lists the measurements.
 
 ```rust
 inlean::lean! {
@@ -184,10 +184,12 @@ policy check ─► IR (ir.rs) ─► Rust source (emit.rs) ─► TokenStream
 
 Crates: `inlean` (facade: macros plus the runtime re-exported as `__rt`), `inlean-macros`,
 `inlean-codegen` (plain library, so the translator is testable and usable from tools),
-`inlean-runtime`. No third-party dependencies: the JSON reader and SHA-256 are in-tree, which
-keeps the macro's build time and supply chain minimal. Beside them, `inlean-numeric` has the
-primitive types for big-integer libraries, each library an optional dependency behind a feature
-(see Big-integer libraries).
+`inlean-runtime`. `lean` exports `inlean` again under that name, with a hidden pair of the same
+macros whose expansions call `::lean::__rt`, so that a crate can depend on `lean` alone. No
+third-party dependencies: the JSON reader and SHA-256 are in-tree, which keeps the macro's build
+time and supply chain minimal. Beside them, `inlean-numeric` has the primitive types for
+big-integer libraries, each library an optional dependency behind a feature (see Big-integer
+libraries).
 
 ### Recovering the text
 

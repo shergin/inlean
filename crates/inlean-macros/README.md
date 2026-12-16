@@ -5,10 +5,12 @@ The procedural macros of [inlean](https://github.com/shergin/inlean): `lean!` an
 its `Cargo.toml`, hands both to `inlean-codegen` and returns the Rust that comes back, with
 Lean's errors placed at the offending line of the Rust file.
 
-This crate is an implementation detail of inlean. The expanded code refers to the runtime
-through the `inlean` crate, so it compiles only there: depend on `inlean` instead. The
-[guide](https://github.com/shergin/inlean/blob/main/docs/guide/README.md) describes what the
-macros accept and produce.
+This crate is an implementation detail of inlean: depend on `inlean` or `lean`, not on it. The
+expanded code names the runtime through the crate the macro was reached by (`inlean`, or `lean`
+for the hidden pair of the same macros that the `lean` crate exports), so it compiles only in a
+crate that depends on one of them. The [guide] describes what the macros accept and produce.
+
+[guide]: https://github.com/shergin/inlean/blob/main/docs/guide/README.md
 
 ## License
 
