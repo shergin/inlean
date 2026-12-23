@@ -76,10 +76,13 @@ value, which moves a string or byte array in without a copy, or by reference.
 
 **Your Rust takes part in the Lean code.** A crate's own type can stand for a Lean type, such
 as `ruint`'s `U256` for `BitVec 256`. An opaque type carries any Rust value through Lean
-unconverted, and adds nothing to what is trusted. A Lean declaration can run a Rust function
-of the crate, with its Lean body as the model that proofs use. Rust's own `Vec`, `VecDeque`,
-`HashMap` and `HashSet` are usable inside Lean, so a theorem can be about code that changes a
-Rust `HashMap` in place.
+unconverted, and adds nothing to what is trusted. An enum over several Rust types crosses the
+same way, so one Lean array can hold values of every kind;
+[`whichever`](https://crates.io/crates/whichever) writes the enum's trait impl
+([example](https://github.com/shergin/inlean/blob/main/docs/guide/opaque-types.md#several-rust-types-behind-one-lean-type)).
+A Lean declaration can run a Rust function of the crate, with its Lean body as the model that
+proofs use. Rust's own `Vec`, `VecDeque`, `HashMap` and `HashSet` are usable inside Lean, so a
+theorem can be about code that changes a Rust `HashMap` in place.
 
 **Only the author needs Lean.** Commit the results to `.inlean/`, and the crate builds with no
 Lean downstream, on docs.rs and offline. CI checks the committed results against Lean.
