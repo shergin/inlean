@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.2 - 2026-12-23
+
+### Added
+
+- The guide shows several Rust types behind one opaque Lean type: an enum over them, with its
+  trait impl written by [`whichever`](https://crates.io/crates/whichever), carries values of
+  every kind through Lean, and a theorem over the opaque type holds for each of them. See
+  [Several Rust types behind one Lean type](docs/guide/opaque-types.md#several-rust-types-behind-one-lean-type).
+
+### Fixed
+
+- The README, the guide, DESIGN.md and the README of `inlean-macros` no longer say that the
+  crate is also published as `lean`. crates.io reserves that name, so `lean` 0.2.1 was never
+  published and `cargo add lean` finds nothing. The crate stays in the repository.
+
 ## 0.2.1 - 2026-12-16
 
 ### Added

@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "inlean"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "inlean-macros",
  "inlean-runtime",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "inlean-codegen"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "inlean-runtime",
 ]
@@ -647,14 +647,14 @@ dependencies = [
 
 [[package]]
 name = "inlean-macros"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "inlean-codegen",
 ]
 
 [[package]]
 name = "inlean-numeric"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "inlean",
  "num-bigint 0.4.8",
@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "inlean-runtime"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "inlean-codegen",
 ]
@@ -733,7 +733,7 @@ checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
 
 [[package]]
 name = "lean"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "inlean",
 ]
