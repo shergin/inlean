@@ -9,7 +9,19 @@ repository.workspace = true
 readme = "../../README.md"
 keywords = ["lean", "lean4", "proof", "verification", "macro"]
 categories = ["development-tools", "compilers", "mathematics"]
+include = ["src/**", "LICENSE-MIT", "LICENSE-APACHE"]
+
+# For tests/opaque_enum.rs, which carries an enum over several Rust types through Lean.
+[package.metadata.inlean.opaque]
+"Shape" = "crate::AnyShape"
+
+[package.metadata.inlean.trusted]
+"Shape.area" = "crate::AnyShape::area"
 
 [dependencies]
 inlean-macros.workspace = true
 inlean-runtime.workspace = true
+
+[dev-dependencies]
+# Writes the enum's trait impl in tests/opaque_enum.rs. Users of inlean never build it.
+whichever = "0.11"

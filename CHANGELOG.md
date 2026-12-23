@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `inlean` has a test of its own: an enum over several Rust types crosses as one opaque type,
+  a lent value reaches the trusted function as the caller's own, and values given come back
+  moved, not cloned. [`whichever`](https://crates.io/crates/whichever) writes the enum's trait
+  impl. It is a dev-dependency, so users of `inlean` still build no third-party crate.
+
 ## 0.2.2 - 2026-12-23
 
 ### Added

@@ -573,6 +573,7 @@ version = "0.2.2"
 dependencies = [
  "inlean-macros",
  "inlean-runtime",
+ "whichever",
 ]
 
 [[package]]
