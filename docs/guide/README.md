@@ -11,7 +11,7 @@ How to use inlean, one subject per page. The [README](../../README.md) is the ov
 - [Big-integer libraries](numeric.md): how `inlean-numeric` makes `Nat`, `Int` and `BitVec` the
   types of `num-bigint` or `ruint`, and what it converts.
 - [Opaque types](opaque-types.md): how Lean code carries a Rust value that it never looks
-  inside, such as a handle or an `Arc`.
+  inside, such as a handle, an `Arc` or an enum over several kinds.
 - [Rust functions in a block](rust-functions.md): how a Lean declaration runs as a Rust function
   of the crate, and what that adds to what is trusted.
 - [Foreign types](foreign-types.md): how a Rust value stands for a structure or inductive type

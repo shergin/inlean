@@ -87,6 +87,104 @@ used instead. Lean cannot compare, hash or print an opaque value, unless a Rust 
 for Lean (see [Rust functions in a block](rust-functions.md)); a Rust function can also make one
 (see [Foreign types](foreign-types.md)).
 
+## Several Rust types behind one Lean type
+
+An opaque type names one Rust type, so when the values of a Lean type come in several Rust
+kinds, such as an `Array Shape` of circles and squares, that Rust type is an enum over them.
+Each trusted function over the enum is then the same `match`, which passes the call to the value
+the variant holds. [`whichever`](https://crates.io/crates/whichever) writes that `match` from
+the trait: with `#[whichever::dispatchable]` on the trait and `#[whichever::dispatch(Shape)]` on
+the enum, the enum implements the trait, and `From<Circle>` and `From<Square>` come with it. A
+hand-written `impl Shape for AnyShape` is the same code.
+
+```rust
+use std::rc::Rc;
+
+#[whichever::dispatchable]
+pub trait Shape {
+    fn area(&self) -> u32;
+}
+
+#[derive(Clone)]
+pub struct Circle { pub r: u32 }
+
+#[derive(Clone)]
+pub struct Square { pub side: u32 }
+
+impl Shape for Circle {
+    fn area(&self) -> u32 { 314 * self.r * self.r / 100 }
+}
+
+impl Shape for Square {
+    fn area(&self) -> u32 { self.side * self.side }
+}
+
+#[whichever::dispatch(Shape)]
+#[derive(Clone)]
+pub enum AnyShape {
+    Circle(Circle),
+    Square(Square),
+    #[dispatch(deref)]
+    Other(Rc<dyn Shape>),
+}
+
+inlean::lean!(r#"
+opaque Shape : Type
+
+@[extern "shape_area"] opaque Shape.area (s : @& Shape) : UInt32
+
+@[export total_area]
+def totalArea (xs : Array Shape) : Nat := (xs.map (·.area.toNat)).sum
+
+theorem totalArea_append (xs ys : Array Shape) :
+    totalArea (xs ++ ys) = totalArea xs + totalArea ys := by
+  simp [totalArea]
+"#);
+
+/// A kind that `AnyShape` does not list, as another crate could define it.
+pub struct Triangle { pub base: u32, pub height: u32 }
+
+impl Shape for Triangle {
+    fn area(&self) -> u32 { self.base * self.height / 2 }
+}
+
+fn main() {
+    let shapes = vec![
+        AnyShape::from(Circle { r: 10 }),
+        AnyShape::from(Square { side: 5 }),
+        AnyShape::Other(Rc::new(Triangle { base: 4, height: 3 })),
+    ];
+    println!("{}", total_area(shapes)); // 345
+}
+```
+
+```toml
+[package.metadata.inlean.opaque]
+"Shape" = "crate::AnyShape"
+
+[package.metadata.inlean.trusted]
+"Shape.area" = "crate::AnyShape::area"
+```
+
+The path is resolved where the block is, so `crate::AnyShape::area` is the trait's method when
+the trait is in scope there, as it is here.
+
+The variant `Other` keeps the set of kinds open. A circle or a square is held in the enum
+itself, and its `area` is a direct call; any other implementor of `Shape`, such as the
+`Triangle` that the enum does not list, is held behind an `Rc`, and its `area` is a call through
+a vtable. `totalArea_append` uses nothing about `Shape.area` but that it is a function, and
+compiled Lean code cannot look inside an opaque value, so the theorem holds for every
+`AnyShape`, kinds that another crate defines later included. What is trusted grows with the
+set: the `area` of every kind, listed or not, is trusted to be a function (see [Models and
+trust](rust-functions.md#models-and-trust)).
+
+The open variant holds an `Rc` and not a `Box` because the enum must be `Clone`. A trusted
+function that returns a `Shape`, declared as in [Opaque types that a Rust function
+returns](foreign-types.md#opaque-types-that-a-rust-function-returns), makes the enum part of
+what Lean may keep for every thread, so the enum must also be `Sync`. The variant is then
+`Other(Arc<dyn Shape + Send + Sync>)`; with the `Rc`, rustc reports "`Rc<(dyn Shape +
+'static)>` cannot be shared between threads safely".
+
 ---
 
 [Guide](README.md)

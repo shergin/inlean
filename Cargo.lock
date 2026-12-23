@@ -603,6 +603,7 @@ dependencies = [
  "inlean",
  "ruint",
  "trybuild",
+ "whichever",
 ]
 
 [[package]]
@@ -1400,6 +1401,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
 dependencies = [
  "wit-bindgen",
+]
+
+[[package]]
+name = "whichever"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "713e05147af6d7224634b3d97177073937ba43d7dbead2bd03d97e1e8fefe159"
+dependencies = [
+ "whichever-macros",
+]
+
+[[package]]
+name = "whichever-macros"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5c0616148c235bd604bba07c71ec1b8aba31e3751c53bc28894e551764df08e"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

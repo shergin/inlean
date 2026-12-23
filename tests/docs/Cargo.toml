@@ -15,6 +15,7 @@ publish = false
 
 [package.metadata.inlean.opaque]
 "Url" = "crate::Url"
+"Shape" = "crate::AnyShape"
 
 "Token" = "crate::Token"
 
@@ -29,6 +30,7 @@ publish = false
 "Counter.zero" = "crate::Counter::zero"
 "Counter.incr" = "crate::Counter::incr"
 "Counter.value" = "crate::Counter::value"
+"Shape.area" = "crate::AnyShape::area"
 
 "Token.parse" = "crate::Token::parse"
 "Token.text" = "crate::Token::text"
@@ -39,6 +41,8 @@ inlean = { path = "../../crates/inlean" }
 # For the `ruint` example of docs/guide/primitive-types.md. Later releases need Rust 1.90, and CI
 # builds the workspace with 1.88.
 ruint = "~1.17"
+# For the enum over several shapes in docs/guide/opaque-types.md.
+whichever = "0.11"
 
 [dev-dependencies]
 trybuild = "1.0.110"

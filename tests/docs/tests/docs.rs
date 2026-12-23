@@ -57,7 +57,10 @@ const DOCUMENTS: &[Document] = &[
         Whole(example!("foreign_counter")),
         Part(example!("foreign_token")), // lean: `Token`
     ]),
-    ("docs/guide/opaque-types.md", &[Whole(example!("opaque_url"))]),
+    ("docs/guide/opaque-types.md", &[
+        Whole(example!("opaque_url")),
+        Whole(example!("opaque_shapes")),
+    ]),
     ("docs/guide/primitive-types.md", &[Part(example!("primitive_u256"))]),
     ("docs/guide/rust-functions.md", &[
         Whole(example!("rust_functions_quote")),
