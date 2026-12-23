@@ -266,10 +266,6 @@ is next edited. Until then its functions are unresolved, and the macro reports n
 cargo add inlean
 ```
 
-The same crate is also published as `lean`: with `cargo add lean`, a block is `lean::lean!`, and
-this page holds with `lean::` in place of `inlean::`. See [`lean`'s
-README](https://github.com/shergin/inlean/blob/main/crates/lean/README.md).
-
 inlean needs Rust 1.88 or later and a macOS or Linux build host, x86-64 or ARM64. It needs Lean
 4.36.0, exactly that release, only when a block has no committed or cached result. The macro
 looks for it in the directory named by `INLEAN_LEAN_TOOLCHAIN`, then in elan (Lean's toolchain

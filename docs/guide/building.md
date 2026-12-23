@@ -7,11 +7,6 @@ Add it from crates.io with `cargo add inlean`, or with `inlean = "0.2"` under `[
 in `Cargo.toml`. It needs Rust 1.88 or later and a macOS or Linux build host, x86-64 or ARM64.
 CI tests it on all four with stable Rust, and with Rust 1.88 on macOS ARM64 and Linux x86-64.
 
-The crate `lean` is the same crate under another name, released with `inlean` at the same
-version: with `cargo add lean`, a block is `lean::lean!`, and this guide holds with `lean::` in
-place of `inlean::`. What is named for inlean keeps its name: the `[package.metadata.inlean.*]`
-tables, `import Inlean`, the `INLEAN_` environment variables and `.inlean/`.
-
 Lean is needed by the author of a block, not by everyone who builds it: a crate that commits
 its results (see [Committed results](#committed-results)) builds with no Lean at all. The
 macro looks for Lean only when a block has to run it: when the block has no committed result
