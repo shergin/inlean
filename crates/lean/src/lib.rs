@@ -25,8 +25,9 @@
 //! # This crate and `inlean`
 //!
 //! The two are one library. Every item of this crate is `inlean`'s, exported again, and the
-//! two are released together at the same version. A crate depends on either, and writes that
-//! one's name before `lean!`; a type such as [`Nat`] is the same type under both names.
+//! two have the same version. A crate depends on either, and writes that one's name before
+//! `lean!`; a type such as [`Nat`] is the same type under both names. This crate is not on
+//! crates.io, which reserves the name `lean`, so a crate depends on it through git.
 //!
 //! What is named for inlean keeps its name whichever crate is used: the tables of a crate's
 //! `Cargo.toml` are `[package.metadata.inlean.*]`, the library of collections is

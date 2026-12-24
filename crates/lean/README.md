@@ -3,10 +3,12 @@
 **Lean 4 inside your Rust source: proofs are checked by `cargo build`, and functions compile to
 plain Rust.**
 
-[![crates.io](https://img.shields.io/crates/v/lean.svg)](https://crates.io/crates/lean) [![docs.rs](https://docs.rs/lean/badge.svg)](https://docs.rs/lean) [![CI](https://github.com/shergin/inlean/actions/workflows/ci.yml/badge.svg)](https://github.com/shergin/inlean/actions/workflows/ci.yml)
+[![CI](https://github.com/shergin/inlean/actions/workflows/ci.yml/badge.svg)](https://github.com/shergin/inlean/actions/workflows/ci.yml)
 
 This crate is [inlean](https://crates.io/crates/inlean) under another name: see [This crate and
-`inlean`](#this-crate-and-inlean).
+`inlean`](#this-crate-and-inlean). It is not on crates.io, which reserves the name `lean`; a
+crate depends on it through git (see [Getting started](#getting-started)), or on `inlean` from
+crates.io.
 
 ```rust
 lean::lean! {
@@ -75,8 +77,12 @@ documentation of every exported function that can reach it.
 ## Getting started
 
 ```sh
-cargo add lean
+cargo add lean --git https://github.com/shergin/inlean
 ```
+
+crates.io reserves the name `lean`, so `cargo add lean` without `--git` finds nothing. A crate
+published on crates.io cannot have a git dependency: it depends on `inlean` instead, with
+`cargo add inlean`, and writes `inlean::lean!`.
 
 The crate needs Rust 1.88 or later and a macOS or Linux build host, x86-64 or ARM64. It needs
 Lean 4.36.0, exactly that release, only when a block has no committed or cached result. The
@@ -111,8 +117,8 @@ The two are one library. Every item of `lean` is `inlean`'s, exported again: `le
 `lean::lean_file!`, `lean::Nat`, `lean::Int`, `lean::Primitive` and the rest. A type such as
 `Nat` is the same type under both names. A crate depends on either and writes that one's name
 before `lean!`; depending on `lean` alone is enough, because its macros generate code that names
-the runtime through `lean`. The two are released together at the same version, and `lean`
-depends on exactly that version of `inlean`.
+the runtime through `lean`. `lean` has the version of the `inlean` beside it in the repository,
+and depends on exactly that version.
 
 What is named for inlean keeps its name whichever crate is used:
 

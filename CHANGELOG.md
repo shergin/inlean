@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The README and crate documentation of `lean` no longer say that it is on crates.io or released
+  with `inlean`, and it has no crates.io or docs.rs badge. It says to add the crate through git,
+  with `cargo add lean --git https://github.com/shergin/inlean`, and that a crate published on
+  crates.io depends on `inlean` instead.
+
 ## 0.2.3 - 2026-12-23
 
 ### Added

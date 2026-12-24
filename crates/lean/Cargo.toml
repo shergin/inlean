@@ -12,6 +12,6 @@ categories = ["development-tools", "compilers", "mathematics"]
 include = ["src/**", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 
 # Everything this crate exports is `inlean`'s, and the code its macros generate calls the
-# runtime of exactly that release, so the two are released together at the same version.
+# runtime of exactly that release, so the two have the same version.
 [dependencies]
 inlean.workspace = true
