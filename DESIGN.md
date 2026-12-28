@@ -46,9 +46,9 @@ Works today, end to end:
   measured when a build script still did the download. On the Linux x86-64 CI runner the
   download and unpacking take about 30 s.
 - CI runs the full test suite on macOS ARM64 (macos-26), Linux x86-64 (ubuntu-24.04), Linux
-  ARM64 (ubuntu-24.04-arm) and macOS x86-64 (macos-15-intel) with Rust stable, and on the first
-  two with Rust 1.88 as well, and all of it passes. The runtime's tests that need no Lean,
-  `collections` included, also run under Miri on Linux x86-64, which checks the runtime's
+  ARM64 (ubuntu-24.04-arm) and macOS x86-64 (macos-15-intel) with Rust stable, and on the two
+  x86-64 systems with Rust 1.88 as well, and all of it passes. The runtime's tests that need no
+  Lean, `collections` included, also run under Miri on Linux x86-64, which checks the runtime's
   `unsafe` code for undefined behaviour and leaked memory.
 
 - Its own object runtime: reference-counted objects, structures and inductive types,

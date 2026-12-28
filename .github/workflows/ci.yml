@@ -27,32 +27,34 @@ jobs:
     # points to, `ubuntu-24.04` is x86-64, `ubuntu-24.04-arm` is ARM64 and `macos-15-intel` is
     # x86-64 (labels as GitHub's page "GitHub-hosted runners" lists them for public
     # repositories); every image is named explicitly so that it does not change under the
-    # workflow. The MSRV runs on the first two only: what it checks is mostly the language and
-    # library the code uses, which do not depend on the machine.
+    # workflow. The MSRV runs on the two x86-64 systems only: what it checks is mostly the
+    # language and library the code uses, which do not depend on the machine. It ran on macOS
+    # ARM64 until December 2026, when GitHub's ARM64 macOS runners often did not take a second
+    # job within 15 minutes, and the job was cancelled without running.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-24.04]
+        os: [ubuntu-24.04, macos-15-intel]
         # The current stable release, and the MSRV from `rust-version` in Cargo.toml.
         rust: [stable, "1.88.0"]
         include:
           # The name Lean's release archives give each machine (`ARCHIVES` in
           # crates/inlean-codegen/src/toolchain.rs, chosen there by the host's OS and
           # architecture), which names the directory the toolchain is unpacked to.
-          - os: macos-26
-            lean-platform: darwin_aarch64
           - os: ubuntu-24.04
             lean-platform: linux
-          # The other two systems, with stable Rust only. Being new combinations, these
+          - os: macos-15-intel
+            lean-platform: darwin
+          # The two ARM64 systems, with stable Rust only. Being new combinations, these
           # entries add jobs rather than extend the ones above.
+          - os: macos-26
+            rust: stable
+            lean-platform: darwin_aarch64
           - os: ubuntu-24.04-arm
             rust: stable
             lean-platform: linux_aarch64
-          - os: macos-15-intel
-            rust: stable
-            lean-platform: darwin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
