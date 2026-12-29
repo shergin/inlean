@@ -38,11 +38,15 @@ Lean file: blocks do not see each other's definitions.
 
 Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints
 a message and continues. Lean rejects `@&` (borrowed) parameters on exports. Not yet at the
-boundary: types with parameters that are not types (`Vec3 (n : Nat)`), indexed types, types
-with a parameter no field uses, types with a proof as a field (the build fails and names
-the field), opaque types with parameters, functions as arguments of an export, and, in an
-export with type parameters, a class instance, a map or a collection of `import Inlean` over
-one (see [Generic functions](types.md#generic-functions)). Not yet inside a block: thunks,
+boundary: types with parameters that are not types (`Vec3 (n : Nat)`), indexed types, types with
+a parameter that no field uses or that fields only pass on to the type itself, a class instance,
+a function or a map over a type parameter as a field, a type named like a generated type
+parameter (`T0`, `T1`, ...) where a generic export or a type with parameters has that parameter,
+types with a proof as a field (the build fails and names the field), opaque types with
+parameters, functions as arguments of an export, and, in an export with type parameters, a class
+instance, a map or a collection of `import Inlean` over one (see [Generic
+functions](types.md#generic-functions)). `@[export]` on something Lean compiles no code for,
+such as a function that returns a type, fails the build. Not yet inside a block: thunks,
 `Float.toString`, IO. A block that reaches a missing runtime primitive fails to compile and
 names it. An unsupported boundary type fails like this:
 

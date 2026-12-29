@@ -1,0 +1,5 @@
+error: `columnType` is marked `@[export]`, but it returns a type, which Lean compiles no code for: an exported function must return a value, not a type
+ --> tests/ui/export_returns_type.rs:3:9
+  |
+3 |     def columnType (nullable : Bool) : Type := if nullable then Option String else String
+  |         ^^^^^^^^^^

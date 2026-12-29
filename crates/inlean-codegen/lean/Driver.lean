@@ -612,11 +612,29 @@ def inspected (env : Environment) (roots : Array Name) : Array Json := Id.run do
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
 /--
-Declarations of the snippet that break the trust policy:
+Why Lean compiled no code for the declaration `info`, in a word, where the reason is one that has
+a name: it is a type, a proof, or a function whose values are types or propositions, none of
+which exist at run time, or it is `noncomputable`.
+-/
+def withoutCode (env : Environment) (info : ConstantInfo) : MetaM String := do
+  if info matches .inductInfo _ then return "inductive"
+  if ← isProp info.type then return "proof"
+  if ← isTypeFormerType info.type then
+    let proposition ← forallTelescopeReducing info.type fun _ result => pure result.isProp
+    return if proposition then "proposition" else "type"
+  if isNoncomputable env info.name then return "noncomputable"
+  return ""
+
+/--
+Declarations of the snippet that are not accepted. Those that break the trust policy:
 
 * `sorry`, an axiom outside `allowedAxioms` (so also `native_decide`, which trusts the compiler),
 * `unsafe`, `@[implemented_by]`, `@[extern]` and `@[init]`, where what runs is not what the
   proofs are about, or is not Lean at all.
+
+And those marked `@[export]` that Lean compiled no code for, such as a function that returns a
+type. The exports are read from the compiled code, so one of these would otherwise be left out
+without a word.
 
 Only declarations with a source range are reported; the auxiliary ones they generate are covered
 through them.
@@ -652,6 +670,10 @@ def violations : CoreM (Array Json) := do
       out := out.push (report "extern" (claimed.map (·.toString) |>.getD ""))
     if hasInitAttr env n then
       out := out.push (report "init" "")
+    -- One that is `@[implemented_by]` has no code of its own either, and is reported above.
+    if (getExportNameFor? env n).isSome && (IR.findEnvDecl env n).isNone
+        && (Compiler.getImplementedBy? env n).isNone then
+      out := out.push (report "export" (← (withoutCode env info).run'))
   return out
 
 def finish (fields : List (String × Json)) : IO Unit := do

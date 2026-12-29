@@ -1043,7 +1043,9 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
                 continue;
             }
             ty => {
-                if let Some(problem) = boundary::held_problem(ty, module, Signature::Export) {
+                let problem = boundary::held_problem(ty, module, Signature::Export)
+                    .or_else(|| boundary::hidden_problem(ty, &generics, module));
+                if let Some(problem) = problem {
                     return Err(format!("takes `{} : {}`, but {problem}", param.name, param.pp));
                 }
                 surface(ty, runtime, module, module_name, Signature::Export).ok_or_else(|| {
@@ -1073,7 +1075,9 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
         }
         names.push(name);
     }
-    if let Some(problem) = boundary::held_problem(&export.ret, module, Signature::Export) {
+    let problem = boundary::held_problem(&export.ret, module, Signature::Export)
+        .or_else(|| boundary::hidden_problem(&export.ret, &generics, module));
+    if let Some(problem) = problem {
         return Err(format!("returns `{}`, but {problem}", export.ret_pp));
     }
     let result = surface(&export.ret, runtime, module, module_name, Signature::Export)

@@ -107,13 +107,19 @@ fn main() {
 A `structure` declared in the block becomes a `pub struct` with public fields; any other
 inductive type (a type defined by its constructors) becomes a `pub enum` with named-field
 variants. Fields and parameter names are `snake_case`, variants `UpperCamelCase`. The types
-derive `Clone`, `Debug` and `PartialEq`, and also `Eq` and `Hash` when they hold no float and
-no map, so they can be map keys. They keep Lean's doc comments and use `Box` where a type
-contains itself. Type parameters make them generic: `structure Pair (α β : Type)` is
-`Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`. A type that Lean
-passes as a plain number crosses as that number, with no allocation: an enumeration (an
-inductive type whose constructors have no fields, such as `Priority` below) and a structure
-that Lean represents as its one field, such as a structure of one `UInt64`.
+derive `Clone`, `Debug` and `PartialEq`, and also `Eq` and `Hash` when they hold no float and no
+map, so they can be map keys. They keep Lean's doc comments and use `Box` where a type contains
+itself. Type parameters make them generic: `structure Pair (α β : Type)` is `Pair<T0, T1>`, and
+`Pair Nat String` in a signature is `Pair<Nat, String>`. Over a parameter, a field can hold the
+parameter itself, `Array`, `List`, `Option`, `Except`, pairs and the block's own structures and
+inductive types, but no class instance, function, map or collection of `import Inlean`. Some
+field must hold a value of each parameter, not only pass it on to the type itself, and neither
+the type nor a type its fields mention may be named like one of its type parameters (`T0`, `T1`
+and so on). Nor may the type itself be named `C0`, `C1` and so on, up to the number of its
+parameters: the code generated for it uses those names, and the error says to rename the type. A
+type that Lean passes as a plain number crosses as that number, with no allocation: an
+enumeration (an inductive type whose constructors have no fields, such as `Priority` below) and
+a structure that Lean represents as its one field, such as a structure of one `UInt64`.
 
 ```rust
 inlean::lean!(r#"
@@ -219,7 +225,9 @@ What an exported function can have over a type parameter is the type itself, `Ar
 (`[BEq α]`), a function (`α → β`), a `Std.HashMap` or `Std.HashSet` and a collection of `import
 Inlean` over a type parameter fail the build: export the function at concrete types for those,
 with a definition per type that calls the generic one. A type parameter that no parameter and
-not the result mentions fails the build too, since a caller could not choose it.
+not the result mentions fails the build too, since a caller could not choose it. So does a type
+of the block in the signature that is named like one of the function's type parameters (`T0`,
+`T1` and so on): rename the type.
 
 ---
 

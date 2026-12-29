@@ -17,6 +17,22 @@
   with `inlean`, and it has no crates.io or docs.rs badge. It says to add the crate through git,
   with `cargo add lean --git https://github.com/shergin/inlean`, and that a crate published on
   crates.io depends on `inlean` instead.
+- An `@[export]` on a declaration that Lean compiles no code for fails the build at the
+  declaration, with the reason: a function that returns a type or a proposition, a structure or
+  inductive type, a theorem or a `noncomputable` definition. It used to be dropped without a
+  word, and the block built without the Rust function.
+- A type parameter that the fields of a type only pass on to the type itself, as in `inductive E
+  (α : Type) | a (n : UInt8) | b (t : E α)`, is inlean's error that no field uses it, also when
+  it is passed on through an `Array` or another type of the block. It used to be a rustc error
+  about generated code.
+- A type of the block named like a generated type parameter (`T0`, `T1` and so on) fails the
+  build where the two would meet, in the signature of a generic export or in a type with
+  parameters, and the error says to rename the type. The parameter used to hide the type, and
+  rustc reported mismatched types.
+- The error for a class instance, a function or a map over a type parameter in a field, as in
+  `structure S (α : Type) where m : Std.HashMap String α`, names the field and says what a type
+  with parameters can hold. It used to give the general list of supported types, which has
+  `Std.HashMap` in it.
 
 ## 0.2.3 - 2026-12-23
 

@@ -252,3 +252,56 @@ fn a_proof() {
     rejected("@[export k] def k {α : Type} (a b : α) (h : a = b) : α := a", 1, &proof("h : a = b"));
     rejected("@[export k] def k {p : Prop} (h : p) (n : UInt8) : UInt8 := n", 1, &proof("h : p"));
 }
+
+/// Type parameter `i` is `T{i}` in Rust and would hide a type of the block with that name, in a
+/// parameter and in the result, also where the name is only that after conversion.
+#[test]
+fn a_type_named_like_a_type_parameter() {
+    let hidden = |what: &str, ty: &str, param: &str, rust: &str| {
+        format!(
+            "`k` {what}, but the type `{ty}` and the type parameter `{param}` would both be `{rust}` in Rust; rename the type"
+        )
+    };
+    let cases = [
+        (
+            "structure T0 where n : UInt8\n@[export k] def k {α : Type} (a : α) (t : T0) : α × T0 := (a, t)",
+            hidden("takes `t : T0`", "T0", "α", "T0"),
+        ),
+        (
+            "structure T0 where n : UInt8\n@[export k] def k {α : Type} (a : α) (n : UInt8) : α × Option T0 := (a, some ⟨n⟩)",
+            hidden("returns `α × Option T0`", "T0", "α", "T0"),
+        ),
+        (
+            "structure T1 where n : UInt8\n@[export k] def k {α β : Type} (a : α) (b : β) (t : T1) : α × β × T1 := (a, b, t)",
+            hidden("takes `t : T1`", "T1", "β", "T1"),
+        ),
+        (
+            "structure t_0 where n : UInt8\n@[export k] def k {α : Type} (a : α) (t : t_0) : α × t_0 := (a, t)",
+            hidden("takes `t : t_0`", "t_0", "α", "T0"),
+        ),
+    ];
+    for (snippet, expected) in cases {
+        rejected(snippet, 2, &expected);
+    }
+}
+
+/// Such a name is fine where nothing hides it: `T1` in a function with one type parameter, and
+/// `T0` in one with none, also as the argument of a type whose own definition has a `T0`.
+#[test]
+fn a_type_named_like_a_type_parameter_that_is_not_there() {
+    let snippet = "structure T0 where n : UInt8\n\
+                   structure T1 where n : UInt8\n\
+                   structure Wrap (α : Type) where val : α\n\
+                   @[export j] def j {α : Type} (a : α) (t : T1) : α × T1 := (a, t)\n\
+                   @[export k] def k (w : Wrap T0) : UInt8 := w.val.n";
+    let code = code(snippet, &Options::default());
+    let signature = "pub fn j<T0: ::core::clone::Clone>(a: T0, t: impl ::inlean_runtime::Pass<T1>) -> (T0, T1) {";
+    assert!(code.contains(signature), "{code}");
+    support::run(
+        &code,
+        r#"
+        assert_eq!(j("a", T1 { n: 3 }), ("a", T1 { n: 3 }));
+        assert_eq!(k(&Wrap { val: T0 { n: 7 } }), 7);
+        "#,
+    );
+}

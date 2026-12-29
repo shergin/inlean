@@ -249,6 +249,32 @@ fn violation_message(decl: &str, kind: &str, detail: &str) -> String {
              nothing then checks that it computes what `{decl}` says"
         ),
         "init" => format!("`{decl}` is an initializer, which cannot run in generated Rust"),
+        // Lean compiled no code for it, so no export would come of it, and nothing would say so.
+        "export" => {
+            let marked = format!("`{decl}` is marked `@[export]`, but");
+            match detail {
+                "type" => format!(
+                    "{marked} it returns a type, which Lean compiles no code for: \
+                     an exported function must return a value, not a type"
+                ),
+                "proposition" => format!(
+                    "{marked} it returns a proposition, which Lean compiles no code for: \
+                     an exported function must return a value, such as a `Bool`"
+                ),
+                "inductive" => format!(
+                    "{marked} it is a type, which Lean compiles no code for: `@[export]` is for functions, \
+                     and a type of the block gets its Rust definition from the exported functions that mention it"
+                ),
+                "proof" => format!(
+                    "{marked} it is a proof, which Lean compiles no code for: \
+                     there is nothing for Rust to call, and a theorem is checked without `@[export]`"
+                ),
+                "noncomputable" => {
+                    format!("{marked} it is `noncomputable`: Lean compiled no code for it, so there is nothing for Rust to call")
+                }
+                _ => format!("{marked} Lean compiled no code for it, so there is nothing for Rust to call"),
+            }
+        }
         other => format!("`{decl}` is not accepted ({other})"),
     }
 }

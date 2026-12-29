@@ -1,0 +1,5 @@
+error: `pathDepth` cannot be exported: the type `Path` does not use its parameter `t` in any field; one that mentions it only passes it on, and none holds a value of it
+ --> tests/ui/type_recursive_parameter.rs:7:9
+  |
+7 |     def pathDepth : Path String -> Nat
+  |         ^^^^^^^^^

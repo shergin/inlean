@@ -529,19 +529,56 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
                                BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, the collections of `import Inlean`, and Array, List, Option, Except and pairs of these";
 
-/// Why a type of an exported signature cannot cross, as words that follow the type. `generics`
-/// are the names of the function's type parameters.
-pub(crate) fn cannot_cross(ty: &LeanTy, generics: &[&str]) -> String {
+/// Why a type cannot cross, as words that follow the type: one that mentions one of the type
+/// parameters `generics`, which are those of `holder`, or any other. `instead` is what to do
+/// about the first kind.
+fn why_not(ty: &LeanTy, generics: &[impl AsRef<str>], holder: &str, instead: &str) -> String {
     // The list of all types would mislead here: over a type parameter, not all of them can.
     match (0..).zip(generics).find(|(index, _)| mentions(ty, *index)) {
         Some((_, name)) => format!(
-            "a type over a type parameter that cannot cross into Rust: a generic export can carry `{name}` itself, and \
+            "a type over a type parameter that cannot cross into Rust: {holder} `{}` itself, and \
              `Array`, `List`, `Option`, `Except`, pairs and the block's own structures and inductive types over it, but \
-             no class instance, function, map or collection of `import Inlean`; export the function at concrete types \
-             for those"
+             no class instance, function, map or collection of `import Inlean`; {instead} at concrete types \
+             for those",
+            name.as_ref()
         ),
         None => format!("a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})"),
     }
+}
+
+/// Why a type of an exported signature cannot cross, as words that follow the type. `generics`
+/// are the names of the function's type parameters.
+pub(crate) fn cannot_cross(ty: &LeanTy, generics: &[&str]) -> String {
+    why_not(ty, generics, "a generic export can carry", "export the function")
+}
+
+/// The same for the type of a field of a type of the block, whose parameters are `params`.
+fn field_cannot_cross(ty: &LeanTy, params: &[String]) -> String {
+    why_not(ty, params, "a type with parameters can hold", "define the type")
+}
+
+/// What is wrong with the name of a type of the block that `ty` mentions, if anything, where
+/// the generated Rust has the type parameters `generics`: number `i` of them is `T{i}` there,
+/// and a type of that name would be hidden by it. The names of the type parameters are the
+/// same whatever a block declares, so it is the type that has to give way.
+pub(crate) fn hidden_problem(ty: &LeanTy, generics: &[impl AsRef<str>], module: &Module) -> Option<String> {
+    let LeanTy::Const(name, args) = ty else { return None };
+    // The crate's own type for this one is named by its path, with nothing of the block in it.
+    if primitive(ty, module).is_some() {
+        return None;
+    }
+    // So is a type that a Rust value stands for. Any other type of the block is named as it is.
+    let def = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len());
+    if let Some(def) = def.filter(|_| held(name, module).is_none()) {
+        let rust = rust_type_name(def).ok()?;
+        if let Some(index) = (0..generics.len()).find(|i| rust == format!("T{i}")) {
+            return Some(format!(
+                "the type `{name}` and the type parameter `{}` would both be `{rust}` in Rust; rename the type",
+                generics[index].as_ref()
+            ));
+        }
+    }
+    args.iter().find_map(|arg| hidden_problem(arg, generics, module))
 }
 
 const KEYWORDS: &[&str] = &[
@@ -662,6 +699,51 @@ pub(crate) fn mentions(ty: &LeanTy, index: u32) -> bool {
     }
 }
 
+/// Whether a value of type `ty` can hold a value of type parameter `index`, where `held` says
+/// which of their parameters the types of the block hold, in the order of `module.types`.
+fn holds(module: &Module, held: &[Vec<bool>], ty: &LeanTy, index: u32) -> bool {
+    match ty {
+        LeanTy::Param(i) => *i == index,
+        LeanTy::Const(name, args) => {
+            // A type of the block holds an argument where it holds the parameter the argument
+            // is for. Any other type holds each of its arguments.
+            let own = module.types.iter().position(|t| t.name == *name && t.params.len() == args.len());
+            args.iter().enumerate().any(|(i, arg)| own.is_none_or(|ty| held[ty][i]) && holds(module, held, arg, index))
+        }
+        // No field can be a function. One that is has an error of its own, at its type.
+        LeanTy::Fun(Some((params, ret))) => params.iter().chain([&**ret]).any(|ty| holds(module, held, ty, index)),
+        _ => false,
+    }
+}
+
+/// Whether a value of the type `def` can hold a value of its parameter `index`: a field has
+/// the parameter as its type, or a type over it that holds it. A field that passes the
+/// parameter on to the type itself holds none by that, also when it does so through other
+/// types, and Rust refuses a type parameter that a type uses in no other way. So what the types
+/// of the block hold is the least that their fields give: nothing at first, and then whatever
+/// a field shows, until nothing is added. Every field counts, also one that cannot cross,
+/// which is for the type that has it to report.
+fn holds_parameter(module: &Module, def: &TypeDef, index: usize) -> bool {
+    let mut held: Vec<Vec<bool>> = module.types.iter().map(|t| vec![false; t.params.len()]).collect();
+    loop {
+        let mut added = false;
+        for (ty, of) in module.types.iter().enumerate() {
+            for param in 0..of.params.len() {
+                let fields = || of.ctors.iter().flat_map(|ctor| &ctor.fields);
+                let shown = || fields().any(|field| holds(module, &held, &field.ty, param as u32));
+                if !held[ty][param] && shown() {
+                    held[ty][param] = true;
+                    added = true;
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    module.types.iter().position(|t| t.name == def.name).is_some_and(|ty| held[ty][index])
+}
+
 /// Why the Rust type of `ty` cannot be `Eq` and `Hash`, if it cannot, as words that follow
 /// "a type that". A type that is being checked already is assumed to be hashable, which is
 /// right for recursion.
@@ -728,14 +810,13 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
             }
             _ => {}
         }
-        if let Some(problem) = held_problem(&field.ty, cx.module, cx.signature) {
+        let hidden = || hidden_problem(&field.ty, &def.params, cx.module);
+        if let Some(problem) = held_problem(&field.ty, cx.module, cx.signature).or_else(hidden) {
             return Err(format!("the type `{}` has a field `{} : {}`, but {problem}", def.name, field.name, field.pp));
         }
         let mapping = map(&field.ty, cx, false).ok_or_else(|| {
-            format!(
-                "the type `{}` has a field `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
-                def.name, field.name, field.pp
-            )
+            let why = field_cannot_cross(&field.ty, &def.params);
+            format!("the type `{}` has a field `{} : {}`, {why}", def.name, field.name, field.pp)
         })?;
         let name = snake_case(&field.name);
         let name = if is_plain_identifier(&name) { name } else { format!("field{i}") };
@@ -832,13 +913,35 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
     if generated.iter().filter(|t| rust_type_name(t).as_deref() == Ok(&name)).count() > 1 {
         return Err(format!("two types of the block would both be the Rust type `{name}`"));
     }
+    // Its definition has a type parameter `T{i}` for each parameter, and its codec a `C{i}`.
+    for (i, param) in def.params.iter().enumerate() {
+        if name == format!("T{i}") {
+            return Err(format!(
+                "the type `{}` and its type parameter `{param}` would both be `{name}` in Rust; rename the type",
+                def.name
+            ));
+        }
+        if name == format!("C{i}") {
+            return Err(format!(
+                "the type `{}` would be `{name}` in Rust, a name that the code generated for a type with parameters \
+                 uses itself; rename the type",
+                def.name
+            ));
+        }
+    }
     let cx = Context { rt, module, unique, container: Some(&def.name), signature: Signature::Bound };
     let ctors = def.ctors.iter().map(|c| fields(def, c, cx).map(|f| (c, f))).collect::<Result<Vec<_>, _>>()?;
     for (i, param) in def.params.iter().enumerate() {
-        let used = ctors.iter().flat_map(|(_, fields)| fields).any(|f| mentions(&f.def.ty, i as u32));
-        if !used {
-            return Err(format!("the type `{}` does not use its parameter `{param}` in any field", def.name));
+        if holds_parameter(module, def, i) {
+            continue;
         }
+        let unused = format!("the type `{}` does not use its parameter `{param}` in any field", def.name);
+        let mentioned = ctors.iter().flat_map(|(_, fields)| fields).any(|f| mentions(&f.def.ty, i as u32));
+        return Err(match mentioned {
+            // Only handed back to the type itself, where again nothing holds a value of it.
+            true => format!("{unused}; one that mentions it only passes it on, and none holds a value of it"),
+            false => unused,
+        });
     }
     // `<T0, T1>` and the like, from one item per type parameter.
     let generics = |item: &dyn Fn(usize) -> String| match def.params.len() {

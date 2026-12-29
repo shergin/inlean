@@ -1,0 +1,5 @@
+error: `startedAt` cannot be exported: the type `Timed` has a field `since : T0`, but the type `T0` and the type parameter `t` would both be `T0` in Rust; rename the type
+  --> tests/ui/type_named_like_parameter.rs:10:9
+   |
+10 |     def startedAt (x : Timed String) : UInt64 := x.since.seconds
+   |         ^^^^^^^^^

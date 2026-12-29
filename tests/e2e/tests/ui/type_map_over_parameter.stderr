@@ -1,0 +1,5 @@
+error: `fallbackOf` cannot be exported: the type `Registry` has a field `entries : Std.HashMap String t`, a type over a type parameter that cannot cross into Rust: a type with parameters can hold `t` itself, and `Array`, `List`, `Option`, `Except`, pairs and the block's own structures and inductive types over it, but no class instance, function, map or collection of `import Inlean`; define the type at concrete types for those
+ --> tests/ui/type_map_over_parameter.rs:9:9
+  |
+9 |     def fallbackOf (r : Registry String) : String := r.fallback
+  |         ^^^^^^^^^^

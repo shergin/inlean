@@ -5,6 +5,7 @@
 use inlean_codegen::emit::{emit, Unsupported};
 use inlean_codegen::ir::Module;
 use inlean_codegen::json::Json;
+use inlean_codegen::{expand, Failure, Options};
 
 mod support;
 
@@ -112,6 +113,28 @@ fn emit_err(m: &Module) -> Unsupported {
             assert_eq!(errors.len(), 1, "{errors:?}");
             errors.remove(0)
         }
+    }
+}
+
+/// The generated code for `snippet` from real Lean, for definitions whose IR is not worth
+/// writing by hand.
+fn expand_ok(snippet: &str) -> String {
+    match expand(snippet, "__m", "::inlean_runtime", &Options::default()) {
+        Ok(expansion) => expansion.code,
+        Err(Failure::Rejected(diagnostics)) => panic!("rejected: {diagnostics:#?}"),
+        Err(Failure::Unavailable(e)) => panic!("Lean is not available: {e}"),
+    }
+}
+
+/// Checks that the only message for `snippet` from real Lean is `expected`, at its last line.
+fn expand_err(snippet: &str, expected: &str) {
+    match expand(snippet, "__m", "::inlean_runtime", &Options::default()) {
+        Ok(expansion) => panic!("accepted:\n{snippet}\n---\n{}", expansion.code),
+        Err(Failure::Rejected(diagnostics)) => {
+            let found: Vec<_> = diagnostics.iter().map(|d| (d.line as usize, d.message.as_str())).collect();
+            assert_eq!(found, [(snippet.lines().count(), expected)], "{snippet}");
+        }
+        Err(Failure::Unavailable(e)) => panic!("Lean is not available: {e}"),
     }
 }
 
@@ -546,6 +569,177 @@ fn rejects_unused_type_parameter() {
     let decl = r#"{"name": "f", "sym": "l_f", "params": [[1, "obj", false]], "type": "u32", "body": [["dec", 1, 1, true, false], ["let", 2, "u32", ["num", "0"]], ["ret", 2]]}"#;
     let e = emit_err(&module(&[t], &[export], &[decl.to_owned()]));
     assert_eq!(e.message, "cannot be exported: the type `Tagged` does not use its parameter `α` in any field");
+}
+
+/// `<name> <arg>` as a Lean type, for a type with one parameter.
+fn applied(name: &str, arg: &str) -> String {
+    format!(r#"{{"kind": "const", "name": "{name}", "args": [{arg}]}}"#)
+}
+
+/// `inductive E (α : Type) | a (n : Nat) | b (t : E α)`: a field mentions the parameter, and
+/// still no value of `E` holds one of it, which Rust refuses.
+#[test]
+fn rejects_type_parameter_only_passed_on() {
+    let e = generic_def(
+        "E",
+        &["α"],
+        "obj",
+        false,
+        None,
+        &[
+            ctor("E.a", 0, 1, 0, 0, &[field("n", &lean_ty("Nat"), &object(0))]),
+            ctor("E.b", 1, 1, 0, 0, &[field("t", &applied("E", &param(0)), &object(0))]),
+        ],
+    );
+    let e = emit_err(&module_using_each(&[e], &[applied("E", &lean_ty("Nat"))]));
+    assert_eq!(e.message, format!("cannot be exported: {}", passed_on("E", "α")));
+}
+
+fn passed_on(ty: &str, param: &str) -> String {
+    format!(
+        "the type `{ty}` does not use its parameter `{param}` in any field; one that mentions it only passes it on, and \
+         none holds a value of it"
+    )
+}
+
+/// The same with the parameter passed on in other ways: through a type of Lean's, through a type
+/// of the block that does hold its own parameter, between two types, and for one parameter of
+/// two. The first is what Lean gives for the definition of the test above.
+#[test]
+fn rejects_type_parameter_only_passed_on_through_other_types() {
+    let match_e = "@[export k] def k {α : Type} (e : E α) : UInt8 := match e with | .a n => n | .b _ => 0";
+    let cases = [
+        (format!("inductive E (α : Type) | a (n : UInt8) | b (t : E α)\n{match_e}"), passed_on("E", "α")),
+        (format!("inductive E (α : Type) | a (n : UInt8) | b (t : Array (E α))\n{match_e}"), passed_on("E", "α")),
+        (
+            format!(
+                "structure Wrap (α : Type) where val : α\n\
+                 inductive E (α : Type) | a (n : UInt8) | b (t : Wrap (E α))\n{match_e}"
+            ),
+            passed_on("E", "α"),
+        ),
+        (
+            "mutual\ninductive A (α : Type) | x (b : B α) | y\ninductive B (α : Type) | z (a : A α)\nend\n\
+             @[export k] def k {α : Type} (a : A α) : UInt8 := match a with | .x _ => 1 | .y => 0"
+                .to_owned(),
+            passed_on("A", "α"),
+        ),
+        (
+            "structure Two (α β : Type) where\n  a : α\n  rest : List (Two α β)\n\
+             @[export k] def k {α β : Type} (t : Two α β) : α := t.a"
+                .to_owned(),
+            passed_on("Two", "β"),
+        ),
+    ];
+    for (snippet, expected) in cases {
+        expand_err(&snippet, &format!("`k` cannot be exported: {expected}"));
+    }
+}
+
+/// Recursive types that do hold a value of their parameter, directly or through another type,
+/// next to the fields that pass it on.
+#[test]
+fn recursive_types_that_hold_their_parameter() {
+    let code = expand_ok(
+        "inductive Tree (α : Type) | leaf (a : α) | node (l : Tree α) (r : Tree α)\n\
+         mutual\ninductive A (α : Type) | x (b : B α) | y (a : α)\ninductive B (α : Type) | z (a : A α)\nend\n\
+         structure Wrap (α : Type) where val : α\n\
+         inductive Rose (α : Type) | node (a : Wrap α) (kids : Array (Rose α))\n\
+         @[export mirror] def mirror {α : Type} : Tree α → Tree α | .leaf a => .leaf a | .node l r => .node (mirror r) (mirror l)\n\
+         @[export inner] def inner {α : Type} (a : A α) : Option α := match a with | .x (.z (.y a)) => some a | _ => none\n\
+         @[export kids] def kids {α : Type} (r : Rose α) : Array (Rose α) := match r with | .node _ kids => kids",
+    );
+    for item in ["pub enum Tree<T0> {", "pub enum A<T0> {", "pub enum B<T0> {"] {
+        assert!(code.contains(item), "no `{item}` in:\n{code}");
+    }
+    run(
+        &code,
+        r#"
+        let start = inlean_runtime::live_objects();
+        let leaf = |a: &'static str| Box::new(Tree::Leaf { a });
+        let tree = Tree::Node { l: leaf("l"), r: leaf("r") };
+        assert_eq!(mirror(&tree), Tree::Node { l: leaf("r"), r: leaf("l") });
+        let nested = A::X { b: Box::new(B::Z { a: Box::new(A::Y { a: 5u8 }) }) };
+        assert_eq!(inner(&nested), Some(5));
+        let kid = |a: u8| Rose::Node { a: Wrap { val: a }, kids: vec![] };
+        assert_eq!(kids(&Rose::Node { a: Wrap { val: 1u8 }, kids: vec![kid(2), kid(3)] }), [kid(2), kid(3)]);
+        assert_eq!(inlean_runtime::live_objects(), start);
+        "#,
+    );
+}
+
+/// `structure <name> (α : Type) where a : α; n : Nat`
+fn holder(name: &str) -> String {
+    let fields = [field("a", &param(0), &object(0)), field("n", &lean_ty("Nat"), &object(1))];
+    generic_def(name, &["α"], "obj", true, None, &[ctor(&format!("{name}.mk"), 0, 2, 0, 0, &fields)])
+}
+
+/// The definition of a type with parameters names them `T0`, `T1` and so on, and its codec `C0`,
+/// `C1`: the type itself can have none of the names in use.
+#[test]
+fn rejects_type_named_like_its_own_type_parameter() {
+    let error = |name: &str| emit_err(&module_using_each(&[holder(name)], &[applied(name, &lean_ty("Nat"))])).message;
+    assert_eq!(
+        error("T0"),
+        "cannot be exported: the type `T0` and its type parameter `α` would both be `T0` in Rust; rename the type"
+    );
+    assert_eq!(
+        error("C0"),
+        "cannot be exported: the type `C0` would be `C0` in Rust, a name that the code generated for a type with \
+         parameters uses itself; rename the type"
+    );
+    // It has one parameter, so these are free.
+    for name in ["T1", "C1"] {
+        let code = emit_ok(&module_using_each(&[holder(name)], &[applied(name, &lean_ty("Nat"))]));
+        let body = format!(
+            "let x = {name} {{ a: 1u8, n: 2u8.into() }}; assert_eq!(roundtrip::<__{name}Codec<codec::UInt8>>(&x), x);"
+        );
+        run(&code, &body);
+    }
+}
+
+/// The types of the fields are named inside the definition, where a type parameter hides a type
+/// of the block with its name.
+#[test]
+fn rejects_field_whose_type_is_named_like_a_type_parameter() {
+    expand_err(
+        "structure T0 where n : UInt8\nstructure P (α : Type) where\n  a : α\n  t : T0\n\
+         @[export k] def k (p : P Nat) : UInt8 := p.t.n",
+        "`k` cannot be exported: the type `P` has a field `t : T0`, but the type `T0` and the type parameter `α` would \
+         both be `T0` in Rust; rename the type",
+    );
+}
+
+/// Only a name that is in use hides one: `T1` is free in a type with one parameter, and the
+/// codec of a field's type is not named `C0` when the type is.
+#[test]
+fn fields_whose_types_are_named_like_no_type_parameter_in_use() {
+    let code = expand_ok(
+        "structure T1 where n : UInt8\nstructure C0 where n : UInt8\n\
+         structure P (α : Type) where\n  a : α\n  t : T1\n  c : C0\n\
+         @[export k] def k (p : P Nat) : UInt8 := p.t.n + p.c.n",
+    );
+    run(&code, "assert_eq!(k(&P { a: 1u8.into(), t: T1 { n: 2 }, c: C0 { n: 3 } }), 5);");
+}
+
+/// A field over a type parameter gets the list of what can be over one, not the general one.
+#[test]
+fn rejects_field_that_cannot_be_over_a_type_parameter() {
+    for (import, declared) in
+        [("import Std.Data.HashMap\n", "m : Std.HashMap String α"), ("", "f : α → Nat"), ("", "inst : BEq α")]
+    {
+        expand_err(
+            &format!(
+                "{import}structure S (α : Type) where\n  {declared}\n  a : α\n@[export k] def k (s : S Nat) : Nat := s.a"
+            ),
+            &format!(
+                "`k` cannot be exported: the type `S` has a field `{declared}`, a type over a type parameter that cannot \
+                 cross into Rust: a type with parameters can hold `α` itself, and `Array`, `List`, `Option`, `Except`, \
+                 pairs and the block's own structures and inductive types over it, but no class instance, function, map or \
+                 collection of `import Inlean`; define the type at concrete types for those"
+            ),
+        );
+    }
 }
 
 /// The `#[derive(...)]` line of the generated definition `item` (such as `struct Point`).
