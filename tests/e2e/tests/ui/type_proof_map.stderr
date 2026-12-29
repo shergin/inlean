@@ -1,0 +1,5 @@
+error: `names` cannot be exported: the type `Counts` has a field `byName : Std.HashMap String Nat`, but it carries a proof (`some : 0 < byName.size`) about one Lean value, so it cannot hold a `Std.HashMap`, which is rebuilt from its entries each time it crosses and may come back as another Lean value
+ --> tests/ui/type_proof_map.rs:9:9
+  |
+9 |     def names (c : Counts) : Nat := c.byName.size
+  |         ^^^^^

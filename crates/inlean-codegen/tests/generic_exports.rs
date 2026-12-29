@@ -246,7 +246,7 @@ fn a_proof() {
     let proof = |what: &str| {
         format!(
             "`k` takes a proof (`{what}`), which a Rust caller cannot supply; export a function that is total on its \
-             argument types"
+             argument types, or one that takes a structure of the block that holds the argument with its proof"
         )
     };
     rejected("@[export k] def k {α : Type} (a b : α) (h : a = b) : α := a", 1, &proof("h : a = b"));

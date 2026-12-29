@@ -1,0 +1,5 @@
+error: `mk` cannot be exported: the type `Is` has a proof as a field and takes type parameters (`t`); several Lean types have one Rust type, as `Array` and `List` are both `Vec`, so the Rust type of `Is` would not say at which type a proof was made; write the structure at the types it is used at, without the parameter
+ --> tests/ui/type_proof_type_parameter.rs:7:9
+  |
+7 |     def mk (a : Array Nat) : Is (Array Nat) := { a := a, h := rfl }
+  |         ^^

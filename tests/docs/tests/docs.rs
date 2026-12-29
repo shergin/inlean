@@ -73,6 +73,7 @@ const DOCUMENTS: &[Document] = &[
     ("docs/guide/types.md", &[
         Whole(example!("types_word_counts")),
         Whole(example!("types_jobs")),
+        Whole(example!("types_sorted")),
         Whole(example!("types_generic")),
     ]),
 ];

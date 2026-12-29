@@ -79,6 +79,8 @@ Works today, end to end:
   Lean carries values of the types its caller chooses, unconverted.
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
+- Structures that carry a proof: a structure with a proof as a field is a Rust struct with private
+  fields, which Rust code reads and passes back and only Lean code makes.
 
 Not built yet: the string primitives outside `lean.h` (a snippet that reaches a
 missing primitive fails to compile and names it).
@@ -395,25 +397,25 @@ a trusted function), and where the lent value comes back out in the result. Code
 reads it, through `@&`, reads the caller's value. The caller's value is never changed or moved
 out of.
 
-`Value<C>` is a Lean value together with its type and the one reference its holder owns.
-Dropping it releases the reference. That is what makes the conversions safe functions. A
-wrapper makes two unsafe claims. One is `Value::from_raw`, where it states what the Lean
-function returned; a wrapper whose block uses only scalars makes its result with the safe
-`Value::from_scalar` instead. The other is `Pass::lend`, also hidden, through which a parameter
-of a type Lean holds unconverted becomes a `Value`: `into_lean` for a value given up, and
-`Codec::lent` for a reference (`&T`, `&Box<T>`, `&Rc<T>`, `&Arc<T>`). The wrapper calls it in
-an `unsafe` block, which claims that every reference Lean takes to the value is given up
-before the argument's borrow ends. The claim holds because the
-argument's borrow lasts at least until the wrapper returns, and the wrapper converts what Lean
-returned before it returns, so a lent value in the result comes out as a clone; and Lean keeps
-nothing from one call to the next but constants, which are closed terms and cannot contain an
-argument. A panic that unwinds through the generated code leaks the objects in its frames, lent
-ones included, and a leaked object is never read again. The block is written only for a
-parameter whose codec is `codec::Opaque`, the one that lends. Every other `impl Pass<T>`
-parameter goes through the safe `Pass::pass`, which converts, so a wrapper over numbers,
-strings and the block's own structures makes no such claim.
-A conversion of a primitive type of the crate may panic; it leaves no Lean object behind, since
-what was made so far is held by `Value`s or a guard and released as the panic unwinds.
+`Value<C>` is a Lean value together with its type and the one reference its holder owns. Dropping it
+releases the reference. That is what makes the conversions safe functions. A wrapper makes two
+unsafe claims. One is `Value::from_raw`, where it states what the Lean function returned; a wrapper
+whose block uses only scalars makes its result with the safe `Value::from_scalar` instead, unless a
+type that carries a proof crosses (see Structures that carry a proof). The other is `Pass::lend`,
+also hidden, through which a parameter of a type Lean holds unconverted becomes a `Value`:
+`into_lean` for a value given up, and `Codec::lent` for a reference (`&T`, `&Box<T>`, `&Rc<T>`,
+`&Arc<T>`). The wrapper calls it in an `unsafe` block, which claims that every reference Lean takes
+to the value is given up before the argument's borrow ends. The claim holds because the argument's
+borrow lasts at least until the wrapper returns, and the wrapper converts what Lean returned before
+it returns, so a lent value in the result comes out as a clone; and Lean keeps nothing from one call
+to the next but constants, which are closed terms and cannot contain an argument. A panic that
+unwinds through the generated code leaks the objects in its frames, lent ones included, and a leaked
+object is never read again. The block is written only for a parameter whose codec is
+`codec::Opaque`, the one that lends. Every other `impl Pass<T>` parameter goes through the safe
+`Pass::pass`, which converts, so a wrapper over numbers, strings and the block's own structures
+makes no such claim. A conversion of a primitive type of the crate may panic; it leaves no Lean
+object behind, since what was made so far is held by `Value`s or a guard and released as the panic
+unwinds.
 
 What is copied and what is moved:
 
@@ -904,6 +906,83 @@ instance, a function, a `Std.HashMap` or a `Std.HashSet` over a type parameter i
 message that says what a generic export can carry (`cannot_cross` in `boundary.rs`). A collection
 of `import Inlean` over one is rejected by `held_problem`, since the block instantiates it at
 concrete types. A type that is not `Clone` is rustc's error, at the call.
+
+### Structures that carry a proof
+
+A structure of the block with a proof as a field is generated as a struct with private fields:
+`structure Sorted where items : Array UInt32; sorted : items.toList.Pairwise (· ≤ ·)` is `pub struct
+Sorted { items: Vec<u32> }`, with `items(&self) -> &Vec<u32>` and `into_parts(self) -> Vec<u32>`. In
+the code such a type is called sealed. A checked constructor is an export the user writes, one that
+returns `Option Sorted` or a `Sorted` it proves; none is generated.
+
+**The definition.** It has the fields, names and derives of any other generated struct. Proofs have
+no Rust counterpart, and the type's documentation gives each with its proposition. A method returns
+by value what an export takes by value, and a reference otherwise. A field whose method would hide
+`clone`, `clone_from`, `eq`, `ne`, `fmt`, `hash` or `into_parts` is rejected. A struct with no
+stored field has one private field of type `()`: without it, `Witness {}` would be a value.
+
+**Why a module.** The macro expands inside the user's module, and a private field is visible in the
+module that defines it. So the sealed types of a block, with their methods and codecs, are in a
+private module of their own beside the block's hidden module, `{module_name}_sealed`, and are
+exported again by name. It starts with `use super::*;`, through which it sees the other generated
+types.
+
+**Why it is sound.** A theorem about a function that takes a `Sorted` uses the proof in the value. A
+value of the Rust type exists only if a conversion from Lean made it or it is a clone of one: no
+other code can name the fields, and there is no `&mut` to them. The conversions are those of any
+structure over its stored fields and test nothing. What Lean proved of the value still holds when it
+comes back, and nothing is added to what is trusted, if two things are true: it comes back as the
+same Lean value of the same Lean type, and it does not change while Rust holds it. The next two
+rules see to that.
+
+**What a sealed type may hold.** A proof is about one Lean value, not about every value that Rust
+holds to be equal to it, and it outlives the call that made it. inlean knows that a value stays what
+it was only of the Rust types it chose itself: a shared reference to one changes nothing, a clone is
+a copy, and all conversions but one give back the same Lean value after Lean → Rust → Lean. The
+collections of `import Inlean` are among them, since they cross as they are. Three kinds of type are
+rejected at any depth, by `unstable` in `boundary.rs`, which looks in the fields of a sealed type
+and in what those hold, with type arguments filled in:
+
+- `Std.HashMap` and `Std.HashSet`, which are rebuilt on each crossing from their entries, in the
+  order Rust lists them. Two maps with the same entries can be different Lean values, whose `toList`
+  differ.
+- A type under `[package.metadata.inlean.types]`. The contract of its conversion covers a value that
+  starts in Rust, not one that starts in Lean.
+- An opaque or a foreign type. The generator sees the path of the Rust type and not the type, which
+  may change through a shared reference, share state with a clone the caller keeps, or have a
+  `Clone` that is not a copy. The contract of a trusted function does not cover that: a function
+  that reads a counter is honest, and it is the caller who counts.
+
+The rule also covers the elements of a collection of `import Inlean`. The collection crosses as it
+is, but it lends its elements to Rust, and each read in Lean converts one.
+
+**One Rust type, one Lean type.** A sealed type takes no type parameters, so its Rust type stands
+for one Lean type, with the instances its definition fixes. With a parameter it would not: `Array
+Nat` and `List Nat` are both `Vec<Nat>`, and in a generic export or a trusted function a type
+parameter is whatever Rust type the caller has. A value of `structure Is (α : Type) where a : α; h :
+α = Array Nat` made at one of them could be passed where Lean has another, and `cast` along `h`
+would read an object of one kind as another. The codec has no codec parameters for the same reason,
+so no codec or `Primitive` that gives back another value than it was given can stand for a field's.
+A plain generic type of the block, or a generic export, can be used at a sealed type: it holds the
+value as it is.
+
+**Why the block is over objects.** The hidden functions of a block over numbers are safe Rust, which
+is right when any number is an argument they are defined for. One that takes a sealed value
+represented as a number relies on the proof. So a block in which a sealed type crosses is always
+emitted in the other form: its functions, and those that stand before trusted functions, are `unsafe
+fn`, and the claim that the arguments are values Lean made is the wrapper's.
+
+**Numbers.** `Value::from_scalar` is a safe function that makes a value from any scalar. So `Codec`
+has a hidden constant, `ANY_SCALAR`: whether every scalar of `Repr` is a value of the type. It is
+`true` by default and `false` in the codec of a sealed type, and `from_scalar` asserts it at compile
+time. A codec with the representation of another takes that one's constant: `Via`, `Boxed`, and a
+generated one for a structure represented as a field that carries a proof or is a type parameter.
+Inside these codecs the conversion is an `unsafe` cast, whose claim is that the structure is its
+field.
+
+**In an enum.** The variants of a Rust enum are as public as the enum, so a proof in a constructor
+of an inductive type is rejected. The message says to move the fields and the proof to a structure,
+which the constructor then holds.
 
 ### Trusted functions and foreign types
 
@@ -1439,9 +1518,9 @@ the argument is, which is the form `Value::into_object` gives every codec's valu
 structure with a single stored field of a parameter's type changes representation with its
 argument, and the wrapper computes that from the instantiated field type.
 
-Not supported: types with indices or with parameters that are not types (`Vec3 (n : Nat)`),
-types that do not use a parameter in any field, and types with a proof as a field, since a
-Rust value cannot carry the proof.
+Not supported: types with indices or with parameters that are not types (`Vec3 (n : Nat)`), types
+that do not use a parameter in any field, and a proof in a constructor of a type that becomes an
+enum. A structure can have a proof as a field (see Structures that carry a proof).
 
 Planned: unboxed arrays of the other scalar types, and an optional feature for `serde`. The
 types of `num-bigint` are in `inlean-numeric` instead (see Big-integer libraries).
@@ -1509,6 +1588,10 @@ the block declares `opaque`, which Lean code has no way to look inside or to mak
 about a function over it holds whatever the Rust value is. What the runtime does with such a
 value, holding it, sharing it and dropping it, is part of the runtime that is trusted already
 (see Opaque types).
+
+A structure that carries a proof adds nothing: a value of its Rust type is one Lean made, and it
+comes back as the same Lean value of the same Lean type (see Structures that carry a proof, and what
+is not checked under Known gaps).
 
 A type parameter of an exported function adds nothing either. The theorems about the function are
 about every type, and Lean's code cannot look inside a value of one it does not know (see Generic
@@ -1663,6 +1746,23 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   see the block.
 - A bound declaration cannot be an effect: one that returns `IO` is not supported, as no
   `IO` is.
+- A structure with a proof as a field cannot have type parameters. The Rust type would have to say
+  at which Lean type the proof was made, and it does not: several Lean types have one Rust type, a
+  type parameter of a trusted function is an `inlean::Generic` that a generic export takes like any
+  other type, and the driver reports an instance argument of a type without saying which it is.
+- The hidden functions of a block emitted as safe Rust can be called by their hidden names. One
+  whose Lean argument is a proof, or a value that Lean proved something of, then runs with an
+  argument the proof does not cover. This is so of any such block, with or without a structure that
+  carries a proof: `safeDiv (a b : UInt32) (h : b ≠ 0)` that an export calls is a safe `fn` of two
+  numbers. It cannot cause undefined behaviour, since the code is safe Rust. A block in which a
+  sealed type crosses is not emitted so.
+- No checked constructor is generated for a structure that carries a proof. A proof in a constructor
+  of an inductive type is not supported, and neither are `Subtype` and `Fin n` in a signature.
+- In a block inside a function body, `super` in a module the macro writes is the module around the
+  function, not the function. So a declaration bound to a Rust function does not compile there, and
+  neither does a structure that carries a proof with a field of a generated type that carries none:
+  rustc reports an unresolved name at the macro. A structure whose fields are of other types works,
+  and so do plain structures and maps.
 - Greek identifiers in the token form trigger rustc's `mixed_script_confusables` lint.
 - The rust-analyzer path (cache only) has been run over LSP, not in an editor's UI, with
   rust-analyzer 1.97.1 and the 0.3.3113 and 0.3.3130 standalone builds, all of which expand
@@ -1799,6 +1899,49 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   `impl Pass<Option<T>>` and `impl Pass<Pair<A, B>>` by value and by reference.
 - `impl<T: Clone> External<T> { const CLASS: &'static Class = &Class { free: free_external::<T> };
   }` compiles without `T: 'static`, and nothing in the runtime uses `TypeId` or `Any`.
+- The driver reports a field that is a proof with the layout `erased` and the type `proof`, and with
+  its proposition as Lean prints it: `List.Pairwise (fun x1 x2 => x1 ≤ x2) items.toList`.
+- A proof has no slot in the object. `structure Range where lo : UInt32; le : lo ≤ 100; hi : UInt32;
+  ok : lo ≤ hi` has 8 bytes of scalars, `lo` at offset 0 and `hi` at offset 4.
+- A structure with one stored field and proofs is represented as that field: one of an `Array` is
+  passed as `obj`, one of a `Nat` as `tobj`. The index `trivial` that the driver gives counts the
+  proofs: it is 1 for `structure P where h : 1 = 1; n : Nat`.
+- `structure Wider extends Pos where label : String; short : label.length < 10` has the fields
+  `toPos : Pos`, `label` and the proof.
+- A structure with only proofs is a proposition unless its type is written: `structure Witness :
+  Type where h : 1 + 1 = 2` is passed as `tagged`, with one erased field and nothing stored.
+- A proof about a type parameter does not stay with the type it was made at, which is why a sealed
+  type has none. With `structure Is (α : Type) where a : α; h : α = Array Nat`, an `Is<Vec<Nat>>`
+  made at `Array Nat` could be passed to an export over `Is (List Nat)` or `Is α`, where Lean's code
+  `cast` a list or a carried Rust value to an array: a panic in a debug build, a size of 0 or
+  4311915824 in a release build. An `Is<Generic<'_, 0>>` that a trusted function received could be
+  passed to the export over `Is α` with the same effect. An export over the structure at
+  `Inlean.HashMap` with one `Hashable` instance took a value made at another. A codec written in the
+  crate, or `Via` with a `Primitive` that counts, in the place of a field's codec made a `Same { a:
+  1, b: 2 }` of a value with `h : a = b`.
+- With `structure Same where a : Tok; b : Tok; h : a = b` over an opaque `Tok` whose Rust type holds
+  an `AtomicU32`, `s.a().0.store(5, ..)` in Rust after `dup` returned `s` made a function return
+  `true` that is proved to return `false`, with a trusted function that does no more than read the
+  counter. This is why a sealed type holds no opaque or foreign value.
+- In a block over numbers emitted as safe Rust, the hidden function of an export over `structure
+  Even where n : UInt32; h : n % 2 = 0` took 3, and the function before a trusted one gave it an
+  `Even { n: 3 }`, which is why a block with a sealed type is not emitted so.
+- For `structure P32 where h : 1 = 1; n : UInt32; k : n < 10`, `<__P32Codec as
+  Codec>::from_lean(Value::from_scalar(99))` made a `P32 { n: 99 }`, which is why `ANY_SCALAR`
+  exists.
+- `inductive Shape where | circle (r : Nat) (h : 0 < r) | dot` is reported with `"structure": false`
+  and the proof as a field of `circle`.
+- `if h : P then some ⟨x, h⟩ else none` compiles for a decidable `P`, a conjunction included, whose
+  parts are `h.1` and `h.2`.
+- `Std.HashMap.ofList [(0, "a"), (8, "b"), (16, "c")]` lists its keys as `[16, 0, 8]`, and the same
+  entries in reverse order as `[0, 16, 8]`.
+- A struct in a private module with private fields, exported again with `pub use`, cannot be built,
+  changed or copied with struct-update syntax by the module around it: E0451 and E0616. `use
+  super::*;` inside gives the other generated types, the private imports of the module around it,
+  and the names exported again from the module itself, without a conflict.
+- In a module declared inside a function, `use super::*;` takes names from the module around the
+  function. If that has a type of the same name, it is taken without an error, so the module of the
+  sealed types also names the block's own hidden module when it needs types from outside.
 - Unstable in proc macros as of rustc 1.100: `Span::join`, `Literal::subspan`, `Diagnostic`,
   tracked paths. Hence token-range spans via a spanned `compile_error!`, and `include_bytes!` to
   track `lean_file!` inputs.

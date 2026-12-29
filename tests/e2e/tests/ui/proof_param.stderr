@@ -1,4 +1,4 @@
-error: `safeDiv` takes a proof (`h : (b != 0) = true`), which a Rust caller cannot supply; export a function that is total on its argument types
+error: `safeDiv` takes a proof (`h : (b != 0) = true`), which a Rust caller cannot supply; export a function that is total on its argument types, or one that takes a structure of the block that holds the argument with its proof
  --> tests/ui/proof_param.rs:3:9
   |
 3 |     def safeDiv (a b : UInt32) (h : b != 0) : UInt32 := a / b

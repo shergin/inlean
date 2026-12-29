@@ -795,7 +795,11 @@ fn rejects_proof_parameter_in_export() {
     );
     let e = single_error(&m);
     assert_eq!(e.decl, "idp");
-    assert!(e.message.contains("takes a proof") && e.message.contains("`h : PROOF`"), "{}", e.message);
+    assert_eq!(
+        e.message,
+        "takes a proof (`h : PROOF`), which a Rust caller cannot supply; export a function that is total on its argument \
+         types, or one that takes a structure of the block that holds the argument with its proof"
+    );
 }
 
 #[test]

@@ -1,4 +1,5 @@
-//! Committed results (`.inlean/`, `INLEAN_VENDOR`) and the `trust-compiler` option, by
+//! Committed results (`.inlean/`, `INLEAN_VENDOR`), the `trust-compiler` option and a rejection
+//! that needs a table of `Cargo.toml`, which the programs of `tests/ui` cannot have, by
 //! running `cargo` on scratch crates in a temporary directory.
 //!
 //! SLOW: every test runs nested `cargo build`s (and Lean for blocks that are not cached).
@@ -413,5 +414,72 @@ fn trust_compiler_option() {
         !output.status.success(),
         "the crate still builds after `trust-compiler` was turned off: the old expansion is reused"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A structure whose proof is about values of an opaque type. The type is a counter: `differ` is
+/// proved to be `false`, and would be `true` once one of the two counted.
+const COUNTERS: &str = r##"
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[derive(Debug)]
+pub struct Tok(pub AtomicU32);
+
+impl Clone for Tok {
+    fn clone(&self) -> Tok {
+        Tok(AtomicU32::new(weight(self)))
+    }
+}
+
+impl PartialEq for Tok {
+    fn eq(&self, other: &Tok) -> bool {
+        weight(self) == weight(other)
+    }
+}
+
+pub fn weight(tok: &Tok) -> u32 {
+    tok.0.load(Ordering::SeqCst)
+}
+
+inlean::lean! {
+    opaque Tok : Type
+
+    @[extern "weight"]
+    opaque weight (t : @& Tok) : UInt32
+
+    structure Same where
+      a : Tok
+      b : Tok
+      h : a = b
+
+    @[export dup]
+    def dup (t : Tok) : Same := { a := t, b := t, h := rfl }
+
+    @[export differ]
+    def differ (s : Same) : Bool := weight s.a != weight s.b
+
+    theorem differ_false (s : Same) : differ s = false := by simp [differ, s.h]
+}
+
+fn main() {}
+"##;
+
+/// SLOW. A structure with a proof cannot hold a value of a type that `Cargo.toml` names.
+#[test]
+fn a_named_type_under_a_proof() {
+    let root = scratch("named");
+    let target = root.join("target");
+    let env = Env { cache: &root.join("cache"), vendor: None, no_lean: false, target: Some(&target) };
+    let tables = "\n[package.metadata.inlean.opaque]\n\"Tok\" = \"crate::Tok\"\n\n\
+                  [package.metadata.inlean.trusted]\n\"weight\" = \"crate::weight\"\n";
+    let krate = root.join("counters");
+    write_crate(&krate, "vend_counters", COUNTERS, tables);
+    let stderr = failed(&cargo(&krate, &["build"], &env), "a counter under a proof");
+    let message = "error: `dup` cannot be exported: the type `Same` has a field `a : Tok`, but it carries a proof \
+                   (`h : a = b`) about one Lean value, so it cannot hold a `Tok`, whose Rust type the crate names in \
+                   Cargo.toml: nothing says that such a value stays as it was while Rust holds it";
+    assert!(stderr.contains(message), "{stderr}");
+    let line = COUNTERS.lines().position(|line| line.contains("def dup")).unwrap() + 1;
+    assert!(stderr.contains(&format!("src/main.rs:{line}:9")), "{stderr}");
     let _ = std::fs::remove_dir_all(&root);
 }

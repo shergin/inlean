@@ -1,0 +1,5 @@
+error: `digest` cannot be exported: the type `Digest` has a proof as a field, so its field `hash : UInt64` is read by a method, and `hash` would hide a method the Rust type already has; rename the field
+ --> tests/ui/type_proof_method_name.rs:7:9
+  |
+7 |     def digest (d : Digest) : UInt64 := d.hash
+  |         ^^^^^^

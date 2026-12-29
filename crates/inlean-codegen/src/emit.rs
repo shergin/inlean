@@ -10,7 +10,8 @@
 //! * A self tail call becomes a reassignment of the parameters and `continue` of a loop
 //!   around the function body.
 //!
-//! A snippet whose functions use only unboxed scalars is translated to safe Rust. Otherwise
+//! A snippet whose functions use only unboxed scalars, and in which no type that carries a proof
+//! crosses the boundary, is translated to safe Rust. Otherwise
 //! every function of the snippet is an `unsafe fn` over the runtime's objects, with the
 //! reference counting Lean's compiler inserted, exactly as the C emitter would write it.
 
@@ -91,7 +92,11 @@ fn first_failure<'a>(
 /// translated usually fails in several of them at once. Each exported function is reported
 /// once, with the first reason on the way from it.
 pub fn emit(module: &Module, module_name: &str, runtime: &str) -> Result<String, Vec<Unsupported>> {
-    // Safe Rust if the snippet allows it; the object runtime otherwise.
+    // Safe Rust if the snippet allows it; the object runtime otherwise. A function that relies on
+    // a proof is not safe to call with any number, even if a number is all it takes.
+    if boundary::carries_proofs(module) {
+        return emit_as(module, module_name, runtime, true);
+    }
     emit_as(module, module_name, runtime, false).or_else(|_| emit_as(module, module_name, runtime, true))
 }
 
@@ -318,7 +323,10 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     let mut before = Vec::new();
     let mut lent = Vec::new();
     let mut args = Vec::new();
-    let mut objects = false;
+    // Where Lean proved something of what it passes, the function is `unsafe` whatever it takes:
+    // the claim that Lean passed the arguments is the caller's.
+    let proofs = boundary::carries_proofs(module);
+    let mut objects = proofs;
     // The Rust types of the values that the Rust function gives to a Lean function it takes.
     let mut given = Vec::new();
     for (i, (param, ir)) in bound.params.iter().zip(&decl.params).enumerate() {
@@ -373,7 +381,8 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
         let codec = &surface.codec;
         params.push(format!("x_{i}: {}", repr(ir.ty)));
         if ir.ty.scalar().is_some() {
-            args.push(format!("<{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::from_scalar(x_{i}))"));
+            let from = if proofs { "from_raw" } else { "from_scalar" };
+            args.push(format!("<{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::{from}(x_{i}))"));
         } else if ir.borrow {
             objects = true;
             before.push(format!("let l{i} = ::core::mem::ManuallyDrop::new({runtime}::Value::<{codec}>::from_raw(x_{i}));"));
@@ -993,7 +1002,8 @@ impl<'a> FnEmitter<'a> {
 
 fn takes_a_proof(param: &ExportParam) -> String {
     format!(
-        "takes a proof (`{} : {}`), which a Rust caller cannot supply; export a function that is total on its argument types",
+        "takes a proof (`{} : {}`), which a Rust caller cannot supply; export a function that is total on its argument types, \
+         or one that takes a structure of the block that holds the argument with its proof",
         param.name, param.pp
     )
 }

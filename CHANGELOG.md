@@ -10,6 +10,19 @@
   and the block's own types as well, and nothing is added to what is trusted. A class instance, a
   function, a map or a collection of `import Inlean` over a type parameter fails the build. See
   [generic functions](docs/guide/types.md#generic-functions).
+- A structure with a proof as a field, such as `structure Sorted where items : Array UInt32; sorted
+  : items.toList.Pairwise (· ≤ ·)`, crosses into Rust, where it used to fail the build. It becomes a
+  struct with private fields, a method that reads each field and `into_parts`. Only Lean code can
+  make a value, so every value in Rust satisfies what Lean proved of it, and nothing is tested when
+  one crosses. A type parameter of such a structure fails the build, and so do a `Std.HashMap`, a
+  `Std.HashSet`, an opaque or a foreign type or a type of the crate's own inside it and a proof in a
+  constructor of an inductive type. See [structures that carry a
+  proof](docs/guide/types.md#structures-that-carry-a-proof).
+
+### Changed
+
+- The error for a proof as a parameter of an export also says that the function can take a structure
+  that holds the argument with its proof.
 
 ### Fixed
 

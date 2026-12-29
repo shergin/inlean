@@ -4,8 +4,9 @@ How to use inlean, one subject per page. The [README](../../README.md) is the ov
 
 - [Writing a block](blocks.md): the three forms of a block, what Lean code in a block may use,
   and what it cannot use yet.
-- [Types at the boundary](types.md): which Rust type each Lean type of an exported function
-  becomes, when a value is moved or copied, and how an exported function is generic.
+- [Types at the boundary](types.md): which Rust type each Lean type of an exported function becomes,
+  when a value is moved or copied, how a structure carries a proof into Rust, and how an exported
+  function is generic.
 - [Your own types](primitive-types.md): how a Rust type of the crate's choosing, such as a
   256-bit integer, stands for a Lean type.
 - [Big-integer libraries](numeric.md): how `inlean-numeric` makes `Nat`, `Int` and `BitVec` the

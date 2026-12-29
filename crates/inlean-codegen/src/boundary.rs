@@ -269,6 +269,89 @@ pub(crate) fn held_problem(ty: &LeanTy, module: &Module, signature: Signature) -
     args.iter().find_map(|arg| held_problem(arg, module, signature))
 }
 
+/// The proof a type of the snippet carries, if its Rust type is sealed: a structure with a proof
+/// as a field becomes a struct that only its codec can make, so that every value of it in Rust
+/// is one Lean made. The first proof, for messages.
+fn proof(def: &TypeDef) -> Option<&FieldDef> {
+    def.ctors.first().filter(|_| is_struct(def))?.fields.iter().find(|f| is_proof(f))
+}
+
+fn is_proof(field: &FieldDef) -> bool {
+    field.layout == Layout::Erased && field.ty == LeanTy::Proof
+}
+
+/// What a value of type `ty` can hold that may not stay the Lean value it is, if anything, with
+/// the reason. A proof outlives the call that made it, so what it is about has to come back from
+/// Rust as the same Lean value, and must not change while Rust holds it. That is known of the
+/// Rust types inlean chose, whose conversions give back the value that went out, but for those of
+/// the maps and sets of Lean's library. It is not known of a type the crate names.
+///
+/// `seen` stops at a type that is being looked at already. A type of the snippet is looked at
+/// with its arguments filled in, and that comes to an end: Lean has a type take itself at its own
+/// parameters only, so each type is met at finitely many arguments.
+fn unstable(ty: &LeanTy, module: &Module, seen: &mut Vec<LeanTy>) -> Option<String> {
+    let LeanTy::Const(name, args) = ty else { return None };
+    if primitive(ty, module).is_some() {
+        return Some(format!(
+            "`{}`, whose Rust type the crate chose under `[package.metadata.inlean.types]` in Cargo.toml: the \
+             conversion may give back another Lean value",
+            written(ty)
+        ));
+    }
+    if matches!(name.as_str(), "Std.HashMap" | "Std.HashSet") {
+        return Some(format!(
+            "a `{name}`, which is rebuilt from its entries each time it crosses and may come back as another Lean value"
+        ));
+    }
+    if held(name, module).is_some() {
+        return Some(format!(
+            "a `{name}`, whose Rust type the crate names in Cargo.toml: nothing says that such a value stays as it was \
+             while Rust holds it"
+        ));
+    }
+    if seen.contains(ty) {
+        return None;
+    }
+    seen.push(ty.clone());
+    if let Some(def) = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len()) {
+        let mut fields = def.ctors.iter().flat_map(stored);
+        return fields.find_map(|field| unstable(&substitute(&field.ty, args), module, seen));
+    }
+    // The elements of a collection of the library are Rust values, and each read converts one.
+    // Its other arguments are instances.
+    let elements = collection(name).map_or(args.len(), |(_, elements)| elements);
+    args.iter().take(elements).find_map(|arg| unstable(arg, module, seen))
+}
+
+/// Whether a type that carries a proof crosses. The snippet's functions are then `unsafe`, also
+/// those over numbers alone: they take a number for a value that Lean proved something of.
+pub(crate) fn carries_proofs(module: &Module) -> bool {
+    crossing(module).0.into_iter().any(|def| proof(def).is_some())
+}
+
+/// Whether every scalar is a value of `ty`, a type that Lean passes as a scalar: the constant
+/// `ANY_SCALAR` of its codec. It is not where the type carries a proof, or is represented as a
+/// field whose type does.
+fn any_scalar(ty: &LeanTy, module: &Module) -> bool {
+    let LeanTy::Const(name, args) = ty else { return true };
+    let Some(def) = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len()) else { return true };
+    if proof(def).is_some() {
+        return false;
+    }
+    // A structure is not a field of itself, so this ends.
+    let field = def.trivial.and_then(|index| def.ctors.first()?.fields.get(index as usize));
+    field.is_none_or(|field| any_scalar(&substitute(&field.ty, args), module))
+}
+
+/// Whether a value of `ty` is represented as one of a type parameter: it is the parameter, or a
+/// structure represented as a field that is.
+fn is_parameter(ty: &LeanTy, module: &Module) -> bool {
+    let LeanTy::Const(name, args) = ty else { return matches!(ty, LeanTy::Param(_)) };
+    let def = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len());
+    let field = def.and_then(|def| def.ctors.first()?.fields.get(def.trivial? as usize));
+    field.is_some_and(|field| is_parameter(&substitute(&field.ty, args), module))
+}
+
 /// What the code of the export `decl` does that it must not: look inside a type a Rust value
 /// stands for.
 pub(crate) fn inspection_problem(decl: &str, module: &Module) -> Option<String> {
@@ -641,6 +724,11 @@ fn codec_name(def: &TypeDef) -> Result<String, String> {
     Ok(format!("__{}Codec", rust_type_name(def)?))
 }
 
+/// Whether the Rust type generated for a type of the snippet is a struct. Any other is an enum.
+fn is_struct(def: &TypeDef) -> bool {
+    def.structure && def.ctors.len() == 1
+}
+
 /// The fields of a constructor that exist at run time.
 fn stored(ctor: &CtorDef) -> impl Iterator<Item = &FieldDef> {
     ctor.fields.iter().filter(|f| f.layout != Layout::Erased)
@@ -687,6 +775,11 @@ fn reaches(module: &Module, from: &LeanTy, to: &str, seen: &mut Vec<String>) -> 
         .flat_map(|t| &t.ctors)
         .flat_map(stored)
         .any(|field| reaches(module, &field.ty, to, seen))
+}
+
+/// Whether `ty` is or mentions the type named `name`.
+fn names(ty: &LeanTy, name: &str) -> bool {
+    matches!(ty, LeanTy::Const(own, args) if own == name || args.iter().any(|arg| names(arg, name)))
 }
 
 /// Whether `ty` mentions type parameter `index`.
@@ -792,14 +885,26 @@ struct Field<'a> {
     codec: String,
 }
 
+/// The methods that the Rust type of a structure with a proof has whatever its fields are. One
+/// named after a field would be called in place of these.
+const METHODS: &[&str] = &["clone", "clone_from", "eq", "ne", "fmt", "hash", "into_parts"];
+
+/// The stored fields of a constructor. A proof is not one of them, and only a struct can leave it
+/// out: its fields can be private, which those of an enum cannot.
 fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field<'a>>, String> {
     let mut out = Vec::new();
     for (i, field) in ctor.fields.iter().enumerate() {
         match field.layout {
-            Layout::Erased if field.ty == LeanTy::Proof => {
+            Layout::Erased if is_proof(field) && is_struct(def) => continue,
+            Layout::Erased if is_proof(field) => {
                 return Err(format!(
-                    "the type `{}` has a proof as a field (`{} : {}`), which a Rust value cannot carry",
-                    def.name, field.name, field.pp
+                    "the type `{}` has a proof in its constructor `{}` (`{} : {}`), and a Rust enum cannot keep its \
+                     variants from being built without it; put the fields and the proof in a structure of the block, and \
+                     give the constructor a field of that type",
+                    def.name,
+                    last_component(&ctor.name),
+                    field.name,
+                    field.pp
                 ));
             }
             Layout::Erased | Layout::Other => {
@@ -820,6 +925,22 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
         })?;
         let name = snake_case(&field.name);
         let name = if is_plain_identifier(&name) { name } else { format!("field{i}") };
+        if let Some(proof) = proof(def) {
+            if let Some(what) = unstable(&field.ty, cx.module, &mut Vec::new()) {
+                return Err(format!(
+                    "the type `{}` has a field `{} : {}`, but it carries a proof (`{} : {}`) about one Lean value, so it \
+                     cannot hold {what}",
+                    def.name, field.name, field.pp, proof.name, proof.pp
+                ));
+            }
+            if METHODS.contains(&name.as_str()) {
+                return Err(format!(
+                    "the type `{}` has a proof as a field, so its field `{} : {}` is read by a method, and `{name}` would \
+                     hide a method the Rust type already has; rename the field",
+                    def.name, field.name, field.pp
+                ));
+            }
+        }
         out.push(Field { def: field, name, ty: mapping.rust, codec: mapping.codec });
     }
     Ok(out)
@@ -907,11 +1028,46 @@ fn take(ctor: &CtorDef, fields: &[Field], rt: &str, make: &dyn Fn(Vec<String>) -
     out
 }
 
+/// The methods that read a struct with private fields: one for each field, and one that takes
+/// the struct apart.
+fn readers(fields: &[Field], cx: Context) -> String {
+    let mut out = String::new();
+    for Field { def, name, ty, .. } in fields {
+        // What an exported function takes by value is returned by value.
+        let copied = !matches!(def.ty, LeanTy::Param(_))
+            && surface(&def.ty, cx.rt, cx.module, cx.unique, cx.signature).is_some_and(|s| s.passing == Passing::Value);
+        let by = if copied { "" } else { "&" };
+        let _ = writeln!(out, "    #[doc = {:?}]", format!(" The field `{}`.", def.name));
+        let _ = writeln!(out, "    pub fn {name}(&self) -> {by}{ty} {{\n        {by}self.{name}\n    }}");
+    }
+    let list = |item: fn(&Field) -> String| fields.iter().map(item).collect::<Vec<_>>().join(", ");
+    let (types, values) = (list(|f| f.ty.clone()), list(|f| format!("self.{}", f.name)));
+    let (doc, types, values) = match fields.len() {
+        1 => (format!(" The field `{}`, without the proof.", fields[0].def.name), types, values),
+        _ => (" The fields in order, without the proof.".to_owned(), format!("({types})"), format!("({values})")),
+    };
+    let _ = writeln!(out, "    #[doc = {doc:?}]");
+    let _ = writeln!(out, "    pub fn into_parts(self) -> {types} {{\n        {values}\n    }}");
+    out
+}
+
 /// The Rust definition of one type of the snippet, with its codec.
 fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, unique: &str) -> Result<String, String> {
     let name = rust_type_name(def)?;
     if generated.iter().filter(|t| rust_type_name(t).as_deref() == Ok(&name)).count() > 1 {
         return Err(format!("two types of the block would both be the Rust type `{name}`"));
+    }
+    if let (Some(_), false) = (proof(def), def.params.is_empty()) {
+        // The Rust type of a value has to say of which Lean type it is: that is the one the proof
+        // was made at.
+        let names = def.params.iter().map(|param| format!("`{param}`")).collect::<Vec<_>>().join(", ");
+        let s = if def.params.len() == 1 { "" } else { "s" };
+        return Err(format!(
+            "the type `{0}` has a proof as a field and takes type parameters ({names}); several Lean types have one Rust \
+             type, as `Array` and `List` are both `Vec`, so the Rust type of `{0}` would not say at which type a proof \
+             was made; write the structure at the types it is used at, without the parameter{s}",
+            def.name
+        ));
     }
     // Its definition has a type parameter `T{i}` for each parameter, and its codec a `C{i}`.
     for (i, param) in def.params.iter().enumerate() {
@@ -948,13 +1104,17 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
         0 => String::new(),
         count => format!("<{}>", (0..count).map(item).collect::<Vec<_>>().join(", ")),
     };
-    let is_struct = def.structure && ctors.len() == 1;
+    let is_struct = is_struct(def);
+    let sealed = proof(def).is_some();
     let variant_name = |ctor: &CtorDef| upper_camel_case(last_component(&ctor.name));
     // The path of a constructor, and the same with its fields filled by `items`.
     let path = |ctor: &CtorDef| if is_struct { name.clone() } else { format!("{name}::{}", variant_name(ctor)) };
     let with_fields = |ctor: &CtorDef, items: Vec<String>| {
         if items.is_empty() && !is_struct {
             path(ctor)
+        } else if items.is_empty() && sealed {
+            // Nothing is stored, and still the struct has a private field.
+            format!("{} {{ proved: () }}", path(ctor))
         } else {
             format!("{} {{ {} }}", path(ctor), items.join(", "))
         }
@@ -968,6 +1128,21 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
     for line in def.doc.trim().lines() {
         let _ = writeln!(out, "#[doc = {:?}]", format!(" {line}"));
     }
+    if sealed {
+        let mut paragraphs = Vec::new();
+        for field in ctors[0].0.fields.iter().filter(|f| is_proof(f)) {
+            // Lean breaks a long proposition into lines.
+            let pp = field.pp.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+            paragraphs.push(format!(" Lean proved `{} : {pp}`.", field.name));
+        }
+        paragraphs.push(" Only Lean code makes a value of this type.".to_owned());
+        for (i, paragraph) in paragraphs.iter().enumerate() {
+            if i != 0 || !def.doc.trim().is_empty() {
+                out.push_str("#[doc = \"\"]\n");
+            }
+            let _ = writeln!(out, "#[doc = {paragraph:?}]");
+        }
+    }
     // `Eq` and `Hash` too where the fields allow it, so that the type can be a map key.
     let whole = LeanTy::Const(def.name.clone(), (0..def.params.len() as u32).map(LeanTy::Param).collect());
     match hashable(module, &whole, &mut Vec::new()) {
@@ -976,10 +1151,19 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
     }
     if is_struct {
         let _ = writeln!(out, "pub struct {name}{} {{", generics(&|i| format!("T{i}")));
+        let visibility = if sealed { "" } else { "pub " };
         for field in &ctors[0].1 {
-            let _ = writeln!(out, "    pub {}: {},", field.name, field.ty);
+            let _ = writeln!(out, "    {visibility}{}: {},", field.name, field.ty);
+        }
+        if sealed && ctors[0].1.is_empty() {
+            let _ = writeln!(out, "    proved: (),");
         }
         let _ = writeln!(out, "}}");
+        if sealed && !ctors[0].1.is_empty() {
+            let _ = writeln!(out, "impl{0} {name}{0} {{", generics(&|i| format!("T{i}")));
+            out.push_str(&readers(&ctors[0].1, cx));
+            let _ = writeln!(out, "}}");
+        }
     } else {
         let _ = writeln!(out, "pub enum {name}{} {{", generics(&|i| format!("T{i}")));
         for (ctor, fields) in &ctors {
@@ -1018,13 +1202,16 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
     if let Some(index) = def.trivial {
         // Lean represents the type as its one stored field: the same value under another codec.
         let (ctor, fields) = (ctors[0].0, &ctors[0].1);
-        let field = fields.get(index as usize).ok_or("a structure Lean represents as its field has no such field")?;
+        // The index counts the proofs too, which are not among `fields`.
+        let stored = ctor.fields.get(index as usize).and_then(|def| fields.iter().find(|f| std::ptr::eq(f.def, def)));
+        let field = stored.ok_or("a structure Lean represents as its field has no such field")?;
         let inner = format!("<{} as {rt}::Codec>", field.codec);
         let bind = format!("let {} = value;", with_fields(ctor, vec![format!("{}: field", field.name)]));
         // A scalar is a value of either codec without a claim, which keeps `unsafe` out of a
         // block over scalars. For an object the claim is the one Lean makes: the structure
-        // is its field.
-        let scalar = surface(&field.def.ty, rt, module, unique, cx.signature).is_some_and(|s| s.ir.scalar().is_some());
+        // is its field. So it is for a scalar that Lean proved something of.
+        let whole = LeanTy::Const(def.name.clone(), Vec::new());
+        let scalar = any_scalar(&whole, module) && surface(&field.def.ty, rt, module, unique, cx.signature).is_some_and(|s| s.ir.scalar().is_some());
         let recast = |value: String| match scalar {
             true => format!("{rt}::Value::from_scalar({value}.into_raw())"),
             false => format!("unsafe {{ {value}.cast() }}"),
@@ -1069,6 +1256,15 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
         );
     }
     let _ = writeln!(out, "    type Repr = {repr};");
+    // The default is right for every other type: one with no type parameter that can hold no
+    // proof, and one that is an object.
+    if sealed {
+        let _ = writeln!(out, "    const ANY_SCALAR: bool = false;");
+    } else if let (Some(_), [field]) = (def.trivial, &ctors[0].1[..]) {
+        if is_parameter(&field.def.ty, module) || !any_scalar(&field.def.ty, module) {
+            let _ = writeln!(out, "    const ANY_SCALAR: bool = <{} as {rt}::Codec>::ANY_SCALAR;", field.codec);
+        }
+    }
     let _ = writeln!(out, "    fn into_lean(value: Self::Rust) -> {rt}::Value<Self> {{\n        {into_lean}\n    }}");
     let _ = writeln!(out, "    fn to_lean(value: &Self::Rust) -> {rt}::Value<Self> {{\n        {to_lean}\n    }}");
     let _ = writeln!(out, "    fn from_lean(value: {rt}::Value<Self>) -> Self::Rust {{\n        {from_lean}\n    }}");
@@ -1175,11 +1371,39 @@ fn crossing(module: &Module) -> (Vec<&TypeDef>, Vec<usize>) {
 
 /// The Rust definitions of the snippet's types that exported signatures use, and the codecs
 /// of the map and set types. `module_name` is the hidden module of the snippet's functions.
+///
+/// The types that carry a proof are defined in a module of their own. The expansion is part of the
+/// module that has the block, where the user's code would see private fields.
 pub(crate) fn definitions(module: &Module, rt: &str, module_name: &str) -> Result<String, String> {
     let mut out = String::new();
     let (generated, maps) = crossing(module);
+    let (mut sealed, mut exported) = (String::new(), String::new());
+    let mut named_outside = false;
     for def in &generated {
-        out.push_str(&definition(def, &generated, rt, module, module_name)?);
+        let code = definition(def, &generated, rt, module, module_name)?;
+        if proof(def).is_none() {
+            out.push_str(&code);
+            continue;
+        }
+        sealed.push_str(&code);
+        let outside = |ty: &LeanTy| generated.iter().any(|t| proof(t).is_none() && names(ty, &t.name));
+        named_outside |= def.ctors.iter().flat_map(stored).any(|field| outside(&field.ty));
+        let _ = writeln!(exported, "#[allow(unused_imports)]\npub use {module_name}_sealed::{};", rust_type_name(def)?);
+        let _ = writeln!(
+            exported,
+            "#[doc(hidden)]\n#[allow(unused_imports)]\npub use {module_name}_sealed::{};",
+            codec_name(def)?
+        );
+    }
+    if !sealed.is_empty() {
+        let _ = writeln!(out, "#[allow(dead_code, unused_imports, clippy::all)]\nmod {module_name}_sealed {{\nuse super::*;");
+        if named_outside {
+            // In a block inside a function, `super` is not where the other types of the block are,
+            // and a type of the same name there would be taken for one of them. This block's own
+            // module is there only if they are.
+            let _ = writeln!(out, "use super::{module_name} as _;");
+        }
+        let _ = write!(out, "{sealed}}}\n{exported}");
     }
     for index in maps {
         out.push_str(&adapter_codec(index, rt, module, module_name)?);

@@ -404,28 +404,33 @@ fn enum_like_type_is_a_small_integer() {
     );
 }
 
+/// A field with a proof of `pp`.
+fn proof_field(name: &str, pp: &str) -> String {
+    format!(r#"{{"name": "{name}", "type": {{"kind": "proof"}}, "pp": "{pp}", "layout": ["erased"]}}"#)
+}
+
+/// A structure with a proof becomes a struct with private fields. `tests/sealed.rs` has the rest.
 #[test]
-fn rejects_proof_field() {
-    let pos = type_def(
-        "Pos",
-        "obj",
-        true,
-        None,
-        &[ctor(
-            "Pos.mk",
-            0,
-            1,
-            0,
-            0,
-            &[field("n", &lean_ty("Nat"), &object(0)), r#"{"name": "h", "type": {"kind": "proof"}, "pp": "n > 0", "layout": ["erased"]}"#.to_owned()],
-        )],
-    );
-    let e = emit_err(&module_using(&[pos], "Pos", "obj"));
+fn proof_field_of_a_structure() {
+    let fields = [field("n", &lean_ty("Nat"), &object(0)), proof_field("h", "n > 0")];
+    let pos = type_def("Pos", "obj", true, None, &[ctor("Pos.mk", 0, 1, 0, 0, &fields)]);
+    let code = emit_ok(&module_using(&[pos], "Pos", "obj"));
+    assert!(code.contains("pub struct Pos {\n    n: ::inlean_runtime::Nat,\n}"), "{code}");
+    assert!(code.contains("pub use __m_sealed::Pos;"), "{code}");
+}
+
+#[test]
+fn rejects_proof_field_of_a_constructor() {
+    let fields = [field("n", &lean_ty("Nat"), &object(0)), proof_field("h", "n > 0")];
+    let sign = type_def("Sign", "obj", false, None, &[ctor("Sign.pos", 0, 1, 0, 0, &fields), ctor("Sign.zero", 1, 0, 0, 0, &[])]);
+    let e = emit_err(&module_using(&[sign], "Sign", "obj"));
     assert_eq!(e.decl, "f");
     assert_eq!(e.range, ((3, 4), (3, 5)), "reported at the first export's name");
     assert_eq!(
         e.message,
-        "cannot be exported: the type `Pos` has a proof as a field (`h : n > 0`), which a Rust value cannot carry"
+        "cannot be exported: the type `Sign` has a proof in its constructor `pos` (`h : n > 0`), and a Rust enum cannot \
+         keep its variants from being built without it; put the fields and the proof in a structure of the block, and \
+         give the constructor a field of that type"
     );
 }
 

@@ -254,6 +254,16 @@ pub mod generic_exports {
     inlean::lean_file!("lean/generic_exports.lean");
 }
 
+/// Structures that carry a proof, checked by `tests/sealed.rs`.
+pub mod sealed {
+    inlean::lean_file!("lean/sealed.lean");
+}
+
+/// The same over fixed-width integers alone, checked by `tests/sealed.rs`.
+pub mod sealed_numbers {
+    inlean::lean_file!("lean/sealed_numbers.lean");
+}
+
 /// Signed integers through `Int`, checked by `tests/ints.rs`.
 pub mod ints {
     inlean::lean_file!("lean/ints.lean");

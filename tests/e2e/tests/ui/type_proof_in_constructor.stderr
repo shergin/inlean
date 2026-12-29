@@ -1,0 +1,5 @@
+error: `radius` cannot be exported: the type `Shape` has a proof in its constructor `circle` (`h : 0 < r`), and a Rust enum cannot keep its variants from being built without it; put the fields and the proof in a structure of the block, and give the constructor a field of that type
+ --> tests/ui/type_proof_in_constructor.rs:7:9
+  |
+7 |     def radius (s : Shape) : Nat := match s with
+  |         ^^^^^^

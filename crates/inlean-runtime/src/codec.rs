@@ -137,7 +137,7 @@ scalar_reprs! {
 ///
 /// A value of a type that Lean passes as a scalar is that scalar. A codec of such a type
 /// accepts every scalar in [`Codec::from_lean`], which is what lets [`Value::from_scalar`]
-/// be safe.
+/// be safe. One of a type that carries a proof does not say so, and has no such function.
 #[repr(transparent)]
 pub struct Value<C: Codec>(C::Repr, PhantomData<C>);
 
@@ -150,12 +150,16 @@ impl<C: Codec> Value<C> {
         Value(repr, PhantomData)
     }
 
-    /// The value of a type that Lean passes as a scalar.
+    /// The value of a type that Lean passes as a scalar and that has a value for every one:
+    /// `C::ANY_SCALAR` says so. For a type that carries a proof it is `false`, and a call does
+    /// not compile: a scalar that Lean returned or passed becomes a value of it through
+    /// [`Value::from_raw`], where that claim is made.
     #[inline(always)]
     pub fn from_scalar(repr: C::Repr) -> Value<C>
     where
         C::Repr: Scalar,
     {
+        const { assert!(C::ANY_SCALAR, "inlean: only Lean code makes a value of a type that carries a proof") };
         Value(repr, PhantomData)
     }
 
@@ -230,6 +234,14 @@ pub trait Codec: Sized {
     /// How Lean passes a value of the type.
     type Repr: Repr;
 
+    /// Whether every scalar of `Repr` is a value of the type, which is what makes
+    /// [`Value::from_scalar`] safe. It is `false` for a type that carries a proof, and for one
+    /// that is represented as a value of such a type: Lean proved something of the values it
+    /// made, and nothing of any other scalar. A codec with the representation of another takes
+    /// the constant of that one. It says nothing where `Repr` is an object.
+    #[doc(hidden)]
+    const ANY_SCALAR: bool = true;
+
     /// The Lean value of a Rust value that is given up. What can move is moved.
     fn into_lean(value: Self::Rust) -> Value<Self>;
 
@@ -240,7 +252,8 @@ pub trait Codec: Sized {
     /// the rest is copied.
     ///
     /// A codec whose representation is a scalar must accept every value of that scalar
-    /// here, since [`Value::from_scalar`] makes a value of it from any.
+    /// here, since [`Value::from_scalar`] makes a value of it from any, unless its `ANY_SCALAR`
+    /// is `false`.
     fn from_lean(value: Value<Self>) -> Self::Rust;
 
     /// The Lean value of a Rust value that the caller of an exported function passed by
@@ -837,6 +850,7 @@ pub struct Boxed<C>(PhantomData<C>);
 impl<C: Codec> Codec for Boxed<C> {
     type Rust = Box<C::Rust>;
     type Repr = C::Repr;
+    const ANY_SCALAR: bool = C::ANY_SCALAR;
 
     fn into_lean(value: Self::Rust) -> Value<Self> {
         unsafe { C::into_lean(*value).cast() }
@@ -1077,6 +1091,7 @@ pub struct Via<C, P>(PhantomData<(C, P)>);
 impl<C: Codec, P: Primitive<Lean = C::Rust>> Codec for Via<C, P> {
     type Rust = P::Rust;
     type Repr = C::Repr;
+    const ANY_SCALAR: bool = C::ANY_SCALAR;
 
     fn into_lean(value: P::Rust) -> Value<Self> {
         unsafe { C::into_lean(P::into_lean(value)).cast() }

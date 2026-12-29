@@ -286,3 +286,91 @@ fn into_lean_moves_and_to_lean_copies() {
         assert_eq!(back[0].as_ptr(), at.0);
     });
 }
+
+/// Makes a value of `C` from a scalar and reads it.
+fn from_scalar<C: Codec>(repr: C::Repr) -> C::Rust
+where
+    C::Repr: codec::Scalar,
+{
+    assert!(const { C::ANY_SCALAR });
+    C::from_lean(Value::from_scalar(repr))
+}
+
+/// Every codec of this crate whose values are scalars takes any scalar, and one that converts
+/// through another does so where the other does.
+#[test]
+fn from_scalar_for_every_scalar_codec() {
+    struct Negated;
+    impl codec::Primitive for Negated {
+        type Lean = i32;
+        type Rust = i64;
+        fn to_lean(value: &i64) -> i32 {
+            -*value as i32
+        }
+        fn from_lean(value: i32) -> i64 {
+            -i64::from(value)
+        }
+    }
+    assert_eq!(from_scalar::<codec::UInt8>(200), 200);
+    assert_eq!(from_scalar::<codec::UInt16>(60_000), 60_000);
+    assert_eq!(from_scalar::<codec::UInt32>(u32::MAX), u32::MAX);
+    assert_eq!(from_scalar::<codec::UInt64>(u64::MAX), u64::MAX);
+    assert_eq!(from_scalar::<codec::USize>(7), 7);
+    assert_eq!(from_scalar::<codec::Int8>(200), -56);
+    assert_eq!(from_scalar::<codec::Int16>(u16::MAX), -1);
+    assert_eq!(from_scalar::<codec::Int32>(u32::MAX), -1);
+    assert_eq!(from_scalar::<codec::Int64>(u64::MAX), -1);
+    assert_eq!(from_scalar::<codec::ISize>(usize::MAX), -1);
+    assert!(from_scalar::<codec::Bool>(1));
+    assert_eq!(from_scalar::<codec::Char>('é' as u32), 'é');
+    assert_eq!(from_scalar::<codec::Float>(-2.5), -2.5);
+    assert_eq!(from_scalar::<codec::Float32>(0.5), 0.5);
+    assert_eq!(*from_scalar::<codec::Boxed<codec::UInt32>>(9), 9);
+    assert_eq!(from_scalar::<codec::Via<codec::Int32, Negated>>(3), -3);
+}
+
+/// A codec of an even number, as generated code has it for a structure that carries a proof.
+struct Even;
+
+impl Codec for Even {
+    type Rust = u32;
+    type Repr = u32;
+    const ANY_SCALAR: bool = false;
+
+    fn into_lean(value: u32) -> Value<Self> {
+        unsafe { Value::from_raw(value) }
+    }
+
+    fn to_lean(value: &u32) -> Value<Self> {
+        Self::into_lean(*value)
+    }
+
+    fn from_lean(value: Value<Self>) -> u32 {
+        value.into_raw()
+    }
+}
+
+/// The constant goes through the codecs that have the representation of another, and the
+/// conversions need no more than it. `from_scalar` for one of these does not compile, which
+/// `tests/e2e/tests/sealing.rs` checks.
+#[test]
+fn a_codec_that_does_not_take_every_scalar() {
+    struct Same;
+    impl codec::Primitive for Same {
+        type Lean = u32;
+        type Rust = u32;
+        fn to_lean(value: &u32) -> u32 {
+            *value
+        }
+        fn from_lean(value: u32) -> u32 {
+            value
+        }
+    }
+    type Through = codec::Via<Even, Same>;
+    const { assert!(!codec::Boxed::<Even>::ANY_SCALAR && !Through::ANY_SCALAR && !codec::Boxed::<Through>::ANY_SCALAR) };
+    balanced(|| {
+        assert_eq!(*codec::Boxed::<Even>::from_lean(codec::Boxed::<Even>::into_lean(Box::new(4))), 4);
+        assert_eq!(Through::from_lean(Through::to_lean(&6)), 6);
+        assert_eq!(Array::<Even>::from_lean(Array::<Even>::into_lean(vec![2, 8])), [2, 8]);
+    });
+}

@@ -104,22 +104,22 @@ fn main() {
 
 ## Structures and inductive types
 
-A `structure` declared in the block becomes a `pub struct` with public fields; any other
-inductive type (a type defined by its constructors) becomes a `pub enum` with named-field
-variants. Fields and parameter names are `snake_case`, variants `UpperCamelCase`. The types
-derive `Clone`, `Debug` and `PartialEq`, and also `Eq` and `Hash` when they hold no float and no
-map, so they can be map keys. They keep Lean's doc comments and use `Box` where a type contains
-itself. Type parameters make them generic: `structure Pair (α β : Type)` is `Pair<T0, T1>`, and
-`Pair Nat String` in a signature is `Pair<Nat, String>`. Over a parameter, a field can hold the
-parameter itself, `Array`, `List`, `Option`, `Except`, pairs and the block's own structures and
-inductive types, but no class instance, function, map or collection of `import Inlean`. Some
-field must hold a value of each parameter, not only pass it on to the type itself, and neither
-the type nor a type its fields mention may be named like one of its type parameters (`T0`, `T1`
-and so on). Nor may the type itself be named `C0`, `C1` and so on, up to the number of its
-parameters: the code generated for it uses those names, and the error says to rename the type. A
-type that Lean passes as a plain number crosses as that number, with no allocation: an
-enumeration (an inductive type whose constructors have no fields, such as `Priority` below) and
-a structure that Lean represents as its one field, such as a structure of one `UInt64`.
+A `structure` declared in the block becomes a `pub struct` with public fields, or with private ones
+if it [carries a proof](#structures-that-carry-a-proof); any other inductive type (a type defined by
+its constructors) becomes a `pub enum` with named-field variants. Fields and parameter names are
+`snake_case`, variants `UpperCamelCase`. The types derive `Clone`, `Debug` and `PartialEq`, and also
+`Eq` and `Hash` when they hold no float and no map, so they can be map keys. They keep Lean's doc
+comments and use `Box` where a type contains itself. Type parameters make them generic: `structure
+Pair (α β : Type)` is `Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`.
+Over a parameter, a field can hold the parameter itself, `Array`, `List`, `Option`, `Except`, pairs
+and the block's own structures and inductive types, but no class instance, function, map or
+collection of `import Inlean`. Some field must hold a value of each parameter, not only pass it on
+to the type itself, and neither the type nor a type its fields mention may be named like one of its
+type parameters (`T0`, `T1` and so on). Nor may the type itself be named `C0`, `C1` and so on, up to
+the number of its parameters: the code generated for it uses those names, and the error says to
+rename the type. A type that Lean passes as a plain number crosses as that number, with no
+allocation: an enumeration (an inductive type whose constructors have no fields, such as `Priority`
+below) and a structure that Lean represents as its one field, such as a structure of one `UInt64`.
 
 ```rust
 inlean::lean!(r#"
@@ -170,6 +170,97 @@ fn main() {
     }
 }
 ```
+
+## Structures that carry a proof
+
+A structure can have a proof as a field: a statement about its other fields that Lean checked when
+the value was made. It becomes a Rust struct whose fields are private. Rust code can hold a value,
+read it and pass it back. Only Lean code can make one, so every value in Rust satisfies what Lean
+proved of it.
+
+```rust
+inlean::lean!(r#"
+/-- A list in ascending order. -/
+structure Sorted where
+  items : Array UInt32
+  sorted : items.toList.Pairwise (· ≤ ·)
+
+@[export sorted]
+def Sorted.of? (items : Array UInt32) : Option Sorted :=
+  if h : items.toList.Pairwise (· ≤ ·) then some ⟨items, h⟩ else none
+
+@[export single]
+def Sorted.single (x : UInt32) : Sorted := ⟨#[x], by simp⟩
+
+@[export least]
+def Sorted.least (s : Sorted) : Option UInt32 := s.items[0]?
+
+theorem Sorted.least_le (s : Sorted) (m : UInt32) (h : s.least = some m) :
+    ∀ x ∈ s.items, m ≤ x := by
+  obtain ⟨⟨items⟩, sorted⟩ := s
+  cases items with
+  | nil => simp [Sorted.least] at h
+  | cons a rest =>
+    simp [Sorted.least] at h
+    subst h
+    simpa using (List.pairwise_cons.mp sorted).1
+"#);
+
+fn main() {
+    let s = sorted(vec![1, 2, 3]).unwrap();   // tested at run time, by code Lean compiled
+    println!("{:?}", sorted(vec![3, 1]));     // None
+    println!("{:?}", single(4));              // Sorted { items: [4] }
+    println!("{:?}", least(&s));              // Some(1)
+    println!("{}", s.items().len());          // 3
+    let items: Vec<u32> = s.into_parts();
+    println!("{items:?}");                    // [1, 2, 3]
+}
+```
+
+A value is made by an exported function, and the block decides how. `Sorted.of?` tests its argument
+at run time: `if h : P` gives a proof of `P` in the first branch. `Sorted.single` proves that what
+it returns is in order, so nothing is tested. inlean generates no constructor of its own. A function
+that takes a `Sorted` relies on the proof: `least_le` says that the first element is the least one.
+
+The struct has the fields of the structure without the proofs, and the same derives as any other. A
+method named after each field reads it, as `items(&self) -> &Vec<u32>` above. It returns a
+fixed-width integer, a float, a `bool`, a `char` or a `BitVec` word by value, and a reference to
+anything else. `into_parts(self)` gives up the value for its field, or for a tuple of the fields
+when there are several. A structure with no field but proofs has neither. The documentation of the
+type lists what Lean proved.
+
+Everything else is as for other structures. Such a type can extend another structure, be a field of
+a structure or inductive type without a proof, be inside an array, an option or a pair, and be a key
+of a map. Nothing is tested when a value crosses, in either direction.
+
+A proof is about one Lean value, which has to come back from Rust as it was and not change while
+Rust holds it. So a structure that carries a proof may hold the fixed-width integers, `Bool`,
+`Char`, `Float`, `Float32`, `Nat`, `Int`, `String`, `ByteArray`, `FloatArray`, `BitVec`, `Array`,
+`List`, `Option`, `Except`, pairs, the block's own structures and inductive types over these, and
+the collections of `import Inlean` over these. Three kinds of type fail the build, at any depth:
+
+- a `Std.HashMap` or a `Std.HashSet`, which is rebuilt on each crossing and may list its entries in
+  another order;
+- a type whose Rust type the crate chose under `[package.metadata.inlean.types]` (see [Your own
+  types](primitive-types.md)), which is only required to come back the same when it starts in Rust;
+- an opaque or a foreign type, since the Rust type the crate names may change through a shared
+  reference, or have a clone that is another value.
+
+These fail the build too:
+
+- a type parameter of a structure with a proof, as in `structure NonEmpty (α : Type)`: several Lean
+  types have one Rust type, as `Array` and `List` are both `Vec`, so the Rust type would not say at
+  which type the proof was made. Write the structure at the type it is used at. Such a structure can
+  itself be a type argument, as in `Pair Sorted Nat`;
+- a proof in a constructor of an inductive type, since a Rust enum cannot keep its variants from
+  being built: put the fields and the proof in a structure, and give the constructor a field of that
+  type;
+- a field named `clone`, `cloneFrom`, `eq`, `ne`, `fmt`, `hash` or `intoParts`, whose method would
+  hide one the Rust type has: rename the field.
+
+One limit is an error of rustc's: in a block inside a function body, a structure that carries a
+proof and has a field of a type of the block without one does not compile: put the block in a
+module.
 
 ## Generic functions
 

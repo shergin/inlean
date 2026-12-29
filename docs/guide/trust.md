@@ -36,6 +36,12 @@ them trusts Lean's compiler, not only its kernel. That is why accepting them is 
 per crate and visible in review: `trust-compiler = true` under `[package.metadata.inlean]` in
 the crate's `Cargo.toml`.
 
+A structure that [carries a proof](types.md#structures-that-carry-a-proof) also fails the build if
+it holds, at any depth, a `Std.HashMap`, a `Std.HashSet`, an opaque or a foreign type, or a type
+whose Rust type the crate chose under `[package.metadata.inlean.types]`, if a field is named like a
+method its Rust type has, and if it takes a type parameter. So do a proof in a constructor of an
+inductive type and a proof as a parameter of an exported function.
+
 An exported function with type parameters also fails the build on a type parameter that its
 parameters and result do not mention, and on a class instance, a function, a map or a collection
 of `import Inlean` over one (see [Generic functions](types.md#generic-functions)).
@@ -79,6 +85,11 @@ function, and that is tested against the model and against Lean's own `Array` an
 inlean checks that a block cannot pair one of these functions with a model of its own (see
 [Collections](collections.md)). A model says no more than the Rust collection keeps to, so a
 theorem about a hash map holds for whatever order the Rust map lists its entries in.
+
+A structure that carries a proof adds nothing to what is trusted. Its Rust type has private fields
+and no constructor, so a value of it is one that Lean returned, or a clone of one, and it goes back
+into Lean as the same value. It holds values of the Rust types inlean chose alone, which do not
+change while Rust holds them.
 
 A crate can add to what is trusted, for itself only: each entry under
 `[package.metadata.inlean.trusted]` has a Rust function run in place of a Lean declaration (see
