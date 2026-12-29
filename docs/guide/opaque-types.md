@@ -3,7 +3,8 @@
 A Rust value that Lean only carries, such as a handle, a parsed URL or an `Arc` of the
 program's state, crosses as an opaque type. Declare the type in the block with Lean's
 `opaque`, and name its Rust type in `Cargo.toml`. No trait is implemented and no conversion is
-written.
+written. A function that needs nothing of the type, not even its name, can take a type parameter
+instead, with no entry in `Cargo.toml` (see [Generic functions](types.md#generic-functions)).
 
 ```rust
 #[derive(Clone, Debug, PartialEq)]

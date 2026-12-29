@@ -1,0 +1,5 @@
+error: `countOf` takes `inst : BEq t`, a type over a type parameter that cannot cross into Rust: a generic export can carry `t` itself, and `Array`, `List`, `Option`, `Except`, pairs and the block's own structures and inductive types over it, but no class instance, function, map or collection of `import Inlean`; export the function at concrete types for those
+ --> tests/ui/generic_instance.rs:3:9
+  |
+3 |     def countOf {t : Type} [BEq t] (x : t) (xs : Array t) : Nat := xs.count x
+  |         ^^^^^^^

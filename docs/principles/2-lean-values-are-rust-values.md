@@ -37,6 +37,8 @@ of a part of it.
 `tests/e2e/tests/boundary.rs`, `types.rs`, `generic.rs`, `maps.rs`, `keys.rs`,
 `except.rs` and `scalars.rs` pass Rust values in and read Lean's results back for every
 supported type, and compare both directions with what Lean itself computes.
+`tests/e2e/tests/generic_exports.rs` checks that a value of a type the caller chooses comes back
+as the same value.
 `tests/e2e/tests/moves.rs` checks that a value given up comes back in the same buffers.
 
 ## Spelled today
@@ -53,16 +55,18 @@ enumeration, crosses as that scalar. A crate picks its own type for a Lean type 
 `inlean-numeric` has those that make `Nat`, `Int` and `BitVec` the types of `num-bigint` and
 `ruint`. A value of the crate's own that Lean only carries crosses untouched: the block
 declares `opaque Name : Type`, the crate names the Rust type under
-`[package.metadata.inlean.opaque]`, and the Rust value itself moves into Lean and back out. A
-structure or inductive type of a block can also stand for a value of the crate's own, named
-under `[package.metadata.inlean.foreign]`: Lean carries the Rust value in the same way, the
-Lean definition is its model, and Rust functions of the crate bound to Lean declarations are
-its operations. Such a function receives the Rust types an export returns, and `&T` for an
+`[package.metadata.inlean.opaque]`, and the Rust value itself moves into Lean and back out.
+An exported function with a type parameter is a generic Rust function, and a value of the
+type the caller chooses crosses in the same way, with nothing in `Cargo.toml`. A structure
+or inductive type of a block can also stand for a value of the crate's own, named under
+`[package.metadata.inlean.foreign]`: Lean carries the Rust value in the same way, the Lean
+definition is its model, and Rust functions of the crate bound to Lean declarations are its
+operations. Such a function receives the Rust types an export returns, and `&T` for an
 argument Lean lends. With `import Inlean`, a block's `Inlean.Vec`, `Inlean.VecDeque`,
 `Inlean.HashMap` and `Inlean.HashSet` are Rust's `Vec`, `VecDeque`, `HashMap` and `HashSet`
 inside Lean as well, or an `Arc` of one where the block instantiates it `as Arc`: the Rust
-value crosses unconverted, and its operations run the standard library's code. Conversions are
-the `Codec` types of `inlean-runtime`.
+value crosses unconverted, and its operations run the standard library's code. Conversions
+are the `Codec` types of `inlean-runtime`.
 
 ---
 

@@ -125,21 +125,23 @@ type. The first two types of this kind, `Inlean.Map` and `Inlean.UInt`, were rem
 2026-12-04, before foreign types existed. `Std.HashMap` is Lean's own verified code, translated
 like any other. Opaque types add nothing to the trusted part: Lean code cannot look inside or
 make a value of a type declared `opaque Name : Type`, so a theorem about it holds for every Rust
-value that stands for it. A bound declaration can take a Lean function, which the Rust function
-calls through a closure that converts each argument and the result, and can be generic in a
-type: a value of that type is the Lean object, which the Rust function cannot look inside, keep
-past the call, or take as a value of another type parameter, since each type parameter is a Rust
-type of its own. What a crate trusts for itself is in its `Cargo.toml`: each entry under
-`[package.metadata.inlean.trusted]` names an `@[extern]` declaration and the Rust function that
-runs for it. An entry under `[package.metadata.inlean.foreign]` names a structure or inductive
-type of a block and the Rust type whose values stand for it; like an opaque type it adds no
-trust until a trusted function is bound to it. The generator refuses an `@[extern]` declaration
-that is not listed, a listed declaration that an export reaches and that is not `@[extern]`, and
-a Rust type for a type that compiled code builds or takes apart, which Lean's driver reports
-from the compiler's code before types are erased. Each export's documentation ends with a line
-`Trusted, not checked:` for every listed function it can reach. `bv_decide` and `native_decide`
-trust Lean's compiler, so they are rejected unless the using crate sets `trust-compiler = true`
-under `[package.metadata.inlean]` in its `Cargo.toml`, where a reviewer sees it.
+value that stands for it. Neither does a type parameter of an exported function: a theorem about
+the function is about every type, so it holds for the one the Rust caller chooses. A bound
+declaration can take a Lean function, which the Rust function calls through a closure that
+converts each argument and the result, and can be generic in a type: a value of that type is the
+Lean object, which the Rust function cannot look inside, keep past the call, or take as a value
+of another type parameter, since each type parameter is a Rust type of its own. What a crate
+trusts for itself is in its `Cargo.toml`: each entry under `[package.metadata.inlean.trusted]`
+names an `@[extern]` declaration and the Rust function that runs for it. An entry under
+`[package.metadata.inlean.foreign]` names a structure or inductive type of a block and the Rust
+type whose values stand for it; like an opaque type it adds no trust until a trusted function is
+bound to it. The generator refuses an `@[extern]` declaration that is not listed, a listed
+declaration that an export reaches and that is not `@[extern]`, and a Rust type for a type that
+compiled code builds or takes apart, which Lean's driver reports from the compiler's code before
+types are erased. Each export's documentation ends with a line `Trusted, not checked:` for every
+listed function it can reach. `bv_decide` and `native_decide` trust Lean's compiler, so they are
+rejected unless the using crate sets `trust-compiler = true` under `[package.metadata.inlean]`
+in its `Cargo.toml`, where a reviewer sees it.
 
 ---
 

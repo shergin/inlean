@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- An exported function can have type parameters: `def pick {α : Type} (a b : α) (first : Bool) :
+  α` becomes `pub fn pick<T0: Clone>(a: T0, b: T0, first: bool) -> T0`, where it used to fail the
+  build. Lean carries the caller's values unconverted, in arrays, lists, options, results, pairs
+  and the block's own types as well, and nothing is added to what is trusted. A class instance, a
+  function, a map or a collection of `import Inlean` over a type parameter fails the build. See
+  [generic functions](docs/guide/types.md#generic-functions).
+
 ### Fixed
 
 - The README and crate documentation of `lean` no longer say that it is on crates.io or released

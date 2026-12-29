@@ -467,6 +467,9 @@ pub(crate) unsafe fn into_held<T: Hold>(o: Obj) -> T {
 // External values: a value of a type the runtime does not know, such as the Rust type a
 // crate names for an opaque Lean type. Lean never looks inside one. It only shares the
 // object and gives it up, so all the runtime has to know is how to free it.
+//
+// Nothing here asks for `'static`. Whether a value may outlive the call it came in with is for
+// the codec to say: `codec::Opaque` asks for it, and `codec::Carried` does not need it.
 
 /// What the runtime knows about the type of an external value.
 pub(crate) struct Class {
@@ -482,11 +485,11 @@ struct External<T> {
     value: T,
 }
 
-impl<T: Clone + 'static> External<T> {
+impl<T: Clone> External<T> {
     const CLASS: &'static Class = &Class { free: free_external::<T> };
 }
 
-impl<T: Clone + 'static> Hold for External<T> {
+impl<T: Clone> Hold for External<T> {
     const TAG: u8 = TAG_EXTERNAL;
     /// Where the class is in the object, which depends on the alignment of the value.
     const OTHER: u8 = {
@@ -500,12 +503,12 @@ impl<T: Clone + 'static> Hold for External<T> {
     }
 }
 
-unsafe fn free_external<T: Clone + 'static>(o: Obj) {
+unsafe fn free_external<T: Clone>(o: Obj) {
     drop(take_held::<External<T>>(o));
 }
 
 /// A new object that holds the external value `value`.
-pub(crate) fn hold_external<T: Clone + 'static>(value: T) -> Obj {
+pub(crate) fn hold_external<T: Clone>(value: T) -> Obj {
     hold(External { class: External::<T>::CLASS, value })
 }
 
@@ -533,7 +536,7 @@ impl Hold for Lent {
 /// function meets this by converting what Lean returns before it returns itself: a value
 /// that comes back out is a clone, and Lean keeps nothing from one call to the next but
 /// constants, which cannot depend on an argument.
-pub(crate) unsafe fn lend_external<T: Clone + 'static>(value: &T) -> Obj {
+pub(crate) unsafe fn lend_external<T: Clone>(value: &T) -> Obj {
     hold(Lent(std::ptr::from_ref(value).cast()))
 }
 
@@ -550,7 +553,7 @@ pub(crate) unsafe fn is_lent(o: Obj) -> bool {
 ///
 /// # Safety
 /// `o` was made by [`hold_external`] or [`lend_external`] for a value of type `T`.
-pub(crate) unsafe fn external<'a, T: Clone + 'static>(o: Obj) -> &'a T {
+pub(crate) unsafe fn external<'a, T: Clone>(o: Obj) -> &'a T {
     if is_lent(o) {
         return &*held::<Lent>(o).0.cast::<T>();
     }
@@ -562,7 +565,7 @@ pub(crate) unsafe fn external<'a, T: Clone + 'static>(o: Obj) -> &'a T {
 /// # Safety
 /// `o` was made by [`hold_external`] for a value of type `T`, and the caller owns the only
 /// reference to it.
-pub(crate) unsafe fn take_external<T: Clone + 'static>(o: Obj) -> T {
+pub(crate) unsafe fn take_external<T: Clone>(o: Obj) -> T {
     take_held::<External<T>>(o).value
 }
 

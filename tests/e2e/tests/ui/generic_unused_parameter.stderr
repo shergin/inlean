@@ -1,0 +1,5 @@
+error: `phantom` does not use its type parameter `t` in any parameter or in its result, so a Rust caller could not choose it; remove the parameter
+ --> tests/ui/generic_unused_parameter.rs:3:9
+  |
+3 |     def phantom {t : Type} (n : UInt8) : UInt8 := n
+  |         ^^^^^^^

@@ -167,7 +167,8 @@ keep a value past the call or to tell types apart at run time, is rejected too: 
 requires that `'a` must outlive `'static`". A collection of `import Inlean` of a type parameter
 has no Rust type and is rejected, as is a function whose type depends on its argument (`(n :
 Nat) → Fin (n + 1)`), and one that takes or returns a function. An exported function still takes
-no function, and is not generic.
+no function. It can be generic in a type, but there the Rust caller chooses the type and gives
+the values (see [Generic functions](types.md#generic-functions)).
 
 A Rust value that the Rust function gives to the closure goes into Lean, and Lean can keep it
 in a constant that every thread reads, as it can a value the function returns. So its type

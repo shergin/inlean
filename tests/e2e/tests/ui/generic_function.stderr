@@ -1,0 +1,5 @@
+error: `apply` takes `f : a → b`, a type over a type parameter that cannot cross into Rust: a generic export can carry `a` itself, and `Array`, `List`, `Option`, `Except`, pairs and the block's own structures and inductive types over it, but no class instance, function, map or collection of `import Inlean`; export the function at concrete types for those
+ --> tests/ui/generic_function.rs:3:9
+  |
+3 |     def apply {a b : Type} (f : a -> b) (x : a) : b := f x
+  |         ^^^^^

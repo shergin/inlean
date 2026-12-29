@@ -1,0 +1,5 @@
+error: `same` takes `v : Inlean.Vec t`, but a `Vec` of a type the declaration is generic in has no Rust type; export the function at the types the collection is instantiated at
+ --> tests/ui/generic_collection.rs:5:9
+  |
+5 |     def same {t : Type} (v : Inlean.Vec t) : Inlean.Vec t := v
+  |         ^^^^

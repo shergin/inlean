@@ -857,6 +857,10 @@ impl<C: Codec> Codec for Boxed<C> {
 /// holds somewhere else when it comes out, which is why the type must be `Clone`.
 pub struct Opaque<T>(PhantomData<T>);
 
+// `'static` is needed here, though nothing below asks for it. A crate names the type by a path,
+// and a path can name a type with a lifetime parameter that it leaves out. A trusted function
+// could then return such a value borrowed from a Lean object, and Lean could keep the value in a
+// constant, which lives longer than the object. `Carried` has no such way in: see there.
 impl<T: Clone + 'static> Codec for Opaque<T> {
     type Rust = T;
     type Repr = Obj;
@@ -888,6 +892,47 @@ impl<T: Clone + 'static> Codec for Opaque<T> {
 
     fn lend<R>(value: &Value<Self>, f: impl FnOnce(&T) -> R) -> R {
         f(unsafe { o::external::<T>(value.as_raw()) })
+    }
+}
+
+/// A value of a type that an exported function is generic in: a type the Rust caller chooses.
+/// Lean's code is compiled for every type at once, so it cannot look inside a value of it, and
+/// nothing is converted. The object holds the Rust value itself, as for [`Opaque`]. The value
+/// moves into Lean and moves back out.
+///
+/// `T` is `Clone` because Lean may hold one value in several places, and each comes out as a
+/// Rust value of its own. It need not be `'static`, `Send` or `Sync`. Such a value enters only
+/// through an argument of the function and leaves only through its result, and what Lean keeps
+/// from one call to the next is constants, which are closed terms and cannot hold an argument.
+/// So every value is returned or dropped before the call ends, on the thread that made the
+/// call, or is leaked when a panic unwinds, and then never read again.
+///
+/// A reference is never lent: a parameter of the type itself takes the value, and a caller who
+/// wants to keep it passes a reference as the value.
+pub struct Carried<T>(PhantomData<T>);
+
+impl<T: Clone> Codec for Carried<T> {
+    type Rust = T;
+    type Repr = Obj;
+
+    fn into_lean(value: T) -> Value<Self> {
+        unsafe { Value::from_raw(o::hold_external(value)) }
+    }
+
+    fn to_lean(value: &T) -> Value<Self> {
+        Self::into_lean(value.clone())
+    }
+
+    fn from_lean(value: Value<Self>) -> T {
+        unsafe {
+            if o::is_exclusive(value.as_raw()) {
+                o::take_external(value.into_raw())
+            } else {
+                // The reference is given up when `value` goes out of scope, also if the
+                // clone panics.
+                o::external::<T>(value.as_raw()).clone()
+            }
+        }
     }
 }
 

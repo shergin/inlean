@@ -249,6 +249,11 @@ pub mod generic {
     inlean::lean_file!("lean/generic.lean");
 }
 
+/// Exported functions with type parameters, checked by `tests/generic_exports.rs`.
+pub mod generic_exports {
+    inlean::lean_file!("lean/generic_exports.lean");
+}
+
 /// Signed integers through `Int`, checked by `tests/ints.rs`.
 pub mod ints {
     inlean::lean_file!("lean/ints.lean");

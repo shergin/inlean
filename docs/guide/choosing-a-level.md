@@ -12,10 +12,15 @@ Each level has its table in `Cargo.toml`: `types`, `opaque` and `foreign`, and `
 functions. Naming a type in `opaque` or `foreign` adds no trust by itself; only an entry under
 `trusted` does.
 
+A function whose Lean code needs nothing of a type needs no level for it: a type parameter
+carries a value of any Rust type that is `Clone`, with no entry in `Cargo.toml` (see [Generic
+functions](types.md#generic-functions)).
+
 Use a primitive type when the value means the same as a Lean type and Lean code should compute
-with it. Use an opaque type when Lean code only stores, passes on and returns the value. Use a
-foreign type when Lean code needs operations on the value that Rust implements, and proofs need
-to know what those operations do.
+with it. Use an opaque type when Lean code only stores, passes on and returns the value, and the
+type needs a name in the block, because a trusted function reads it or makes one, or a type of
+the block that is not generic has a field of it. Use a foreign type when Lean code needs
+operations on the value that Rust implements, and proofs need to know what those operations do.
 
 A collection of elements has two forms with the same Rust type: a collection of `import Inlean`
 (see [Collections](collections.md)), and Lean's own `Array`, `List`, `Std.HashMap` and

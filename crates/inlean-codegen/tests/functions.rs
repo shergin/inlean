@@ -327,13 +327,6 @@ fn functions_that_are_rejected() {
         1,
         &format!("`k` takes `g : Nat → Nat`, a type that cannot cross into Rust yet (supported: {SUPPORTED})"),
     );
-    // Nor is it generic.
-    rejected_exactly(
-        "@[export k] def k {α : Type} (a : α) : α := a",
-        &Options::default(),
-        1,
-        "`k` is polymorphic (`α : Type`); export it at concrete types",
-    );
 }
 
 /// A collection of a type the declaration is generic in has no Rust type, wherever it is.

@@ -1,0 +1,5 @@
+error: `lookUp` takes `m : Std.HashMap String t`, a type over a type parameter that cannot cross into Rust: a generic export can carry `t` itself, and `Array`, `List`, `Option`, `Except`, pairs and the block's own structures and inductive types over it, but no class instance, function, map or collection of `import Inlean`; export the function at concrete types for those
+ --> tests/ui/generic_map.rs:5:9
+  |
+5 |     def lookUp {t : Type} (m : Std.HashMap String t) (key : String) : Option t := m[key]?
+  |         ^^^^^^

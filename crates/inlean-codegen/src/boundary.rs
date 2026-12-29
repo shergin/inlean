@@ -85,6 +85,18 @@ struct Context<'a> {
     unique: &'a str,
     /// The type whose definition is being generated. A field that can contain it is boxed.
     container: Option<&'a str>,
+    /// What a type parameter stands for outside a type definition.
+    signature: Signature,
+}
+
+/// Whose signature a type is part of, which decides what a type parameter in it is in Rust.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Signature {
+    /// A declaration bound to a Rust function, or a Lean function it takes: Lean calls Rust, and
+    /// a value of the type is the Lean object.
+    Bound,
+    /// An exported function: Rust calls Lean, and the type is the caller's.
+    Export,
 }
 
 /// A Lean type on the Rust side.
@@ -188,17 +200,18 @@ fn held<'a>(name: &str, module: &'a Module) -> Option<&'a str> {
 /// anything: an opaque type the crate names no Rust type for, or a Rust type named for a
 /// type that a Rust value cannot stand for. The second matters for more than the message: an
 /// object that holds a Rust value must never reach code that takes it for something else.
-pub(crate) fn held_problem(ty: &LeanTy, module: &Module) -> Option<String> {
+pub(crate) fn held_problem(ty: &LeanTy, module: &Module, signature: Signature) -> Option<String> {
     let LeanTy::Const(name, args) = ty else { return None };
     if collection(name).is_some() {
         let short = name.trim_start_matches("Inlean.");
         // The Rust type of a collection is that of its elements, which a type the
         // declaration is generic in does not have.
         if args.iter().any(generic) {
-            return Some(format!(
-                "a `{short}` of a type the declaration is generic in has no Rust type; \
-                 a declaration bound to Rust takes a collection at the types it was instantiated at"
-            ));
+            let takes = match signature {
+                Signature::Bound => "a declaration bound to Rust takes a collection at the types it was instantiated at",
+                Signature::Export => "export the function at the types the collection is instantiated at",
+            };
+            return Some(format!("a `{short}` of a type the declaration is generic in has no Rust type; {takes}"));
         }
         let key = args.first().filter(|_| matches!(short, "HashMap" | "HashSet"));
         // The Rust collection compares and hashes the Rust value of a key, so that has to
@@ -206,7 +219,7 @@ pub(crate) fn held_problem(ty: &LeanTy, module: &Module) -> Option<String> {
         if let Some(reason) = key.and_then(|key| unhashable(module, key, &mut Vec::new())) {
             return Some(format!("a key of a `{short}` cannot have a type that {reason}"));
         }
-        return args.iter().find_map(|arg| held_problem(arg, module));
+        return args.iter().find_map(|arg| held_problem(arg, module, signature));
     }
     let defined = module.types.iter().find(|t| t.name == *name);
     let (opaque, foreign) = (named(&module.opaque_types, name), named(&module.foreign_types, name));
@@ -253,7 +266,7 @@ pub(crate) fn held_problem(ty: &LeanTy, module: &Module) -> Option<String> {
             },
         };
     }
-    args.iter().find_map(|arg| held_problem(arg, module))
+    args.iter().find_map(|arg| held_problem(arg, module, signature))
 }
 
 /// What the code of the export `decl` does that it must not: look inside a type a Rust value
@@ -301,7 +314,7 @@ fn inspection_message(found: &crate::ir::Inspected, decl: &str) -> String {
 pub(crate) fn held_types(ty: &LeanTy, rt: &str, module: &Module, unique: &str, seen: &mut Vec<String>, out: &mut Vec<String>) {
     let LeanTy::Const(name, args) = ty else { return };
     // The whole Rust type of a collection is held, with the Rust types of its elements in it.
-    let whole = collection(name).and_then(|_| map(ty, Context { rt, module, unique, container: None }, true));
+    let whole = collection(name).and_then(|_| map(ty, Context { rt, module, unique, container: None, signature: Signature::Bound }, true));
     if let Some(path) = held(name, module).map(str::to_owned).or(whole.map(|m| m.rust)) {
         if !out.contains(&path) {
             out.push(path);
@@ -349,6 +362,11 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
         // In a type's definition, a parameter is a generic parameter with a codec to match.
         LeanTy::Param(index) if cx.container.is_some() => {
             return Some(Mapping { rust: format!("T{index}"), codec: format!("C{index}") });
+        }
+        // In the signature of an exported function, it is a type the Rust caller chooses: Lean
+        // carries the Rust value and does not look inside.
+        LeanTy::Param(index) if cx.signature == Signature::Export => {
+            return Some(Mapping { rust: format!("T{index}"), codec: format!("{rt}::codec::Carried<T{index}>") });
         }
         // In the signature of a declaration bound to Rust, it is a type the Rust function is
         // generic in: a Lean value that the function can pass on and cannot look inside.
@@ -458,9 +476,9 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
 }
 
 /// The Rust side of a Lean type in a signature, or `None` for a type that cannot cross yet.
-/// `rt` is the path of the runtime.
-pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str) -> Option<Surface> {
-    let cx = Context { rt, module, unique, container: None };
+/// `rt` is the path of the runtime, and `signature` says whose signature the type is part of.
+pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str, signature: Signature) -> Option<Surface> {
+    let cx = Context { rt, module, unique, container: None, signature };
     let default = surface_default(ty, cx)?;
     if primitive(ty, module).is_none() {
         return Some(default);
@@ -477,6 +495,8 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
     let Mapping { rust, codec } = map_default(ty, cx, false)?;
     if let LeanTy::Param(_) = ty {
         // A value of a type that Lean's code does not know either: an object, whatever it is.
+        // It is taken by value. With `impl Pass<T>`, a call with a reference `&x` would leave
+        // `T` open, since `&X` is a `Pass<X>` and a `Pass<&X>`.
         return Some(Surface { param: rust.clone(), owned: rust, ir: Ty::TObj, codec, passing: Passing::Value });
     }
     let LeanTy::Const(name, args) = ty else { return None };
@@ -508,6 +528,21 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
 
 pub(crate) const SUPPORTED_TYPES: &str = "the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, \
                                BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, the collections of `import Inlean`, and Array, List, Option, Except and pairs of these";
+
+/// Why a type of an exported signature cannot cross, as words that follow the type. `generics`
+/// are the names of the function's type parameters.
+pub(crate) fn cannot_cross(ty: &LeanTy, generics: &[&str]) -> String {
+    // The list of all types would mislead here: over a type parameter, not all of them can.
+    match (0..).zip(generics).find(|(index, _)| mentions(ty, *index)) {
+        Some((_, name)) => format!(
+            "a type over a type parameter that cannot cross into Rust: a generic export can carry `{name}` itself, and \
+             `Array`, `List`, `Option`, `Except`, pairs and the block's own structures and inductive types over it, but \
+             no class instance, function, map or collection of `import Inlean`; export the function at concrete types \
+             for those"
+        ),
+        None => format!("a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})"),
+    }
+}
 
 const KEYWORDS: &[&str] = &[
     "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate", "do", "dyn", "else",
@@ -589,7 +624,7 @@ fn representation(def: &TypeDef, args: &[LeanTy], cx: Context) -> Option<Ty> {
     match def.trivial {
         Some(index) => {
             let field = &def.ctors.first()?.fields.get(index as usize)?.ty;
-            surface(&substitute(field, args), cx.rt, cx.module, cx.unique).map(|s| s.ir)
+            surface(&substitute(field, args), cx.rt, cx.module, cx.unique, cx.signature).map(|s| s.ir)
         }
         None => Some(def.ir),
     }
@@ -618,10 +653,11 @@ fn reaches(module: &Module, from: &LeanTy, to: &str, seen: &mut Vec<String>) -> 
 }
 
 /// Whether `ty` mentions type parameter `index`.
-fn mentions(ty: &LeanTy, index: u32) -> bool {
+pub(crate) fn mentions(ty: &LeanTy, index: u32) -> bool {
     match ty {
         LeanTy::Param(i) => *i == index,
         LeanTy::Const(_, args) => args.iter().any(|arg| mentions(arg, index)),
+        LeanTy::Fun(Some((params, ret))) => params.iter().any(|ty| mentions(ty, index)) || mentions(ret, index),
         _ => false,
     }
 }
@@ -692,7 +728,7 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
             }
             _ => {}
         }
-        if let Some(problem) = held_problem(&field.ty, cx.module) {
+        if let Some(problem) = held_problem(&field.ty, cx.module, cx.signature) {
             return Err(format!("the type `{}` has a field `{} : {}`, but {problem}", def.name, field.name, field.pp));
         }
         let mapping = map(&field.ty, cx, false).ok_or_else(|| {
@@ -796,7 +832,7 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
     if generated.iter().filter(|t| rust_type_name(t).as_deref() == Ok(&name)).count() > 1 {
         return Err(format!("two types of the block would both be the Rust type `{name}`"));
     }
-    let cx = Context { rt, module, unique, container: Some(&def.name) };
+    let cx = Context { rt, module, unique, container: Some(&def.name), signature: Signature::Bound };
     let ctors = def.ctors.iter().map(|c| fields(def, c, cx).map(|f| (c, f))).collect::<Result<Vec<_>, _>>()?;
     for (i, param) in def.params.iter().enumerate() {
         let used = ctors.iter().flat_map(|(_, fields)| fields).any(|f| mentions(&f.def.ty, i as u32));
@@ -885,7 +921,7 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
         // A scalar is a value of either codec without a claim, which keeps `unsafe` out of a
         // block over scalars. For an object the claim is the one Lean makes: the structure
         // is its field.
-        let scalar = surface(&field.def.ty, rt, module, unique).is_some_and(|s| s.ir.scalar().is_some());
+        let scalar = surface(&field.def.ty, rt, module, unique, cx.signature).is_some_and(|s| s.ir.scalar().is_some());
         let recast = |value: String| match scalar {
             true => format!("{rt}::Value::from_scalar({value}.into_raw())"),
             false => format!("unsafe {{ {value}.cast() }}"),
@@ -941,7 +977,7 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
 /// functions the driver added to the snippet, which live in the module `module_name`.
 fn adapter_codec(index: usize, rt: &str, module: &Module, module_name: &str) -> Result<String, String> {
     let adapter = &module.adapters[index];
-    let cx = Context { rt, module, unique: module_name, container: None };
+    let cx = Context { rt, module, unique: module_name, container: None, signature: Signature::Bound };
     let unsupported = || "a map or set at the boundary has a key or value type that cannot cross into Rust yet".to_owned();
     let Mapping { rust, codec } = map(&adapter.ty, cx, false).ok_or_else(unsupported)?;
     let LeanTy::Const(_, args) = &adapter.ty else { return Err(unsupported()) };

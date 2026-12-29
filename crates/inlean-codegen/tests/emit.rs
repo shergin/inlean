@@ -19,6 +19,7 @@ fn lean_ty(name: &str) -> String {
     match name {
         "PROOF" => r#"{"kind": "proof"}"#.to_owned(),
         "SORT" => r#"{"kind": "sort"}"#.to_owned(),
+        "PARAM0" => r#"{"kind": "param", "index": 0}"#.to_owned(),
         _ => format!(r#"{{"kind": "const", "name": "{name}", "args": []}}"#),
     }
 }
@@ -798,13 +799,40 @@ fn rejects_proof_parameter_in_export() {
 }
 
 #[test]
-fn rejects_polymorphic_export() {
+fn rejects_unused_type_parameter() {
     let m = module(
         &[export("poly", "l_poly", "poly", &[("α", "SORT"), ("x", "UInt32")], "UInt32")],
         &[fun("poly", "l_poly", r#"[[1, "erased", false], [2, "u32", false]]"#, "u32", r#"[["ret", 2]]"#)],
     );
     let e = single_error(&m);
-    assert!(e.message.contains("polymorphic"), "{}", e.message);
+    assert_eq!(e.decl, "poly");
+    assert!(e.message.contains("does not use its type parameter `α`"), "{}", e.message);
+}
+
+/// `def poly {α : Type} (x : α) : α := x`, with IR type `erasure` for `α`.
+fn poly(erasure: &str) -> Module {
+    module(
+        &[export("poly", "l_poly", "poly", &[("α", "SORT"), ("x", "PARAM0")], "PARAM0")],
+        &[fun("poly", "l_poly", &format!(r#"[[1, "{erasure}", false], [2, "tobj", false]]"#), "tobj", r#"[["ret", 2]]"#)],
+    )
+}
+
+/// Lean's code has a parameter for a type, an erased one, which the wrapper fills. One that the
+/// compiler made `void` the generated function does not have. Both have the same signature.
+#[test]
+fn type_parameter_is_erased_or_void() {
+    for (erasure, call) in [("erased", "l_poly(::inlean_runtime::box_(0), lean_1.into_raw())"), ("void", "l_poly(lean_1.into_raw())")] {
+        let code = emit_ok(&poly(erasure));
+        assert!(code.contains("pub fn poly<T0: ::core::clone::Clone>(x: T0) -> T0 {"), "{code}");
+        assert!(code.contains(call), "{erasure}: {code}");
+        run_strict(&code, "assert_eq!(poly(5u8), 5); let s = String::from(\"s\"); assert!(std::ptr::eq(poly(&s), &s));");
+    }
+}
+
+#[test]
+fn rejects_type_parameter_of_another_ir_type() {
+    let e = single_error(&poly("tobj"));
+    assert_eq!(e.message, "has type parameter `α` of IR type `tobj`, where a type is `erased`");
 }
 
 #[test]

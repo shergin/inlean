@@ -71,8 +71,11 @@ call that takes a `u64` and returns it costs 0.4 ns on an Apple M1 Pro
 
 **Rust types in, Rust types out.** Values cross as `u32`, `String`, `Vec<T>`, `Option`,
 `Result`, tuples and `HashMap`. Lean structures and inductive types become Rust structs and
-enums, with their doc comments, derives and generic parameters. An argument is passed by
-value, which moves a string or byte array in without a copy, or by reference.
+enums, with their doc comments, derives and generic parameters. An argument is passed by value,
+which moves a string or byte array in without a copy, or by reference. A Lean function with a
+type parameter is a [generic Rust
+function](https://github.com/shergin/inlean/blob/main/docs/guide/types.md#generic-functions),
+and its theorems hold for every type.
 
 **Your Rust takes part in the Lean code.** A crate's own type can stand for a Lean type, such
 as `ruint`'s `U256` for `BitVec 256`. An opaque type carries any Rust value through Lean

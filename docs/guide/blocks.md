@@ -40,9 +40,11 @@ Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, wh
 a message and continues. Lean rejects `@&` (borrowed) parameters on exports. Not yet at the
 boundary: types with parameters that are not types (`Vec3 (n : Nat)`), indexed types, types
 with a parameter no field uses, types with a proof as a field (the build fails and names
-the field), and opaque types with parameters. Not yet inside a block: thunks, `Float.toString`,
-IO. A block that reaches a missing runtime primitive fails to compile and names it. An
-unsupported boundary type fails like this:
+the field), opaque types with parameters, functions as arguments of an export, and, in an
+export with type parameters, a class instance, a map or a collection of `import Inlean` over
+one (see [Generic functions](types.md#generic-functions)). Not yet inside a block: thunks,
+`Float.toString`, IO. A block that reaches a missing runtime primitive fails to compile and
+names it. An unsupported boundary type fails like this:
 
 ```
 error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, the collections of `import Inlean`, and Array, List, Option, Except and pairs of these)

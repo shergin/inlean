@@ -14,8 +14,8 @@
 //! every function of the snippet is an `unsafe fn` over the runtime's objects, with the
 //! reference counting Lean's compiler inserted, exactly as the C emitter would write it.
 
-use crate::boundary::{self, is_plain_identifier, surface, SUPPORTED_TYPES};
-use crate::ir::{Arg, Block, Decl, DeclKind, Export, Expr, JoinPoint, LeanTy, Module, Param, Stmt, Terminator, Ty, Var};
+use crate::boundary::{self, is_plain_identifier, surface, Signature, SUPPORTED_TYPES};
+use crate::ir::{Arg, Block, Decl, DeclKind, Export, ExportParam, Expr, JoinPoint, LeanTy, Module, Param, Stmt, Terminator, Ty, Var};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -352,10 +352,10 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
             args.push(closure);
             continue;
         }
-        if let Some(problem) = boundary::held_problem(&param.ty, module) {
+        if let Some(problem) = boundary::held_problem(&param.ty, module, Signature::Bound) {
             return Err(format!("takes `{} : {}`, but {problem}", param.name, param.pp));
         }
-        let surface = surface(&param.ty, runtime, module, module_name).ok_or_else(|| {
+        let surface = surface(&param.ty, runtime, module, module_name, Signature::Bound).ok_or_else(|| {
             format!(
                 "takes `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
                 param.name, param.pp
@@ -385,10 +385,10 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
             args.push(format!("a{i}"));
         }
     }
-    if let Some(problem) = boundary::held_problem(&bound.ret, module) {
+    if let Some(problem) = boundary::held_problem(&bound.ret, module, Signature::Bound) {
         return Err(format!("returns `{}`, but {problem}", bound.ret_pp));
     }
-    let result = surface(&bound.ret, runtime, module, module_name).ok_or_else(|| {
+    let result = surface(&bound.ret, runtime, module, module_name, Signature::Bound).ok_or_else(|| {
         format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", bound.ret_pp)
     })?;
     if result.ir != decl.ret {
@@ -461,7 +461,7 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
 /// the Rust function can neither keep it past the call nor send it to another thread.
 fn callback(
     module: &Module,
-    param: &crate::ir::ExportParam,
+    param: &ExportParam,
     takes: &[LeanTy],
     gives: &LeanTy,
     index: usize,
@@ -473,10 +473,10 @@ fn callback(
     let mut parameters = Vec::new();
     let mut arguments = Vec::new();
     for (j, ty) in takes.iter().enumerate() {
-        if let Some(reason) = boundary::held_problem(ty, module) {
+        if let Some(reason) = boundary::held_problem(ty, module, Signature::Bound) {
             return Err(problem("whose argument cannot cross:", reason));
         }
-        let surface = surface(ty, runtime, module, module_name).ok_or_else(|| problem("over", cannot_cross()))?;
+        let surface = surface(ty, runtime, module, module_name, Signature::Bound).ok_or_else(|| problem("over", cannot_cross()))?;
         let codec = &surface.codec;
         match ty {
             LeanTy::Param(_) => {
@@ -489,10 +489,10 @@ fn callback(
             }
         }
     }
-    if let Some(reason) = boundary::held_problem(gives, module) {
+    if let Some(reason) = boundary::held_problem(gives, module, Signature::Bound) {
         return Err(problem("whose result cannot cross:", reason));
     }
-    let result = surface(gives, runtime, module, module_name).ok_or_else(|| problem("that returns", cannot_cross()))?;
+    let result = surface(gives, runtime, module, module_name, Signature::Bound).ok_or_else(|| problem("that returns", cannot_cross()))?;
     let codec = &result.codec;
     Ok(format!(
         "|{}| -> {} {{ <{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::take(f{index}.call(&[{}]))) }}",
@@ -991,6 +991,14 @@ impl<'a> FnEmitter<'a> {
     }
 }
 
+fn takes_a_proof(param: &ExportParam) -> String {
+    format!(
+        "takes a proof (`{} : {}`), which a Rust caller cannot supply; export a function that is total on its argument types",
+        param.name, param.pp
+    )
+}
+
+/// The public Rust function for an export.
 fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, objects: bool) -> Result<String, String> {
     let decl = module.decl(&export.sym).ok_or("is exported but Lean did not report its code")?;
     if !is_plain_identifier(&export.export) {
@@ -1007,27 +1015,39 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     let mut release = Vec::new();
     let mut args = Vec::new();
     let mut signature = String::new();
+    // The type parameters, by their Lean names. Number `i` is `T{i}` in Rust.
+    let generics: Vec<&str> =
+        export.params.iter().filter(|p| matches!(p.ty, LeanTy::Sort)).map(|p| p.name.as_str()).collect();
     for (i, (param, ir)) in export.params.iter().zip(&decl.params).enumerate() {
         let _ = write!(signature, " ({} : {})", param.name, param.pp);
         let surface = match &param.ty {
-            LeanTy::Proof => {
-                return Err(format!(
-                    "takes a proof (`{} : {}`), which a Rust caller cannot supply; export a function that is total on its argument types",
-                    param.name, param.pp
-                ));
-            }
+            LeanTy::Proof => return Err(takes_a_proof(param)),
+            // A proof of a proposition that is itself a parameter, `{p : Prop} (h : p)`.
+            LeanTy::Param(_) if ir.ty == Ty::Erased => return Err(takes_a_proof(param)),
             LeanTy::Sort => {
-                return Err(format!("is polymorphic (`{} : {}`); export it at concrete types", param.name, param.pp));
+                // A type parameter is one of the Rust function too, not an argument. Lean's code
+                // still has a parameter for it, unless the compiler dropped that.
+                match ir.ty {
+                    Ty::Void => {}
+                    Ty::Erased if objects => args.push(format!("{runtime}::box_(0)")),
+                    Ty::Erased => args.push("()".to_owned()),
+                    other => {
+                        return Err(format!(
+                            "has type parameter `{}` of IR type `{}`, where a type is `{}`",
+                            param.name,
+                            other.lean_name(),
+                            Ty::Erased.lean_name()
+                        ));
+                    }
+                }
+                continue;
             }
             ty => {
-                if let Some(problem) = boundary::held_problem(ty, module) {
+                if let Some(problem) = boundary::held_problem(ty, module, Signature::Export) {
                     return Err(format!("takes `{} : {}`, but {problem}", param.name, param.pp));
                 }
-                surface(ty, runtime, module, module_name).ok_or_else(|| {
-                    format!(
-                        "takes `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
-                        param.name, param.pp
-                    )
+                surface(ty, runtime, module, module_name, Signature::Export).ok_or_else(|| {
+                    format!("takes `{} : {}`, {}", param.name, param.pp, boundary::cannot_cross(ty, &generics))
                 })?
             }
         };
@@ -1053,14 +1073,22 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
         }
         names.push(name);
     }
-    if let Some(problem) = boundary::held_problem(&export.ret, module) {
+    if let Some(problem) = boundary::held_problem(&export.ret, module, Signature::Export) {
         return Err(format!("returns `{}`, but {problem}", export.ret_pp));
     }
-    let result = surface(&export.ret, runtime, module, module_name).ok_or_else(|| {
-        format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", export.ret_pp)
-    })?;
+    let result = surface(&export.ret, runtime, module, module_name, Signature::Export)
+        .ok_or_else(|| format!("returns `{}`, {}", export.ret_pp, boundary::cannot_cross(&export.ret, &generics)))?;
     if result.ir != decl.ret {
         return Err(format!("returns IR type `{}` where `{}` is `{}`", decl.ret.lean_name(), export.ret_pp, result.ir.lean_name()));
+    }
+    for (i, name) in (0..).zip(&generics) {
+        // The same rule as for a type of the block that does not use its parameter.
+        if !export.params.iter().map(|p| &p.ty).chain([&export.ret]).any(|ty| boundary::mentions(ty, i)) {
+            return Err(format!(
+                "does not use its type parameter `{name}` in any parameter or in its result, so a Rust caller could \
+                 not choose it; remove the parameter"
+            ));
+        }
     }
     let codec = &result.codec;
     let call = format!("{module_name}::{}({})", decl.sym, args.join(", "));
@@ -1080,6 +1108,17 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
     }
     let lean_signature = format!(" Lean: `{}{signature} : {}`", export.decl, export.ret_pp);
     let _ = writeln!(out, "#[doc = {lean_signature:?}]");
+    // `<T0: Clone, T1: Clone>`: Lean may hold a value twice, and each comes out as its own.
+    let mut bounds = Vec::new();
+    for (i, name) in generics.iter().enumerate() {
+        if i == 0 {
+            out.push_str("#[doc = \"\"]\n");
+        }
+        let line = format!(" `T{i}` is `{name}`: a type the caller chooses, whose values Lean carries and does not look inside.");
+        let _ = writeln!(out, "#[doc = {line:?}]");
+        bounds.push(format!("T{i}: ::core::clone::Clone"));
+    }
+    let bounds = if bounds.is_empty() { String::new() } else { format!("<{}>", bounds.join(", ")) };
     // What a proof about this function rests on beyond Lean, for whoever reads its page.
     for (i, (lean, path)) in trusted_reached(module, &export.sym).into_iter().enumerate() {
         if i == 0 {
@@ -1088,7 +1127,7 @@ fn wrapper(module: &Module, export: &Export, module_name: &str, runtime: &str, o
         let _ = writeln!(out, "#[doc = {:?}]", format!(" Trusted, not checked: `{path}` runs for `{lean}`."));
     }
     let _ = writeln!(out, "#[allow(unused_parens, unused_unsafe)]");
-    let _ = writeln!(out, "pub fn {}({}) -> {} {{", export.export, params.join(", "), result.owned);
+    let _ = writeln!(out, "pub fn {}{bounds}({}) -> {} {{", export.export, params.join(", "), result.owned);
     for statement in &prepare {
         let _ = writeln!(out, "    {statement}");
     }

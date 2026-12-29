@@ -36,6 +36,10 @@ them trusts Lean's compiler, not only its kernel. That is why accepting them is 
 per crate and visible in review: `trust-compiler = true` under `[package.metadata.inlean]` in
 the crate's `Cargo.toml`.
 
+An exported function with type parameters also fails the build on a type parameter that its
+parameters and result do not mention, and on a class instance, a function, a map or a collection
+of `import Inlean` over one (see [Generic functions](types.md#generic-functions)).
+
 Errors point at the Lean code in your Rust file. With this block at the top of `src/main.rs`:
 
 ```rust

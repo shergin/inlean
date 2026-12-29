@@ -75,6 +75,8 @@ Works today, end to end:
   receives as a closure, and can be generic in a type. The collections have a fold, `any`,
   `all`, `filter`, `map` and `find?` on top of that.
 
+- Generic exports: an exported function with type parameters is a generic Rust function, and
+  Lean carries values of the types its caller chooses, unconverted.
 - Structures and inductive types declared in a block cross the boundary as generated Rust
   structs and enums.
 
@@ -305,8 +307,9 @@ The runtime (`inlean-runtime`) follows `lean.h`:
   Lean without a copy. The object is allocated like any other: a string or an array object
   is 32 bytes and comes from the per-thread pool.
 - **External objects** hold a value of a type the runtime does not know: the Rust value of an
-  opaque type (see Opaque types). The tag is 254, the one Lean uses for objects foreign to its
-  runtime. The header is followed by a pointer to a class, which knows how to free the object
+  opaque type (see Opaque types), or of a type parameter (see Generic exports). The tag is
+  254, the one Lean uses for objects foreign to its runtime. The header is followed by a
+  pointer to a class, which knows how to free the object
   and drop the value, and then the value; the header's `other` byte gives the class's
   offset, so freeing finds it without knowing the type. It is the generic held object of
   strings and arrays with the class added, allocated like any other object. A type aligned to
@@ -347,10 +350,12 @@ The types in an export's signature are what "seamless" means in practice.
 | an opaque type of the block that the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the named Rust type | `T` |
 | `Inlean.Vec α`, `Inlean.VecDeque α`, `Inlean.HashMap κ α`, `Inlean.HashSet κ` | `impl Pass<Vec<T>>`, `impl Pass<VecDeque<T>>`, `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<K>` |
 | the same, instantiated `as Arc` | `impl Pass<Arc<Vec<T>>>` and so on | `Arc<Vec<T>>` and so on |
+| a type parameter of the function | `T`, the caller's type | `T` |
 
 A parameter follows one rule. A scalar and a `BitVec` word are the Rust type itself, since
 they are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`, since a
-caller has a machine integer more often than the type. Every other type is `impl Pass<T>`,
+caller has a machine integer more often than the type. A type parameter is the caller's type
+itself (see Generic exports). Every other type is `impl Pass<T>`,
 where `T` is the type of the result column. Nested types use that form
 (`Array (Option String)` is `Vec<Option<String>>`). `Unit` inside another type is `()`, so
 `Except String Unit` is `Result<(), String>`. Lean names the error type of `Except` first and
@@ -851,6 +856,54 @@ trait bound `T: Clone` is not satisfied) at the macro.
 `opaque Handle (α : Type) : Type` cannot cross. Since nothing can make a value in Lean, the type
 has no `Inhabited` instance, so `xs[i]!` and `get!` over such values are Lean errors; `xs[i]?`
 or pattern matching is used instead. Lean cannot compare, hash or print an opaque value.
+
+### Generic exports
+
+An exported function with type parameters becomes a generic Rust function:
+`def pick {α : Type} (a b : α) (first : Bool) : α` is
+`pub fn pick<T0: Clone>(a: T0, b: T0, first: bool) -> T0`. Lean compiles the function once, for
+every type, and one wrapper serves every Rust type.
+
+**The signature.** Type parameter number `i` is `T{i}`, as in a generated type, and the function's
+documentation says which Lean parameter it is. It is not a parameter of the Rust function. Lean's
+code has an erased parameter for it, which the wrapper fills with what Lean passes, `box(0)`. A
+parameter whose type is exactly a type parameter is `T{i}` by value. `impl Pass<T0>` would not
+do: `&X` is a `Pass<X>` and a `Pass<&X>`, so rustc could not infer `T0` from `pick(&x, &y, true)`.
+By value, `T0` is `&X` there, and nothing is cloned. Any other type that mentions a type parameter
+follows the rules above with `T{i}` in it, and there the inference works, since the argument's own
+form says where the `T{i}` is.
+
+**Representation.** The codec is `codec::Carried<T>`. It holds the value in the external object
+that `codec::Opaque<T>` uses: `into_lean` moves the value in, `to_lean` clones it, and `from_lean`
+takes it out of an exclusive object and clones it otherwise. It never lends. `map_default` in
+`boundary.rs` picks it by the signature a type is part of (`Signature`): in that of a bound
+declaration, where Lean calls Rust, a type parameter is still `Generic<'a, N>`, the Lean object
+(see Functions as arguments). A bound declaration that a generic export calls gets the caller's
+value as such an object, and cannot look inside.
+
+**Why it is sound.** Lean's code for the function does not know the type, so it can only pass a
+value on, share it and give it up, as with an opaque type. A theorem about the function
+quantifies over every type, so it holds for the one the caller chooses. Nothing is added to what
+is trusted.
+
+**Requirements.** The type is `Clone`, because Lean may hold one value in several places and each
+comes out as a Rust value of its own. It need not be `'static`, `Send` or `Sync`. A value of the
+caller's type enters only through an argument and leaves only through the result. What Lean keeps
+from one call to the next is constants, and a constant is a closed term, which cannot hold an
+argument. So every value is returned, dropped during the call, or, when a panic unwinds, leaked
+and never touched again.
+
+`codec::Opaque<T>` does ask for `'static`, and has to. A crate names an opaque type by a path, and
+a path can name a type whose lifetime parameter is left out. A trusted function could then return
+such a value borrowed from a Lean object, and Lean could keep it in a constant forever. A type
+parameter has no such way in: a trusted function sees it as `Generic<'a, N>` and cannot make one.
+
+**Errors.** A type parameter that neither a parameter's type nor the result mentions is rejected,
+because a Rust caller could not choose it; one that only the result mentions is fine. A class
+instance, a function, a `Std.HashMap` or a `Std.HashSet` over a type parameter is rejected with a
+message that says what a generic export can carry (`cannot_cross` in `boundary.rs`). A collection
+of `import Inlean` over one is rejected by `held_problem`, since the block instantiates it at
+concrete types. A type that is not `Clone` is rustc's error, at the call.
 
 ### Trusted functions and foreign types
 
@@ -1457,6 +1510,10 @@ about a function over it holds whatever the Rust value is. What the runtime does
 value, holding it, sharing it and dropping it, is part of the runtime that is trusted already
 (see Opaque types).
 
+A type parameter of an exported function adds nothing either. The theorems about the function are
+about every type, and Lean's code cannot look inside a value of one it does not know (see Generic
+exports).
+
 The collections of `import Inlean` are part of inlean's own trusted part, like the runtime
 ([principle 3](docs/principles/3-what-you-proved-is-what-runs.md)). The claim is one sentence
 per operation, the same for every crate: the function of `inlean-runtime`'s `collections`
@@ -1549,7 +1606,7 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
    arrays. Remaining primitives are added as snippets need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
-   enums, generic types, `Int`, `List`, byte and float arrays, maps and sets, `BitVec`,
+   enums, generic types and functions, `Int`, `List`, byte and float arrays, maps and sets, `BitVec`,
    primitive types the crate chooses, opaque types, trusted functions with foreign types, and
    the collections of `import Inlean`.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
@@ -1592,7 +1649,12 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 - A Lean function given to Rust gets each element as a Lean value of its own, so a fold by
   callback converts what a listing converts, and costs about as much per element. A map's
   `map` and `find?`, and a `map` that changes the element type, are not built.
-- An exported function cannot take a function from Rust, and cannot be generic.
+- An exported function cannot take a function from Rust. A generic one cannot take a class
+  instance, a map or a collection of `import Inlean` over its type parameter. An
+  instance is a Lean object made of functions on the type, which a Rust caller does not have, and
+  a map is converted by Lean functions that the driver adds at concrete types only.
+- In a generic export, a value inside an argument given by reference is cloned, as in a
+  `&Vec<(T0, u32)>`. Nothing over a type parameter is lent.
 - No `BTreeMap` or `BTreeSet`. Their order is defined, so the model is simple, but the order of
   keys in Rust has to be the order in Lean, which needs its own rule for keys.
 - The hasher is the standard one: `HashMap<K, V, S>` with another `S` is another type.
@@ -1715,6 +1777,28 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 - A `Vec Nat` with numbers up to 2^120 that a block returns is read on another thread, and an
   export over a `HashMap Nat Int` passed by reference runs on a scoped thread; both give
   Lean's results.
+- The driver reports an export's parameter whose type is a sort as `{"kind":"sort"}`, the same for
+  `{α : Type}`, `(α : Type)`, `{α : Type u}` and `{α : Sort u}`. Another parameter's type and the
+  result type name it as `{"kind":"param","index":i}`, `i` its place among the parameters of that
+  kind.
+- In the IR a type parameter is a parameter of type `erased`, and a value of it is a `tobj`: `def
+  pick {α : Type} (a b : α) (first : Bool) : α` takes `erased, tobj, tobj, u8` and returns `tobj`.
+  `def nothing {α : Type} : Option α` has the one parameter `erased`, so it is a function and not a
+  constant.
+- `structure Wrap (α : Type) where val : α`, used at a type parameter, is passed as its field, a
+  `tobj`.
+- The driver adds no conversion functions for a `Std.HashMap` or a `Std.HashSet` whose type
+  mentions a type parameter.
+- An instance argument is reported like any other parameter, as `inst` of type `BEq α`. Nothing
+  says that it is an instance.
+- A parameter of a type that is itself a parameter of the function, such as `h` in `{p : Prop} (h
+  : p)`, is reported as that parameter and not as a proof. Its IR type, `erased`, tells it apart.
+- With `fn pick<T: Clone>(a: impl Pass<T>, b: impl Pass<T>, ..)`, rustc rejects `pick(&x, &y,
+  true)`: E0283, several impls satisfy `&Url: Pass<_>`. With the type parameter nested, it infers
+  it: `impl Pass<Vec<(T, u32)>>` from a `Vec`, a `&Vec`, a slice and an array, and
+  `impl Pass<Option<T>>` and `impl Pass<Pair<A, B>>` by value and by reference.
+- `impl<T: Clone> External<T> { const CLASS: &'static Class = &Class { free: free_external::<T> };
+  }` compiles without `T: 'static`, and nothing in the runtime uses `TypeId` or `Any`.
 - Unstable in proc macros as of rustc 1.100: `Span::join`, `Literal::subspan`, `Diagnostic`,
   tracked paths. Hence token-range spans via a spanned `compile_error!`, and `include_bytes!` to
   track `lean_file!` inputs.

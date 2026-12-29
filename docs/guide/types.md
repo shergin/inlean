@@ -21,6 +21,7 @@ Values cross the boundary as the types Rust programs already use:
 | a structure or inductive type of the block that the crate names in `Cargo.toml` (see [Foreign types](foreign-types.md)) | `impl Pass<T>`, `T` the named Rust type | `T` |
 | `Inlean.Vec α`, `Inlean.VecDeque α`, `Inlean.HashMap κ α`, `Inlean.HashSet κ` (see [Collections](collections.md)) | `impl Pass<Vec<T>>`, `impl Pass<VecDeque<T>>`, `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<K>` |
 | the same, instantiated `as Arc` | `impl Pass<Arc<Vec<T>>>` and so on | `Arc<Vec<T>>` and so on |
+| a type parameter of the function, `{α : Type}` (see [Generic functions](#generic-functions)) | `T`, the value itself | `T` |
 
 Nested types use the result form, so `Array (Option String)` is `Vec<Option<String>>`. Lean
 names the error type of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`.
@@ -163,6 +164,62 @@ fn main() {
     }
 }
 ```
+
+## Generic functions
+
+An exported function with a type parameter becomes a generic Rust function, and the caller
+chooses the type. Lean carries the values without converting them and cannot look inside.
+
+```rust
+inlean::lean!(r#"
+@[export pick]
+def pick {α : Type} (a b : α) (first : Bool) : α := if first then a else b
+
+@[export heaviest]
+def heaviest {α : Type} (routes : Array (α × UInt32)) : Option α :=
+  (routes.foldl (fun (best : Option (α × UInt32)) r =>
+    match best with
+    | none => some r
+    | some b => if r.2 > b.2 then some r else some b) none).map (·.1)
+
+theorem pick_same {α : Type} (a : α) (first : Bool) : pick a a first = a := by simp [pick]
+"#);
+
+fn main() {
+    let (a, b) = (String::from("a.example"), String::from("b.example"));
+    println!("{}", pick(&a, &b, false)); // b.example
+    println!("{}", pick(a, b, true));    // a.example
+    let routes = vec![("c.example", 1), ("d.example", 9)];
+    println!("{:?}", heaviest(&routes)); // Some("d.example")
+}
+```
+
+The signatures are `pub fn pick<T0: Clone>(a: T0, b: T0, first: bool) -> T0` and `pub fn
+heaviest<T0: Clone>(routes: impl Pass<Vec<(T0, u32)>>) -> Option<T0>`. The Lean type parameters
+are `T0`, `T1` and so on, in order, and the documentation of the function says which is which.
+A type parameter may be implicit or explicit, and in any universe.
+
+A parameter whose type is the type parameter itself takes the value, not an `impl Pass<T0>`. To
+keep the value, pass a reference: `T0` is then a reference type, as in the first call above, and
+the result is one of the two references. Any other type over a type parameter follows the rules
+of the table: `Array (α × UInt32)` takes a `Vec<(T0, u32)>`, a reference to one or a slice. From
+a reference the array is converted, and each `T0` in it is cloned.
+
+The type must be `Clone`, and nothing else. Lean may hold one value in several places, and each
+becomes a Rust value of its own: for `(a, a)` Lean returns, one is the value that went in and the
+other a clone. A value that Lean does not return is dropped before the call ends. The type may
+hold a borrow, and may be neither `Send` nor `Sync`. The cost is one small object for each value,
+which holds the value itself.
+
+A theorem about such a function is about every type, so it holds for whatever Rust type the
+caller chooses, and nothing is added to what is trusted.
+
+What an exported function can have over a type parameter is the type itself, `Array`, `List`,
+`Option`, `Except`, pairs, and the block's own structures and inductive types. A class instance
+(`[BEq α]`), a function (`α → β`), a `Std.HashMap` or `Std.HashSet` and a collection of `import
+Inlean` over a type parameter fail the build: export the function at concrete types for those,
+with a definition per type that calls the generic one. A type parameter that no parameter and
+not the result mentions fails the build too, since a caller could not choose it.
 
 ---
 
