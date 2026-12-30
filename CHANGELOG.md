@@ -21,8 +21,6 @@
 
 ### Changed
 
-- The error for a proof as a parameter of an export also says that the function can take a structure
-  that holds the argument with its proof.
 - The contract of `inlean::Primitive` covers both directions: the two conversions undo each other. A
   Lean value that goes to Rust and comes back is the same value, and `from_lean` panics at a Lean
   value that the Rust type has no value for, where the contract used to ask for a total function. A
@@ -32,11 +30,21 @@
   value, and it does not change through a shared reference. Nothing checks the contract. The markers
   of `inlean-numeric` keep to it. See [your own
   types](docs/guide/primitive-types.md#what-the-conversions-must-keep-to).
+- A crate that commits its results keeps building with those of 0.2.0 to 0.2.3, without Lean,
+  unless a block does what is now an error. It should write them again with `INLEAN_VENDOR=1 cargo
+  build`. Two of the fixes below need it: an older result still leaves out an `@[export]` that
+  Lean compiles no code for, and still uses a type of the crate's own for all of a collection
+  operation's signature. The errors for a `Std.HashMap` that Rust hands back to Lean do not need
+  it. `INLEAN_VENDOR=check` fails for the older results of blocks that use the collections or have
+  such an export.
 - The guide says what a trusted function that returns an `Inlean.HashMap` or an `Inlean.HashSet` is
   trusted for: also the order of its listing. It changes a map it was given, by the operations its
   model names, and makes none with `HashMap::new()` or `collect()`, or a theorem about a listing can
-  be false of the program. See [a function that returns an
+  be false of the program. To make a new map, take the empty one as an argument. See [a function that
+  returns an
   Inlean.HashMap](docs/guide/rust-functions.md#a-function-that-returns-an-inleanhashmap).
+- The error for a proof as a parameter of an export also says that the function can take a structure
+  that holds the argument with its proof.
 
 ### Fixed
 
@@ -59,29 +67,29 @@
   the macro: with `Nat` named, for `size` and `isEmpty`, for `get?` and `getD` of a `Vec` or a
   `VecDeque`, and for `v[i]`, `set` and `truncate`; with `Bool` named, for `contains`, `any`, `all`,
   `filter` and `find?`; and with `Option String`, `Array String` or a pair named, for the operations
-  that return or take one, such as `back?`, `toArray` and a `for` loop. A crate that commits its
-  results writes them again with `INLEAN_VENDOR=1` to get the fix. Until then they are used as they
-  are, and `INLEAN_VENDOR=check` reports that those of blocks that use the collections differ.
-- The README and crate documentation of `lean` no longer say that it is on crates.io or released
-  with `inlean`, and it has no crates.io or docs.rs badge. It says to add the crate through git,
-  with `cargo add lean --git https://github.com/shergin/inlean`, and that a crate published on
-  crates.io depends on `inlean` instead.
+  that return or take one, such as `back?`, `toArray` and a `for` loop.
 - An `@[export]` on a declaration that Lean compiles no code for fails the build at the
   declaration, with the reason: a function that returns a type or a proposition, a structure or
   inductive type, a theorem or a `noncomputable` definition. It used to be dropped without a
-  word, and the block built without the Rust function.
+  word, and the block built without the Rust function. Remove the attribute, or have the function
+  return a value, such as a `Bool` for a proposition.
 - A type parameter that the fields of a type only pass on to the type itself, as in `inductive E
   (α : Type) | a (n : UInt8) | b (t : E α)`, is inlean's error that no field uses it, also when
   it is passed on through an `Array` or another type of the block. It used to be a rustc error
   about generated code.
 - A type of the block named like a generated type parameter (`T0`, `T1` and so on) fails the
   build where the two would meet, in the signature of a generic export or in a type with
-  parameters, and the error says to rename the type. The parameter used to hide the type, and
+  parameters, and the error says to rename the type. So does a type with parameters named `C0`,
+  `C1` and so on, which the generated code uses itself. The parameter used to hide the type, and
   rustc reported mismatched types.
 - The error for a class instance, a function or a map over a type parameter in a field, as in
   `structure S (α : Type) where m : Std.HashMap String α`, names the field and says what a type
   with parameters can hold. It used to give the general list of supported types, which has
   `Std.HashMap` in it.
+- The README and crate documentation of `lean` no longer say that it is on crates.io or released
+  with `inlean`, and it has no crates.io or docs.rs badge. It says to add the crate through git,
+  with `cargo add lean --git https://github.com/shergin/inlean`, and that a crate published on
+  crates.io depends on `inlean` instead.
 
 ## 0.2.3 - 2026-12-23
 

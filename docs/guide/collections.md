@@ -132,17 +132,17 @@ Arc` is copied. Measured per element, median nanoseconds, over 4,096 elements:
 
 | Work | By callback | Without |
 | --- | --- | --- |
-| a sum over a `Vec UInt64`: `foldl`, against a loop over `v[i]` | 20 | 5.2 |
-| the lengths of 32-byte strings of a `Vec String`: `foldl`, against `v[i]` | 54 | 50 |
-| a sum over a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 61 | 56 |
-| the even values of a `Vec UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 18 | 14 |
-| the even values of a `HashMap String UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 72 | 94 |
+| a sum over a `Vec UInt64`: `foldl`, against a loop over `v[i]` | 19 | 2.0 |
+| the lengths of 32-byte strings of a `Vec String`: `foldl`, against `v[i]` | 54 | 47 |
+| a sum over a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 62 | 57 |
+| the even values of a `Vec UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 17 | 12 |
+| the even values of a `HashMap String UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 70 | 118 |
 
 So a callback is not faster than reading or listing the elements, except in `filter` on a map,
 which keeps the Rust map where the other way builds a new one. What it gives is the operation
 itself: `filter` and `map` keep the collection and change it in place, and a fold or `any`
 needs no `toArray` in the code. Lean's own `Std.HashMap.fold`, which converts nothing, costs
-3.6 ns per entry.
+3.5 ns per entry.
 
 ## On the Rust side
 
@@ -325,10 +325,10 @@ put in, so an element has a type whose conversions give back the same Lean value
   conversions must keep to](primitive-types.md#what-the-conversions-must-keep-to), which nothing
   checks. The markers of [`inlean-numeric`](numeric.md) do.
 
-The crate's type stands for the elements. The types that an operation has of its own are inlean's: the
-`Nat` of a size or an index, the `Bool` of a test, and the `Option`, the `Array` or the pairs that
-hold what is read. So in a crate that names a type for `Nat`, `v.size` and `v.get? i` work on every
-`Vec`, and a `Vec Nat` holds the crate's numbers.
+The crate's type stands for the elements. The types that an operation has of its own are
+inlean's: the `Nat` of a size or an index, the `Bool` of a test, and the `Option`, the `Array`
+or the pairs that hold what is read. So in a crate that names a type for `Nat`, `v.size` and
+`v.get? i` work on every `Vec`, and a `Vec Nat` holds the crate's numbers.
 
 A `Std.HashMap` can be a parameter or the result of an exported function whose block uses
 collections: it crosses once there, and is not read back.

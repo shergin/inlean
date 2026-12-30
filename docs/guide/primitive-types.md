@@ -42,7 +42,7 @@ The key is the Lean type as written once abbreviations are unfolded, so `abbrev 
 BitVec 256` is matched by `"BitVec 256"`. The path starts with `crate::` or `::`. A parameter
 of a primitive type is `impl Pass<T>` like any other, so it takes the value or a reference to
 it; a result or a field is the type itself. A generated type with a field of such a type
-derives only `Clone`, `Debug` and `PartialEq`, since nothing more is known about the foreign
+derives only `Clone`, `Debug` and `PartialEq`, since nothing more is known about the
 type. The same works for other Lean types: a primitive with `type Lean = inlean::Nat` can make
 `Nat` a 512-bit integer through `Nat::from_limbs` and `<[u64; 8]>::try_from`. The second fails
 for a number of more than 512 bits, and there `from_lean` panics (see [What the conversions

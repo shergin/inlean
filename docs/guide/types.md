@@ -25,6 +25,8 @@ Values cross the boundary as the types Rust programs already use:
 
 Nested types use the result form, so `Array (Option String)` is `Vec<Option<String>>`. Lean
 names the error type of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`.
+`Unit` is `()` inside another type. By itself it cannot be a parameter or a result of an exported
+function.
 
 ## Passing arguments
 
@@ -46,7 +48,7 @@ taken apart the way Lean's own compiled code does it: what nothing else in Lean 
 moved out, and the rest is copied. A string passed by value that Lean returns unchanged comes
 back in the same buffer. An array or list itself is rebuilt element by element in both
 directions, and a map or set is rebuilt through Lean's own constructors on each crossing. A
-`Vec` of 16 strings of 32 bytes goes into Lean and back in about 400 ns by value and 625 ns as a
+`Vec` of 16 strings of 32 bytes goes into Lean and back in about 400 ns by value and 650 ns as a
 slice, on an Apple M1 Pro; [DESIGN.md](../../DESIGN.md#cost-of-a-crossing) has the measurements.
 
 ## Nat and Int
@@ -105,21 +107,25 @@ fn main() {
 ## Structures and inductive types
 
 A `structure` declared in the block becomes a `pub struct` with public fields, or with private ones
-if it [carries a proof](#structures-that-carry-a-proof); any other inductive type (a type defined by
-its constructors) becomes a `pub enum` with named-field variants. Fields and parameter names are
-`snake_case`, variants `UpperCamelCase`. The types derive `Clone`, `Debug` and `PartialEq`, and also
-`Eq` and `Hash` when they hold no float and no map, so they can be map keys. They keep Lean's doc
-comments and use `Box` where a type contains itself. Type parameters make them generic: `structure
-Pair (α β : Type)` is `Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`.
-Over a parameter, a field can hold the parameter itself, `Array`, `List`, `Option`, `Except`, pairs
-and the block's own structures and inductive types, but no class instance, function, map or
-collection of `import Inlean`. Some field must hold a value of each parameter, not only pass it on
-to the type itself, and neither the type nor a type its fields mention may be named like one of its
-type parameters (`T0`, `T1` and so on). Nor may the type itself be named `C0`, `C1` and so on, up to
-the number of its parameters: the code generated for it uses those names, and the error says to
-rename the type. A type that Lean passes as a plain number crosses as that number, with no
-allocation: an enumeration (an inductive type whose constructors have no fields, such as `Priority`
-below) and a structure that Lean represents as its one field, such as a structure of one `UInt64`.
+if it [carries a proof](#structures-that-carry-a-proof); any other inductive type (a type defined
+by its constructors) becomes a `pub enum` with named-field variants. Fields and parameter names are
+`snake_case`, variants `UpperCamelCase`. The types derive `Clone`, `Debug` and `PartialEq`, and
+also `Eq` and `Hash` when they hold no float, no map, no collection of `import Inlean` and no type
+the crate names in `Cargo.toml`, so they can be map keys. They keep Lean's doc comments and use
+`Box` where a type contains itself. Type parameters make them generic: `structure Pair (α β :
+Type)` is `Pair<T0, T1>`, and `Pair Nat String` in a signature is `Pair<Nat, String>`. Over a
+parameter, a field can hold the parameter itself, `Array`, `List`, `Option`, `Except`, pairs and
+the block's own structures and inductive types, but no class instance, function, map or collection
+of `import Inlean`. Some field must hold a value of each parameter, not only pass it on to the type
+itself, and neither the type nor a type its fields mention may be named like one of its type
+parameters (`T0`, `T1` and so on). Nor may the type itself be named `C0`, `C1` and so on, up to the
+number of its parameters: the code generated for it uses those names, and the error says to rename
+the type. A type that Lean passes as a plain number crosses as that number, with no allocation: an
+enumeration (an inductive type whose constructors have no fields, such as `Priority` below) and a
+structure that Lean represents as its one field, such as a structure of one `UInt64`. A structure
+whose only stored field is a `Unit`, as in `structure Mark where u : Unit`, cannot be a parameter
+or a result by itself: the error is the general one, that the type cannot cross. It can be inside
+another type, as in `Option Mark`.
 
 ```rust
 inlean::lean!(r#"
@@ -260,8 +266,8 @@ These fail the build too:
   hide one the Rust type has: rename the field.
 
 One limit is an error of rustc's: in a block inside a function body, a structure that carries a
-proof and has a field of a type of the block without one does not compile: put the block in a
-module.
+proof and has a field of a type of the block without one does not compile (see
+[Limits](blocks.md#limits)).
 
 ## Generic functions
 

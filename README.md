@@ -93,7 +93,7 @@ theorem can be about code that changes a Rust `HashMap` in place.
 Lean downstream, on docs.rs and offline. CI checks the committed results against Lean.
 
 **What is trusted is written down.** Your definitions are verified. Lean's compiler and inlean's
-translator and runtime are trusted, and tested against real Lean on roughly 35,000 results.
+translator and runtime are trusted, and tested against real Lean on roughly 45,000 results.
 Anything more a crate trusts is one named line in its `Cargo.toml`, and appears in the
 documentation of every exported function that can reach it.
 
@@ -140,6 +140,65 @@ fn main() {
 `TooLarge { total }`, where `total` is an `inlean::Nat`, Lean's unbounded natural number.
 `Except` is `Result`. The first call passes a slice, which is copied; the second gives up a
 `Vec`, and its strings move into Lean without a copy.
+
+### Values that carry a proof
+
+```rust
+inlean::lean! {
+    structure Span where
+      start : UInt32
+      stop : UInt32
+      ordered : start <= stop
+
+    @[export span]
+    def span (start stop : UInt32) : Option Span :=
+      if h : start <= stop then some { start, stop, ordered := h } else none
+
+    @[export length]
+    def length (s : Span) : UInt32 := s.stop - s.start
+
+    theorem length_le (s : Span) : length s <= s.stop := by
+      grind [length, s.ordered]
+}
+
+fn main() {
+    let s = span(3, 10).unwrap();
+    println!("{}", length(&s));         // 7
+    println!("{:?}", span(10, 3));      // None
+    println!("{:?}", s.into_parts());   // (3, 10)
+}
+```
+
+A structure can have a proof as a field, here `ordered`. `Span` is a `pub struct` with private
+fields, a method that reads each, `into_parts`, and no constructor: only Lean code makes one, so
+every `Span` in Rust has its start at or before its stop. `length` relies on that. The subtraction
+cannot wrap around, and a caller cannot get it wrong. `span` tests its arguments when it is called;
+nothing is tested when a `Span` crosses. [Structures that carry a
+proof](https://github.com/shergin/inlean/blob/main/docs/guide/types.md#structures-that-carry-a-proof)
+has the rules for their fields.
+
+### Generic functions
+
+```rust
+inlean::lean! {
+    @[export last_or]
+    def lastOr {T : Type} (items : Array T) (fallback : T) : T := items.back?.getD fallback
+
+    theorem lastOr_push {T : Type} (items : Array T) (x y : T) :
+        lastOr (items.push x) y = x := by simp [lastOr]
+}
+
+fn main() {
+    println!("{}", last_or(["tea", "milk"], "none"));   // milk
+    println!("{}", last_or(Vec::new(), 0.5));           // 0.5
+}
+```
+
+A type parameter of the Lean function is one of the Rust function: `pub fn last_or<T0:
+Clone>(items: impl Pass<Vec<T0>>, fallback: T0) -> T0`. The caller chooses the type, Lean carries
+its values unconverted, and `lastOr_push` holds for every type. [Generic
+functions](https://github.com/shergin/inlean/blob/main/docs/guide/types.md#generic-functions) says
+what such a function can take.
 
 ### Proofs about Rust's own collections
 
@@ -314,7 +373,7 @@ them into the Rust that runs is trusted: Lean's compiler, inlean's translator an
 conversions at the boundary, and the collections of `import Inlean`, which are trusted to match
 their models in Lean. Lean's own native code has the same shape of trust, through Lean's
 compiler, a C emitter and a C runtime. Tests compare the generated code with real Lean on
-roughly 35,000 results and check that calls leave no live objects behind; the runtime's tests
+roughly 45,000 results and check that calls leave no live objects behind; the runtime's tests
 also run under Miri, which checks its `unsafe` code.
 
 A crate can trust more, for itself only: each entry under `[package.metadata.inlean.trusted]`

@@ -153,6 +153,12 @@ What the Rust function receives for a function:
 An argument of the Lean function cannot be or hold a `Std.HashMap` or a `Std.HashSet` (see [Maps
 and sets of Lean's library](#maps-and-sets-of-leans-library)); its result can.
 
+A structure or inductive type of the block that is only in the type of such a function, as `Even` in
+`@[extern "log"] def log (f : Even → UInt32) : UInt32`, gets no Rust definition, and rustc reports
+that it cannot find the type `Even`. The same goes for a `Std.HashMap` or a `Std.HashSet` that is only
+in the result of one. Have the type in the signature of an exported function too, or as the type of a
+parameter or in the result of a bound declaration that an export reaches.
+
 A type parameter of the declaration, `{β : Type}` above, has no parameter in Rust, as a proof
 has none. A value of that type reaches the Rust function as `inlean::Generic<'a, N>`, the Lean
 value itself, `N` being the place of the type among the declaration's type parameters. The
@@ -161,17 +167,17 @@ call, give it to the closure, which takes it by value, and return it. It may als
 a converted type: for `Option β`, `Array β` or `α × β` the function takes an `Option<B>`, a
 `Vec<B>` or a `(A, B)`.
 
-The Rust function has to be generic in each type the declaration is generic in, separately. Each
-type parameter is a Rust type of its own, so a function that takes two of them as one type, as
-`fn pick<T>(a: T, b: T) -> T` for `{α β : Type} (a : α) (b : β) : α`, could return a `β` where
-Lean expects an `α`, and rustc rejects it: it reports "mismatched types" and names the two
-types, `Generic<'_, 0>` and `Generic<'_, 1>`. A function that asks for `B: 'static`, the way to
-keep a value past the call or to tell types apart at run time, is rejected too: "argument
-requires that `'a` must outlive `'static`". A collection of `import Inlean` of a type parameter
-has no Rust type and is rejected, as is a function whose type depends on its argument (`(n :
-Nat) → Fin (n + 1)`), and one that takes or returns a function. An exported function still takes
-no function. It can be generic in a type, but there the Rust caller chooses the type and gives
-the values (see [Generic functions](types.md#generic-functions)).
+The Rust function has to be generic in each type the declaration is generic in, separately.
+Each type parameter is a Rust type of its own, so a function that takes two of them as one
+type, as `fn pick<T>(a: T, b: T) -> T` for `{α β : Type} (a : α) (b : β) : α`, could return a
+`β` where Lean expects an `α`, and rustc rejects it: it reports "mismatched types" and names
+the two types, `Generic<'_, 0>` and `Generic<'_, 1>`. A function that asks for `B: 'static`,
+the way to keep a value past the call or to tell types apart at run time, is rejected too:
+"argument requires that `'a` must outlive `'static`". A collection of `import Inlean` of a type
+parameter has no Rust type and is rejected, as is a function whose type depends on its argument
+(`(n : Nat) → Fin (n + 1)`), and one that takes or returns a function. An exported function
+takes no function. It can be generic in a type, but there the Rust caller chooses the type and
+gives the values (see [Generic functions](types.md#generic-functions)).
 
 A Rust value that the Rust function gives to the closure goes into Lean, and Lean can keep it
 in a constant that every thread reads, as it can a value the function returns. So its type
@@ -181,8 +187,8 @@ bound in `given_to_a_lean_function`".
 
 A call through the closure converts each argument and the result. Lean's closures take every
 argument as an object, so a fixed-width number is boxed, and a string or a structure is copied.
-A fold over 4,096 numbers of a `Vec UInt64` by callback costs 20 ns per element, against 5 for a
-loop in Lean that reads `v[i]` (see
+A fold over 4,096 numbers of a `Vec UInt64` by callback costs 19 ns per element, against 2 for
+a loop in Lean that reads `v[i]` (see
 [Collections](collections.md#operations-that-take-a-function)).
 
 ## Maps and sets of Lean's library

@@ -40,6 +40,8 @@ const DOCUMENTS: &[Document] = &[
     ("README.md", &[
         Whole(example!("readme_midpoint")),
         Whole(example!("readme_order_total")),
+        Whole(example!("readme_span")),
+        Whole(example!("readme_last_or")),
         Whole(example!("readme_collections")),
         Whole(example!("readme_quote")),
     ]),

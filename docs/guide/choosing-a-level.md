@@ -35,7 +35,7 @@ A collection of elements has two forms with the same Rust type: a collection of 
   are inlean's trusted code, tested against their models.
 - Lean's own collections are rebuilt at each crossing, element by element or entry by entry: a
   `Vec` of 16 strings takes about 400 ns into Lean and back by value, a `Std.HashMap` of 16
-  entries about 2.8 µs. Inside Lean they are Lean's own verified code, with all of Lean's
+  entries about 2.2 µs. Inside Lean they are Lean's own verified code, with all of Lean's
   library over them, and an element is read without a conversion.
 
 Use a collection of `import Inlean` when the collection is large, crosses often, or is kept by

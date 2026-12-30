@@ -8,8 +8,9 @@ trusts.
 Any error Lean reports, including a proof that does not go through; `sorry` (Lean's placeholder
 for a missing proof); any axiom other than Lean's standard three (`propext`, `Classical.choice`,
 `Quot.sound`); `native_decide` and `bv_decide`, which trust compiled code instead of the kernel;
-`unsafe` and `@[implemented_by]`; and `@[extern]`, unless the crate names the Rust function that
-runs for the declaration (see [Rust functions in a block](rust-functions.md)).
+`unsafe`, `@[implemented_by]` and `@[init]`; `@[export]` on something Lean compiles no code for,
+such as a function that returns a type; and `@[extern]`, unless the crate names the Rust
+function that runs for the declaration (see [Rust functions in a block](rust-functions.md)).
 
 A crate that binds declarations to Rust functions, or has Rust values stand for types of a
 block, also fails the build on: a declaration listed under `[package.metadata.inlean.trusted]`
@@ -46,8 +47,9 @@ method its Rust type has, and if it takes a type parameter. So do a proof in a c
 inductive type and a proof as a parameter of an exported function.
 
 An exported function with type parameters also fails the build on a type parameter that its
-parameters and result do not mention, and on a class instance, a function, a map or a collection
-of `import Inlean` over one (see [Generic functions](types.md#generic-functions)).
+parameters and result do not mention, on a type of the block in its signature that is named like
+a generated type parameter (`T0`, `T1` and so on), and on a class instance, a function, a map or
+a collection of `import Inlean` over one (see [Generic functions](types.md#generic-functions)).
 
 Errors point at the Lean code in your Rust file. With this block at the top of `src/main.rs`:
 
@@ -77,7 +79,7 @@ What is verified is your definitions: a theorem in a block is a theorem about th
 trusted is everything that turns them into the Rust that runs: Lean's compiler, inlean's
 translator and runtime, the conversions at the boundary, and the collections of `import Inlean`
 ([principle 3](../principles/3-what-you-proved-is-what-runs.md)). Differential tests cover that
-step: the suite compares the generated code with real Lean on roughly 35,000 results, including
+step: the suite compares the generated code with real Lean on roughly 45,000 results, including
 big-number arithmetic and string positions, and checks that calls leave no live objects behind.
 This is the same shape of trust as Lean's own native code, which goes through Lean's compiler, a
 C emitter and a C runtime.

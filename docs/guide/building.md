@@ -5,7 +5,7 @@ crate's blocks, and the environment variables.
 
 Add it from crates.io with `cargo add inlean`, or with `inlean = "0.2"` under `[dependencies]`
 in `Cargo.toml`. It needs Rust 1.88 or later and a macOS or Linux build host, x86-64 or ARM64.
-CI tests it on all four with stable Rust, and with Rust 1.88 on macOS and Linux x86-64.
+CI tests it on all four with stable Rust, and on the two x86-64 hosts with Rust 1.88 as well.
 
 Lean is needed by the author of a block, not by everyone who builds it: a crate that commits
 its results (see [Committed results](#committed-results)) builds with no Lean at all. The

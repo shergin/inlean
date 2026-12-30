@@ -1,7 +1,7 @@
 # Where the principles pull against each other
 
 Each tension has a resolution so far. A new case is decided the same way unless this
-section is changed.
+file is changed.
 
 **Rust's types against Lean's verified library (2 and 3).** Deeper interoperation asks for
 Lean's data structures to *be* Rust's, and Rust's are not verified in Lean. Decided

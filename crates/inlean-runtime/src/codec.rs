@@ -13,8 +13,10 @@
 //! Only [`Codec::to_lean`], which leaves the Rust value with the caller, always copies.
 //!
 //! The conversions are safe functions because of [`Value`]: a Lean value together with its
-//! type and the one reference to it that the holder owns. The single unsafe claim at the
-//! boundary is [`Value::from_raw`], where generated code says what a Lean function returned.
+//! type and the one reference to it that the holder owns. Generated code makes two unsafe
+//! claims about an exported function: [`Value::from_raw`], where it says what the Lean function
+//! returned, and `Pass::lend`, where it says that a value lent to the call is given up before
+//! the call ends.
 
 use crate::object::{self as o, box_, dec, dec_ref, inc, Obj};
 use std::marker::PhantomData;

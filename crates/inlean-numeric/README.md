@@ -68,9 +68,10 @@ here is never what Lean computes with.
 The conversions are exact in both directions, as `inlean::Primitive` asks: a value that goes to
 Lean and comes back is the same value, and so is one that goes from Lean to Rust and back. So a
 proof about a Lean function covers every value of the Rust type, and a collection of `import
-Inlean` gives back the numbers that Lean put in. Every `BigUint` is a `Nat` and the reverse, every `BigInt` an `Int` and the reverse, and a `Uint` of w bits has exactly the
-values of a `BitVec w`. A `Uint` whose width is not 64 bits for each limb does not compile once
-a crate names it for a `BitVec`. The check is a constant assertion evaluated when the marker's
+Inlean` gives back the numbers that Lean put in. Every `BigUint` is a `Nat` and the reverse,
+every `BigInt` an `Int` and the reverse, and a `Uint` of w bits has exactly the values of a
+`BitVec w`. A `Uint` whose width is not 64 bits for each limb does not compile once a crate
+names it for a `BitVec`. The check is a constant assertion evaluated when the marker's
 conversions are instantiated, so a wrong width fails `cargo build` and `cargo test` but not
 `cargo check` or rust-analyzer; it concerns only an alias of the crate's own, since the aliases
 of `ruint_1` are all exact. The crate has no `unsafe` code.

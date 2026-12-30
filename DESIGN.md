@@ -31,15 +31,15 @@ Works today, end to end:
 
 - Functions over `UInt8..UInt64`, `USize`, `Int8..Int64`, `ISize`, `Bool`, `Char`, `Float`,
   `Float32`, including recursion, tail-call loops, `match`/`if` chains, helper functions, `where`
-  clauses and constants. The expansion is safe Rust.
+  clauses and constants. The expansion is safe Rust, unless a structure that carries a proof
+  crosses.
 - Three input forms: `lean! { ... }`, `lean!(r#"..."#)`, `lean_file!("path.lean")`.
 - Lean errors reported at the right Rust line and column; theorems checked on every uncached
-  build; `sorry`, extra axioms, `native_decide`, `bv_decide`, `unsafe`, `@[implemented_by]` and
-  `@[extern]` fail the build, `@[extern]` unless the crate names a Rust function for the
-  declaration.
-- On-disk cache keyed by snippet text, Lean version and driver; a cached rebuild adds no
+  build; `sorry`, extra axioms, `native_decide`, `bv_decide`, `unsafe`, `@[implemented_by]`,
+  `@[init]` and `@[extern]` fail the build, `@[extern]` unless the crate names a Rust function
+  for the declaration. So does an `@[export]` that Lean compiles no code for.
+- On-disk cache keyed by block text, Lean version and driver; a cached rebuild adds no
   measurable time.
-
 - The toolchain is found (`INLEAN_LEAN_TOOLCHAIN`, elan) or downloaded, checksum-verified and
   pruned, by the macro and only when a block has to run Lean. A fresh project with only this
   crate as a dependency and no Lean installed built and ran the example on macOS ARM64 in 66 s,
@@ -50,16 +50,17 @@ Works today, end to end:
   x86-64 systems with Rust 1.88 as well, and all of it passes. The runtime's tests that need no
   Lean, `collections` included, also run under Miri on Linux x86-64, which checks the runtime's
   `unsafe` code for undefined behaviour and leaked memory.
-
 - Its own object runtime: reference-counted objects, structures and inductive types,
   closures, lazily initialized constants, arbitrary-precision `Nat` and `Int`, strings and
   arrays. Lean code may use these freely inside, float literals included.
-- At the boundary: `Nat` as `inlean::Nat`, `String` as `String`, `Array α` as `Vec<T>`,
-  `Option α` as `Option<T>`, pairs as tuples, `BitVec w` as an unsigned integer or 64-bit
-  limbs, nested freely; and any Lean type as a Rust type the crate names in its `Cargo.toml`,
-  such as the types of `num-bigint` and `ruint` through `inlean-numeric`.
-  A parameter that may own something is `impl Pass<T>`: the value, which moves into Lean, or a
-  reference, which is copied, or lent when Lean holds the type unconverted.
+- At the boundary: `Nat` and `Int` as `inlean::Nat` and `inlean::Int`, `String` as `String`,
+  byte and float arrays as `Vec<u8>` and `Vec<f64>`, `Array α` and `List α` as `Vec<T>`,
+  `Option α` as `Option<T>`, `Except ε α` as `Result<T, E>`, pairs as tuples, `Std.HashMap` and
+  `Std.HashSet` as the `std` collections, `BitVec w` as an unsigned integer or 64-bit limbs,
+  nested freely; and any Lean type as a Rust type the crate names in its `Cargo.toml`, such as
+  the types of `num-bigint` and `ruint` through `inlean-numeric`. A parameter that may own
+  something is `impl Pass<T>`: the value, which moves into Lean, or a reference, which is
+  copied, or lent when Lean holds the type unconverted.
 - Opaque types: a type the block declares `opaque Name : Type` stands for a Rust type the
   crate names in its `Cargo.toml`, and Lean carries the Rust value itself, unconverted.
 - Trusted functions and foreign types: an `@[extern]` declaration of the block runs a Rust
@@ -74,7 +75,6 @@ Works today, end to end:
 - Functions as arguments: a bound declaration can take a Lean function, which the Rust function
   receives as a closure, and can be generic in a type. The collections have a fold, `any`,
   `all`, `filter`, `map` and `find?` on top of that.
-
 - Generic exports: an exported function with type parameters is a generic Rust function, and
   Lean carries values of the types its caller chooses, unconverted.
 - Structures and inductive types declared in a block cross the boundary as generated Rust
@@ -82,7 +82,7 @@ Works today, end to end:
 - Structures that carry a proof: a structure with a proof as a field is a Rust struct with private
   fields, which Rust code reads and passes back and only Lean code makes.
 
-Not built yet: the string primitives outside `lean.h` (a snippet that reaches a
+Not built yet: the string primitives outside `lean.h` (a block that reaches a
 missing primitive fails to compile and names it).
 
 ## What changed from the brief, and why
@@ -104,15 +104,15 @@ missing primitive fails to compile and names it).
    process. One mechanism, nothing to keep in agreement.
 
 3. **A missing toolchain is not an error until a block needs Lean.** Lean is needed only for a
-   snippet that has no committed result and is not cached. The error is raised then, at the
-   snippet, and says how to install Lean. This is what makes item 4 possible.
+   block that has no committed result and is not cached. The error is raised then, at the
+   block, and says how to install Lean. This is what makes item 4 possible.
 
 4. **Add a committed expansion cache (the sqlx offline model). This is the most important
    addition.** As briefed, every crate that depends, even transitively, on a crate using `lean!`
    downloads 640 MB and unpacks 3.2 GB on first build, and cannot build offline, on docs.rs, in
    Nix or Bazel sandboxes, or on Windows. With the results of Lean stored in the repository and
    shipped in the package, only the author and CI need Lean; CI re-checks everything. The local
-   cache already stores exactly the data needed (Lean's output per snippet), so this is a second
+   cache already stores exactly the data needed (Lean's output per block), so this is a second
    lookup directory plus a write mode.
 
 5. **A file form is first class, not an afterthought.** Nobody writes a non-trivial Lean proof
@@ -121,9 +121,10 @@ missing primitive fails to compile and names it).
    short ASCII definitions; the raw string form covers the rest inline.
 
 6. **Exported signatures come from Lean types, not IR types.** In the IR `Bool` is `u8`, `Char`
-   and `Int32` are `u32`. The driver reports the Lean-level type of every exported parameter and
-   the wrapper converts (`bool`, `char`, `i32`). Exports taking a proof or a type are rejected: a
-   Rust caller cannot supply a proof, and dropping it would make a safe wrapper unsound.
+   and `Int32` are `u32`. The driver reports the Lean-level type of every exported parameter
+   and the wrapper converts (`bool`, `char`, `i32`). Exports taking a proof are rejected: a
+   Rust caller cannot supply one, and dropping it would make a safe wrapper unsound. A type
+   parameter becomes one of the Rust function (see Generic exports).
 
 7. **The runtime exists from the first milestone.** "No runtime" for scalars buys nothing: the
    user already depends on the facade crate. Every Lean primitive, `lean_uint32_shift_left`
@@ -133,7 +134,7 @@ missing primitive fails to compile and names it).
 8. **`bv_decide` and `native_decide` are rejected by default, and need an opt-in.** Both add
    axioms that say "this compiled check returned true". That is correct under the brief's rule,
    but `bv_decide` is the main tactic for fixed-width integer proofs, the brief's core use case.
-   Proposed opt-in: `[package.metadata.inlean] trust-compiler = true` in the using crate's
+   The opt-in is `[package.metadata.inlean] trust-compiler = true` in the using crate's
    `Cargo.toml`, visible in review.
 
 9. **Under rust-analyzer the macro never runs Lean.** Its macro server returns no source text
@@ -178,7 +179,7 @@ inlean-codegen::expand
    │  cache hit? ──────────────────────────────────────────────┐
    ▼                                                           │
 lean --run Driver.lean snippet.lean        (real Lean 4.36.0)  │
-   │  elaborates the snippet as one non-module file            │
+   │  elaborates the block as one non-module file               │
    │  stdout: Lean's messages as JSON lines, then one object:  │
    │    exports + Lean-level signatures, IR of everything they │
    │    reach, declarations that break the trust policy        │
@@ -238,7 +239,7 @@ one `pub fn` wrapper per export beside it.
   (`lean_obj_once`), so lazy initialization is equivalent.
 - **`IntN.ofNat <literal>`** is folded in safe Rust, because Lean leaves it as a run-time `Nat`
   conversion.
-- **Float literals** make a snippet need the object runtime: `0.5` compiles to
+- **Float literals** make a block need the object runtime: `0.5` compiles to
   `Float.ofScientific 5 true 1`, which is Lean code over `Nat`.
 - **Unsupported code** is reported once per exported function, at its name, with the first
   reason found on the way from it. A signature that cannot cross into Rust is reported instead
@@ -246,8 +247,9 @@ one `pub fn` wrapper per export beside it.
 
 ### Objects
 
-A snippet whose functions use only unboxed scalars is emitted as safe Rust. Any other snippet
-is emitted whole in a second form: every function is an `unsafe fn` over `rt::Obj`, with the
+A block whose functions use only unboxed scalars is emitted as safe Rust, unless a structure that
+carries a proof crosses (see Structures that carry a proof). Any other block is emitted whole in a
+second form: every function is an `unsafe fn` over `rt::Obj`, with the
 `inc`/`dec` instructions Lean's compiler placed, as its C emitter would write them.
 
 A safe expansion is possible for most code, and was decided against on 2026-12-07. It would
@@ -350,18 +352,22 @@ The types in an export's signature are what "seamless" means in practice.
 | a structure or inductive type of the block | `impl Pass<T>`, `T` the generated Rust struct or enum | the generated type |
 | a primitive type the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the primitive's `Rust` type | `T` |
 | an opaque type of the block that the crate names in `Cargo.toml` | `impl Pass<T>`, `T` the named Rust type | `T` |
+| a structure or inductive type of the block that the crate names in `Cargo.toml` (a foreign type) | `impl Pass<T>`, `T` the named Rust type | `T` |
 | `Inlean.Vec α`, `Inlean.VecDeque α`, `Inlean.HashMap κ α`, `Inlean.HashSet κ` | `impl Pass<Vec<T>>`, `impl Pass<VecDeque<T>>`, `impl Pass<HashMap<K, V>>`, `impl Pass<HashSet<K>>` | `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<K>` |
 | the same, instantiated `as Arc` | `impl Pass<Arc<Vec<T>>>` and so on | `Arc<Vec<T>>` and so on |
 | a type parameter of the function | `T`, the caller's type | `T` |
 
-A parameter follows one rule. A scalar and a `BitVec` word are the Rust type itself, since
-they are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`, since a
+Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
+ownership of its arguments.
+
+A parameter follows one rule. A scalar and a `BitVec` word are the Rust type itself, since they
+are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`, since a
 caller has a machine integer more often than the type. A type parameter is the caller's type
-itself (see Generic exports). Every other type is `impl Pass<T>`,
-where `T` is the type of the result column. Nested types use that form
-(`Array (Option String)` is `Vec<Option<String>>`). `Unit` inside another type is `()`, so
-`Except String Unit` is `Result<(), String>`. Lean names the error type of `Except` first and
-Rust names it last; the generated signature follows Rust.
+itself (see Generic exports). Every other type is `impl Pass<T>`, where `T` is the type of the
+result column. Nested types use that form (`Array (Option String)` is `Vec<Option<String>>`).
+`Unit` inside another type is `()`, so `Except String Unit` is `Result<(), String>`; by itself
+it is neither a parameter nor a result. Lean names the error type of `Except` first and Rust
+names it last; the generated signature follows Rust.
 
 `inlean::Pass<T>` is public. It is implemented for `T`, which moves into Lean, and for `&T`,
 which is copied, or lent where the codec can lend (see below). It is also implemented for
@@ -433,11 +439,12 @@ What is copied and what is moved:
   as it is, and a `List` is one object per element. The elements move as above.
 - A map or set cannot be laid out from outside, since the place of an entry depends on Lean's
   hash of its key. For each map or set type in a signature the driver adds two functions to the
-  snippet, from and to an array of entries, built from Lean's own `ofArray` and `toArray`. The
+  block, from and to an array of entries, built from Lean's own `ofArray` and `toArray`. The
   Rust side converts through them. Keys must be `Eq + Hash` in Rust. Generated types derive
-  both unless they hold a float or a map; a key type that cannot be hashed is rejected with a
-  message that says so, and so is a key type that is or holds a type the crate names in
-  `Cargo.toml`, which may not be `Eq + Hash`.
+  both unless they hold a float, a map, a collection of `import Inlean` or a type the crate
+  names in `Cargo.toml`; a key type that cannot be hashed is rejected with a message that says
+  so, and so is a key type that is or holds a type the crate names in `Cargo.toml`, which may
+  not be `Eq + Hash`.
 - A type that Lean passes as a scalar crosses as that scalar, with no box: an enumeration (an
   inductive type whose constructors have no fields), a structure that Lean represents as its
   one field when that field is a scalar, and a primitive type of the crate whose Lean type is
@@ -464,8 +471,8 @@ What is copied and what is moved:
     object in a `Nat` that is never dropped (`ManuallyDrop`), and lends a `&Nat` to it for the
     call. Through a `&Nat` nothing writes a count: `clone` copies.
 
-  A number that fits the pointer bits costs nothing more than before. A larger one costs a copy
-  where it used to be shared.
+  A number that fits the pointer bits costs nothing extra. A larger one costs a copy where Lean
+  would share it.
 - A value of an opaque type is not converted at all: the object holds the Rust value itself,
   which moves in and moves back out (see Opaque types). So is a value of a foreign type and a
   collection of `import Inlean` (see Collections). Given by reference, as `&T`, `&Box<T>`,
@@ -478,30 +485,31 @@ What is copied and what is moved:
 its argument, so one call is one crossing in and one crossing out, dropping the result
 included. Apple M1 Pro, rustc 1.100 nightly, release build, median nanoseconds per call.
 "Before" is commit c01499e, before parameters took `impl Pass<T>` and values moved at any
-depth.
+depth. "Now", the tables after it and those of *Functions as arguments* are of 2026-12-29, the
+median of three runs.
 
 | Value | Before | Now |
 | --- | --- | --- |
 | `UInt64` | 0.4 | 0.4 |
 | a crate's own type over a structure of one `UInt64` | 14.4 | 0.4 |
-| `String`, 64 bytes, by value | 36.5 | 15.9 |
-| `String`, 64 bytes, as `&str` | 53.1 | 30.8 |
-| `Array String`, 16 strings of 32 bytes, as `&[String]` | 1615 | 625 |
-| the same, as a `Vec<String>` by value | not possible | 401 |
-| a structure of two `String`s and a `UInt32`, by reference | 209 | 79 |
+| `String`, 64 bytes, by value | 36.5 | 16.4 |
+| `String`, 64 bytes, as `&str` | 53.1 | 34.6 |
+| `Array String`, 16 strings of 32 bytes, as `&[String]` | 1615 | 648 |
+| the same, as a `Vec<String>` by value | not possible | 407 |
+| a structure of two `String`s and a `UInt32`, by reference | 209 | 81 |
 | the same, by value | not possible | 41 |
 | `Option String`, 64 bytes, by value | 75 | 22 |
-| `ByteArray`, 1024 bytes, by value | 52 | 34 |
-| `ByteArray`, 1024 bytes, as `&[u8]` | 76 | 54 |
+| `ByteArray`, 1024 bytes, by value | 52 | 35 |
+| `ByteArray`, 1024 bytes, as `&[u8]` | 76 | 55 |
 | `BitVec 256` as `[u64; 4]`, above 2^200 | 13 | 14 |
-| a crate's own string type (`Arc<str>`, 64 bytes) | 117 | 68 |
-| `Nat`, 2^100, by reference | 4.2 | 8.0 |
-| `List Nat`, 64 small numbers | 982 | 680 |
-| `Std.HashMap String Nat`, 16 entries | 3900 | 2765 |
-| an opaque type holding a `String`, 64 bytes, by value | not possible | 14 |
-| the same, by reference | not possible | 43 |
-| an opaque `Rc<String>`, by value | not possible | 2.1 |
-| an opaque `[u8; 1024]`, by value | not possible | 126 |
+| a crate's own string type (`Arc<str>`, 64 bytes) | 117 | 80 |
+| `Nat`, 2^100, by reference | 4.2 | 8.2 |
+| `List Nat`, 64 small numbers | 982 | 653 |
+| `Std.HashMap String Nat`, 16 entries | 3900 | 2290 |
+| an opaque type holding a `String`, 64 bytes, by value | not possible | 13 |
+| the same, by reference | not possible | 36 |
+| an opaque `Rc<String>`, by value | not possible | 2.9 |
+| an opaque `[u8; 1024]`, by value | not possible | 144 |
 
 Three costs did not change, for reasons outside the conversions:
 
@@ -512,38 +520,40 @@ Three costs did not change, for reasons outside the conversions:
 
 An opaque value costs one object each way and no conversion. What the object holds is the value
 itself, so a large value kept inline is copied into the object and out again: 1024 bytes cost
-126 ns where an `Rc` of the same data costs 2 ns. A large opaque value belongs behind a pointer.
+144 ns where an `Rc` of the same data costs 3 ns. A large opaque value belongs behind a pointer.
 
 The same benchmark times calls from Lean into trusted functions: a `Nat.fold` of 10,000 steps
 inside one exported call, median nanoseconds per step.
 
 | Step | |
 | --- | --- |
-| the loop alone | 7.2 |
-| a trusted function over `UInt64` | 7.2 |
-| the same function, translated from Lean | 7.2 |
-| `mulDiv` over `BitVec 64`, trusted, in a `u128` | 93 |
-| the same, its model over `Nat`, translated from Lean | 163 |
-| the size of a `String` of 64 bytes, lent with `@&` | 7.5 |
-| the same, owned | 35 |
-| the size of a `String` of 4 KiB, lent | 7.6 |
-| the same, owned | 97 |
-| the low bits of a `Nat`, 2^100, lent | 9.6 |
-| the same, owned | 10.6 |
-| `incr` of a foreign counter held as a `u64` | 8.4 |
-| the same on a Lean structure over `Nat` | 12.3 |
-| an update of a foreign `Vec<u64>` of 16 elements | 22.6 |
-| the same, of 65,536 elements | 22.2 |
+| the loop alone | 1.7 |
+| a trusted function over `UInt64` | 1.7 |
+| the same function, translated from Lean | 1.7 |
+| `mulDiv` over `BitVec 64`, trusted, in a `u128` | 82 |
+| the same, its model over `Nat`, translated from Lean | 150 |
+| the size of a `String` of 64 bytes, lent with `@&` | 1.7 |
+| the same, owned | 33 |
+| the size of a `String` of 4 KiB, lent | 1.7 |
+| the same, owned | 91 |
+| the low bits of a `Nat`, 2^100, lent | 3.0 |
+| the same, owned | 11.5 |
+| `incr` of a foreign counter held as a `u64` | 4.9 |
+| the same on a Lean structure over `Nat` | 1.7 |
+| an update of a foreign `Vec<u64>` of 16 elements | 5.4 |
+| the same, of 65,536 elements | 5.4 |
 
 A call of a trusted function over scalars costs nothing that can be measured: the function
-between Lean's code and the Rust function is inlined. Where Rust has the better representation
-it wins. `mulDiv` multiplies in a `u128` where its model goes through `Nat`; 60 ns of both rows
-is an addition on the `BitVec 64` around the call, which Lean keeps as a `Nat`. A lent string
-costs the same at any length. An owned one is copied here, because the loop still holds it;
-one that Lean holds the only reference to is moved. A foreign value that a function takes and
-returns stays unique, so the function changes it in place: an update costs the same at 16 and
-at 65,536 elements. A foreign value crossing an export costs what an opaque value costs, 2 ns
-for the counter.
+between Lean's code and the Rust function is inlined. It wins where Rust has the better
+representation: `mulDiv` multiplies in a `u128` where its model goes through `Nat`; 52 ns of
+both rows is an addition on the `BitVec 64` around the call, which Lean keeps as a `Nat`. Where
+Lean's own representation is as good it does not: the counter is an object of its own, which
+each step takes apart and makes again, and a small `Nat` is a number in the pointer bits. A
+lent string costs the same at any length. An owned one is copied here, because the loop still
+holds it; one that Lean holds the only reference to is moved. A foreign value that a function
+takes and returns stays unique, so the function changes it in place: an update costs the same
+at 16 and at 65,536 elements. A foreign value crossing an export costs what an opaque value
+costs, 2 ns for the counter.
 
 The collections of `import Inlean` are measured next to Lean's own, which are converted at the
 boundary. First a round trip where the result is passed back in as the next argument, so that
@@ -551,13 +561,13 @@ nothing is made or freed between calls; median nanoseconds.
 
 | Value | Rust's collection | Lean's own, converted |
 | --- | --- | --- |
-| `HashMap<String, u64>`, 16 entries | 11 | 2,570 |
-| the same, 4,096 entries | 11 | 724,000 |
-| `Vec<String>`, 16 strings of 32 bytes | 10 | 174 |
-| the same, 4,096 strings | 10 | 47,700 |
-| `Vec<u64>`, 4,096 numbers | 2 to 12 | 30,700 |
+| `HashMap<String, u64>`, 16 entries | 13 | 2,100 |
+| the same, 4,096 entries | 13 | 583,000 |
+| `Vec<String>`, 16 strings of 32 bytes | 12 | 180 |
+| the same, 4,096 strings | 12 | 49,400 |
+| `Vec<u64>`, 4,096 numbers | 7 | 29,000 |
 
-A collection of the library crosses in about 10 ns at any size: the object that holds it is
+A collection of the library crosses in about 12 ns at any size: the object that holds it is
 made and freed, and nothing in it is touched. A collection passed by reference is lent, which
 costs the same; the numbers for that are further down.
 
@@ -565,65 +575,66 @@ Then the work inside Lean, per step of a loop in one exported call:
 
 | Step | Rust's collection | Lean's own |
 | --- | --- | --- |
-| `push`, then a sum by `v[i]`, over `UInt64` | 19 | 22 |
-| a lookup with `getD`, string keys, 1,024 entries | 28 | 32 |
-| the same, integer keys | 20 | 22 |
-| an insertion into an empty map, string keys | 125 | 147 |
-| the same, integer keys | 72 | 117 |
-| an insertion into an empty set of integers | 70 | 103 |
-| a membership test in a set of integers | 21 | 23 |
-| a queue: pop at the front, push at the back | 22 | 54 |
-| a read of a 32-byte string from a `Vec` | 60 | 13 |
-| a count: `getD`, then `insert`, string keys | 87 | 67 |
-| a listing of a map and a sum over it, per entry | 59 | 3.6 |
+| `push`, then a sum by `v[i]`, over `UInt64` | 9.2 | 12 |
+| a lookup with `getD`, string keys, 1,024 entries | 29 | 23 |
+| the same, integer keys | 17 | 11 |
+| an insertion into an empty map, string keys | 123 | 106 |
+| the same, integer keys | 70 | 72 |
+| an insertion into an empty set of integers | 70 | 68 |
+| a membership test in a set of integers | 16 | 7.5 |
+| a queue: pop at the front, push at the back | 18 | 22 |
+| a read of a 32-byte string from a `Vec` | 42 | 2.6 |
+| a count: `getD`, then `insert`, string keys | 87 | 58 |
+| a listing of a map and a sum over it, per entry | 58 | 3.5 |
 
 The queue on Lean's side is an array with an index of its front, which is what Lean code
-without a deque does. The last three rows are where the Rust collection loses, and each is a
-consequence of holding Rust values:
+without a deque does. Inside Lean the Rust collection is ahead only where a push or a pop is
+most of the work, and level in insertions of integers. A lookup costs 6 to 9 ns more than in
+Lean's own map or set. The last three rows are where it loses most, and each is a consequence
+of holding Rust values:
 
 - A read hands out a Rust value, so a string is copied, where Lean's array shares the one it
   has.
 - `insert` takes its key, as Rust's does. A key that Lean still holds, here in the array of
   keys, is copied for it, also when the key is in the map already.
-- `toArray` builds a Lean array of pairs, an object for each entry and for each part of it,
-  and clones the map first when the map is used afterwards; at a map's last use it costs 40.
-  `values` costs 12. A fold by callback, added since, makes no listing but converts each
-  entry for its call, and costs 61 (see *Functions as arguments*).
+- `toArray` builds a Lean array of pairs, an object for each entry and for each part of it, and
+  clones the map first when the map is used afterwards; at a map's last use it costs 38.
+  `values` costs 11. A fold by callback makes no listing but converts each entry for its call,
+  and costs 62 (see *Functions as arguments*).
 
-A map that a function takes and returns is changed in place: a count costs 72 ns in a map of
-16 entries and 74 in one of 65,536. When the code keeps the old map, each step clones it,
-579 ns at 16 entries against 212 for Lean's map, which copies its table and shares its keys,
-and 1.9 ms at 65,536.
+A map that a function takes and returns is changed in place: a count costs 70 ns in a map of 16
+entries and 72 in one of 65,536. When the code keeps the old map, each step clones it, 576 ns
+at 16 entries against 198 for Lean's map, which copies its table and shares its keys, and 1.95
+ms at 65,536.
 
 With a reference lent, a call that only reads costs what the reading costs, at any size; median
 nanoseconds per call:
 
 | Call | Lent | By value | Lean's own, by reference |
 | --- | --- | --- | --- |
-| one `getD` in a `HashMap<String, u64>` of 16 entries | 59 | 254 | 2,190 |
-| the same, 4,096 entries | 60 | 45,800 | 589,000 |
-| `size` of a `Vec<String>` of 4,096 strings | 10 | 52,000 | 142,000 |
-| a sum by index over a `Vec<u64>` of 4,096, per element | 5.0 | 5.5 | 14.7 |
+| one `getD` in a `HashMap<String, u64>` of 16 entries | 60 | 262 | 1,760 |
+| the same, 4,096 entries | 61 | 48,100 | 472,000 |
+| `size` of a `Vec<String>` of 4,096 strings | 7.9 | 52,200 | 149,000 |
+| a sum by index over a `Vec<u64>` of 4,096, per element | 2.0 | 2.3 | 11.5 |
 | a trusted function reading an opaque `String` holder | 7 | 18 | |
 
 By value, the call here ends with Lean freeing the collection it was given, which is what the
-middle column measures; a collection that is passed back does not pay it. Lean's own
-collection is converted from the reference, entry by entry. A function that changes a lent map
-clones it once, 0.5 µs at 16 entries and 119 µs at 4,096, where the same change to a map passed
-by value and passed back costs 56 ns. A function that returns a lent value costs what it did
-before lending, since the clone moved from the way in to the way out, and about 5 ns more
-for a value as small as a counter.
+middle column measures; a collection that is passed back does not pay it. Lean's own collection
+is converted from the reference, entry by entry. A function that changes a lent map clones it
+once, 0.6 µs at 16 entries and 120 µs at 4,096, where the same change to a map passed by value
+and passed back costs 59 ns. A function that returns a lent value clones it on the way out.
 
-Held `as Arc`, a collection costs the same where nothing is shared, and saves the copy where
-something is; median nanoseconds, the plain collection first:
+Held `as Arc`, a collection saves the copy where something is shared. A change costs more,
+since each goes through `Arc::make_mut`; a read costs the same. Median nanoseconds, the plain
+collection first:
 
 | | Held as itself | Held `as Arc` |
 | --- | --- | --- |
-| a lookup, an insertion, a count in place, per step | 28, 120, 72 | 28, 119, 72 |
-| a function that returns its argument, a map of 4,096 entries by reference | 114,000 | 10 |
-| a read of a row of 1,024 numbers out of a `Vec (Vec UInt64)` | 183 | 43 |
-| `(m, m.insert k v)` over a map of 4,096 entries by reference | 226,000 | 114,000 |
-| the old map kept while it is changed, 65,536 entries | 1,810,000 | 1,820,000 |
+| a lookup, an insertion, a count in place, per step | 29, 122, 70 | 29, 140, 102 |
+| a function that returns its argument, a map of 4,096 entries by reference | 121,000 | 11 |
+| a read of a row of 1,024 numbers out of a `Vec (Vec UInt64)` | 196 | 28 |
+| `(m, m.insert k v)` over a map of 4,096 entries by reference | 241,000 | 120,000 |
+| the old map kept while it is changed, 65,536 entries | 1,950,000 | 1,930,000 |
 
 A lent map that comes back out is cloned when it is held as itself and is a pointer when it
 is held in an `Arc`. The pair copies the map twice as itself, once for the insertion and
@@ -631,26 +642,26 @@ once to return it, and once in an `Arc`. The last row is what an `Arc` cannot he
 to a map that something else still holds copies the map either way, and only sharing inside
 the map would avoid that.
 
-`Nat` and `Int` hold a number of their own since 2026-12-05, so that they are `Send` and
-`Sync`. A number in the pointer bits costs what it did. One beyond them is copied where it
-was shared before; median nanoseconds, before and after:
+`Nat` and `Int` hold a number of their own, so that they are `Send` and `Sync`. A number in the
+pointer bits costs nothing for it. One beyond them is copied where it could be shared; median
+nanoseconds, with the number shared, as measured before the change of 2026-12-05, and now:
 
-| | Before | After |
+| | Shared | Now |
 | --- | --- | --- |
 | `Nat` 42, by reference | 1.6 | 1.6 |
-| `List Nat`, 64 small numbers | 660 | 630 |
-| `Nat` 2^100, by reference | 4.0 | 8.0 |
-| `Nat` 2^100, `clone` and drop in Rust | 4.3 | 7.4 |
-| `Nat` 2^4000 (63 limbs), `clone` and drop in Rust | 4.0 | 47 |
-| a trusted function that takes a `Nat` of 2^100 that Lean still holds | 10 | 17 |
+| `List Nat`, 64 small numbers | 660 | 653 |
+| `Nat` 2^100, by reference | 4.0 | 8.2 |
+| `Nat` 2^100, `clone` and drop in Rust | 4.3 | 7.7 |
+| `Nat` 2^4000 (63 limbs), `clone` and drop in Rust | 4.0 | 49 |
+| a trusted function that takes a `Nat` of 2^100 that Lean still holds | 10 | 12 |
 | a membership test in a `HashSet<Nat>`, small numbers | 91 | 14 |
-| the same, numbers of two limbs | 190 | 17 |
+| the same, numbers of two limbs | 190 | 18 |
 
-The copy grows with the number: 2^4000 by reference costs 46 ns. Hashing was a decimal string
-and is the limbs. In a collection of the library a `Nat` costs a little more than a `UInt64`
-while it is small, 25 ns against 19 for a push and a sum, and 27 against 22 for a lookup by
-key, and what Lean's arithmetic on a big number costs when it is not, 62 ns for the push and
-sum at two limbs.
+The copy grows with the number: 2^4000 by reference costs 49 ns. The hash is that of the limbs,
+where before it was that of a decimal string. In a collection of the library a small `Nat`
+costs more than a `UInt64`, 17 ns against 9 for a push and a sum, and 30 against 17 for a
+lookup by key, and one of two limbs what Lean's arithmetic on a big number costs, 53 ns for the
+push and sum.
 
 ### Wide integers
 
@@ -691,7 +702,7 @@ Generated code names `<Path as Primitive>::Rust` as the type and `codec::Via<C, 
 codec, where `C` is the default codec; `Via` converts through `C` and then the primitive. A
 parameter is `impl Pass<T>`, so the caller passes the value or a reference. A result and a
 field are `T`. A generated struct or enum with a field of such a type derives `Clone`,
-`Debug` and `PartialEq` only: nothing is known about the foreign type, so `Eq` and `Hash` are
+`Debug` and `PartialEq` only: nothing is known about the type, so `Eq` and `Hash` are
 not assumed.
 
 The functions are `to_lean(&Rust) -> Lean` for a value that stays with the caller,
@@ -1043,7 +1054,7 @@ code can make or read a value of it. Only `trusted` entries are trusted.
   representation for a structure Lean represents as its one field, which is passed as that
   field: `tobj` for a structure over `Nat`, `f64` for one over `Float`.
 
-The opaque types of the block now include Lean's idiom for a type known to have a value,
+The opaque types of the block include Lean's idiom for a type known to have a value,
 `def Token : Type := TokenPointed.type` for a `TokenPointed` declared
 `opaque TokenPointed : NonemptyType` (`isOpaqueType`). An `opaque` declaration needs a value of
 its result type, which `opaque Url : Type` does not provide, so a bound declaration that
@@ -1178,9 +1189,8 @@ and `simp` unfold the model.
 
 ### Functions as arguments
 
-A bound declaration can take a Lean function, and be generic in a type. Both arrived on
-2026-12-05 for the collections' fold and `filter`, and are open to a crate's own trusted
-functions as well ([the guide](docs/guide/rust-functions.md#functions-as-arguments)).
+A bound declaration can take a Lean function, and be generic in a type. The collections' fold
+and `filter` rest on both, and a crate's own trusted functions can use them as well ([the guide](docs/guide/rust-functions.md#functions-as-arguments)).
 
 **What the driver reports.** `typeJson` describes a function type as
 `{"kind":"fun","params":[..],"ret":..}`, and leaves the two out when a type in it depends on an
@@ -1226,25 +1236,22 @@ itself; median nanoseconds per element over 4,096 elements, lent unless said:
 
 | Work | By callback | Without |
 | --- | --- | --- |
-| sum of a `Vec UInt64`: `foldl`, against a loop over `v[i]` | 20.0 | 5.2 |
-| the same over 16 elements | 21.6 | 8.0 |
-| lengths of 32-byte strings of a `Vec String`: `foldl`, against `v[i]` | 54.4 | 49.9 |
-| sum of a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 61.1 | 56.4 |
-| the same over 16 entries | 63.1 | 66.5 |
-| the even numbers of a `Vec UInt64`, by value: `filter`, against `toArray`, `filter`, `ofArray` | 17.5 | 14.2 |
-| the same over 16 elements | 18.7 | 23.2 |
-| the even values of a `HashMap String UInt64`, by value: `filter`, against a rebuild by `toArray`, `filter`, `ofArray` | 72.1 | 93.9 |
-| the same over 16 entries | 72.7 | 112.0 |
+| sum of a `Vec UInt64`: `foldl`, against a loop over `v[i]` | 18.8 | 2.0 |
+| the same over 16 elements | 20.6 | 3.7 |
+| lengths of 32-byte strings of a `Vec String`: `foldl`, against `v[i]` | 54.3 | 47.2 |
+| sum of a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 61.9 | 57.1 |
+| the same over 16 entries | 63.0 | 66.2 |
+| the even numbers of a `Vec UInt64`, by value: `filter`, against `toArray`, `filter`, `ofArray` | 16.7 | 12.0 |
+| the same over 16 elements | 18.4 | 21.9 |
+| the even values of a `HashMap String UInt64`, by value: `filter`, against a rebuild by `toArray`, `filter`, `ofArray` | 70.3 | 118 |
+| the same over 16 entries | 71.8 | 135 |
 
-`Array.foldl` over a Lean `Array UInt64` of 4,096 costs 11.9, and `Std.HashMap.filter` over a
-map converted from the same Rust map 211 per entry with the conversion. The callback does not
-beat the paths it was meant to replace by much, and loses to `v[i]`: the cost of a step is the
-conversion of what the closure takes, a boxed number and a new Lean string, which a listing pays
-too. What the operations save is the rebuilt collection in `filter`, and the code: `filter` and
-`map` keep the Rust collection and change it in place. The reads the first version of the
-collections measured as their weak points, a 32-byte string out of a `Vec` at 60 ns against 13
-for Lean's array and a listing of a map at 59 per entry against 3.6 for `Std.HashMap.fold`, are
-where they were.
+`Array.foldl` over a Lean `Array UInt64` of 4,096 costs 10.3, and `Std.HashMap.filter` over a
+map converted from the same Rust map 163 per entry with the conversion. Over 4,096 elements a
+callback is no faster than a listing, except in `filter` on a map, and loses to `v[i]` over
+numbers: the cost of a step is the conversion of what the closure takes, a boxed number and a
+new Lean string, which a listing pays too. What the operations save is the rebuilt collection
+in `filter`, and the code: `filter` and `map` keep the Rust collection and change it in place.
 
 ### Collections
 
@@ -1356,7 +1363,7 @@ names a function of the library, the violation carries that name and the message
 applied to its own parameters in order, ...". The trusted claim is then one sentence per
 operation, the same for every crate: this Rust function computes this model function.
 
-**No compiled code looks inside a collection.** `inspected` now reports the types of the
+**No compiled code looks inside a collection.** `inspected` reports the types of the
 library that reachable code builds or takes apart, as well as the block's own (`ofLibrary` in
 the type filter), and the generator treats a collection as a type a Rust value stands for
 (`collection` in `inspection_problem` and `inspection_elsewhere`). Without this, `v.items.size`
@@ -1545,20 +1552,20 @@ and Lean keep are one allocation.
   `Arc` is offered: an `Rc` is not `Sync`, and a collection an operation returns can be in a
   constant that every thread reads.
 
-**Stored results.** The driver's output now has a `model` for each bound declaration, and the
-names of parameters that a macro wrote lose the macro's mark. A result stored before this
-version has no `model`, so the format is version 4 (`FORMAT` in `src/lean.rs`), which renames
-every committed result. The name of a committed result does not include the library's text.
-A change to a model, or to the name of a model function, changes what a committed result was
-checked against, so it needs a new format version as well. The `held` list that `as Arc` adds
-made the format version 5. The description of function types and type parameters in a
-signature made it version 6. The `stated` signature of an operation did not make a new version: the
-key is written only for an operation of the library, and a result without it is read as it was
-before, with the crate's types throughout an operation's signature. That is the same code where the
-crate names no type that an operation has of its own, and an error of rustc's where it does. So a
-crate with committed results keeps building, and `INLEAN_VENDOR=1` writes them with the key.
-`INLEAN_VENDOR=check` reports the older results of blocks that use the collections, since they differ
-from what Lean says now.
+**Stored results.** What the driver says of a block is stored under a format version (`FORMAT` in
+`src/lean.rs`), which is 6. The name of a committed result has that version in it, so a new one
+renames every committed result. It does not have the library's text or the driver's. A change to a
+model, or to the name of a model function, changes what a committed result was checked against, so
+it needs a new version. A key that the generator can do without does not.
+
+Two things that the driver reports are missing from the results of versions up to 0.2.3, which
+have the same format version. One is the `stated` signature of an operation. A result without it
+is read with the crate's types throughout an operation's signature, which gives the same code
+where the crate names no type that an operation has of its own, and an error of rustc's where it
+does. The other is the violation for an `@[export]` that Lean compiles no code for: from an older
+result the export is left out without a word. So a crate with committed results keeps building,
+and `INLEAN_VENDOR=1` writes them as Lean says them now. `INLEAN_VENDOR=check` reports the older
+results of blocks that use the collections or have such an export, since they differ.
 
 ### Maps
 
@@ -1583,15 +1590,15 @@ model kept insertion order; `Inlean.HashMap` keeps Rust's order and leaves it ou
 inlean's own Lean library is compiled once per toolchain into the cache and put on Lean's search
 path.
 
-Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
-ownership of its arguments.
+### Structures and inductive types
 
 A structure or inductive type that is declared in the block and used in an exported signature
-gets a Rust definition next to the functions: a `struct` with public fields for a `structure`,
-an `enum` with named fields otherwise. Field names become `snake_case`, constructor names
-`UpperCamelCase`. The definitions derive `Clone`, `Debug` and `PartialEq`, and `Eq` and `Hash`
-when no field holds a float or a map. A field whose type
-can contain the type again is a `Box`, unless a `Vec` already puts it on the heap.
+gets a Rust definition next to the functions: a `struct` for a `structure`, with public fields
+unless it carries a proof (see Structures that carry a proof), an `enum` with named fields
+otherwise. Field names become `snake_case`, constructor names `UpperCamelCase`. The definitions
+derive `Clone`, `Debug` and `PartialEq`, and `Eq` and `Hash` when no field holds a float, a
+map, a collection of `import Inlean` or a type the crate names in `Cargo.toml`. A field whose
+type can contain the type again is a `Box`, unless a `Vec` already puts it on the heap.
 
 The driver reports, for every such type, how Lean represents it and where each constructor
 keeps each field (`getCtorLayout`): object slot, word-sized slot, or byte offset in the scalar
@@ -1609,8 +1616,8 @@ structure with a single stored field of a parameter's type changes representatio
 argument, and the wrapper computes that from the instantiated field type.
 
 Not supported: types with indices or with parameters that are not types (`Vec3 (n : Nat)`), types
-that do not use a parameter in any field, and a proof in a constructor of a type that becomes an
-enum. A structure can have a proof as a field (see Structures that carry a proof).
+that do not use a parameter in any field, a class instance, a function or a map over a type
+parameter in a field, and a proof in a constructor of a type that becomes an enum.
 
 Planned: unboxed arrays of the other scalar types, and an optional feature for `serde`. The
 types of `num-bigint` are in `inlean-numeric` instead (see Big-integer libraries).
@@ -1672,6 +1679,10 @@ The policy applies to every declaration of a block that has a source range:
 | `native_decide`, `bv_decide` | trust the compiler; accepted with `trust-compiler = true` under `[package.metadata.inlean]` in the crate's `Cargo.toml` |
 | `unsafe`, `@[implemented_by]` | what runs is not what the proofs are about |
 | `@[extern]` not listed under `[package.metadata.inlean.trusted]` in the crate's `Cargo.toml`, `@[init]` | nothing to translate |
+
+An `@[export]` on a declaration that Lean compiles no code for, such as a function that returns a
+type, a theorem or a `noncomputable` definition, is reported with these: no Rust function would come
+of it.
 
 Opaque types add nothing to what is trusted. A Rust value of an opaque type stands for a type
 the block declares `opaque`, which Lean code has no way to look inside or to make, so a theorem
@@ -1773,17 +1784,16 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 0. Spike. **Done.**
 1. Scalar functions end to end, error mapping, cache. **Done.**
 2. Theorems checked, trust policy. **Done.**
-3. Toolchain download and pruning, done by the macro and only for a block that needs Lean.
-   **Done** on macOS ARM64, where the download was run when a build script still did it, and on
-   all four build hosts, where CI runs it. Then the
-   `trust-compiler` opt-in, and warnings through rustc instead of stderr.
+3. Toolchain download and pruning, done by the macro and only for a block that needs Lean, and
+   the `trust-compiler` opt-in. **Done**; CI runs the download on all four build hosts. Open:
+   warnings through rustc instead of stderr.
 4. Committed results: read from `<crate>/.inlean/`, write with `INLEAN_VENDOR=1`, verify in CI. **Done.**
 5. Object runtime. **Done**: objects, structures, closures, constants, `Nat`, `Int`, strings,
-   arrays. Remaining primitives are added as snippets need them.
+   arrays. Remaining primitives are added as blocks need them.
 6. The boundary. **Done**: `Nat`, strings, arrays, `Option`, pairs, generated structs and
-   enums, generic types and functions, `Int`, `List`, byte and float arrays, maps and sets, `BitVec`,
-   primitive types the crate chooses, opaque types, trusted functions with foreign types, and
-   the collections of `import Inlean`.
+   enums, generic types and functions, `Int`, `List`, byte and float arrays, maps and sets,
+   `BitVec`, primitive types the crate chooses, opaque types, trusted functions with foreign
+   types, structures that carry a proof, and the collections of `import Inlean`.
 7. A native driver (compiled once per toolchain) to cut the 1.2 s per uncached block to about
    0.3 s.
 
@@ -1796,11 +1806,26 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   through. So does a panic of a crate's `from_lean` in an operation of a collection.
 - A trusted function over a foreign type cannot be compared with its model by exporting the
   model, since no compiled code may use the model; it is tested in Rust alone.
-- Three errors are rustc's and point at the block, not at the Lean declaration: a Rust type
-  that is not `Clone`, a trusted function whose Rust type does not match its declaration, and a
-  Rust type that a trusted function returns or gives to a Lean function and that is not `Sync`. Pointing at the declaration needs generated code that
-  carries its position, which the token form of a block has and, on stable Rust, the string
-  and file forms do not.
+- Four errors about what a crate names or binds are rustc's and point at the block, not at the
+  Lean declaration: a declaration of a collection's operation written by hand that lends other
+  parameters (see below), a Rust type that is not `Clone`, a trusted function whose Rust type does
+  not match its declaration, and a Rust type that a trusted function returns or gives to a Lean
+  function and that is not `Sync`. Pointing at the declaration needs generated code that carries
+  its position, which the token form of a block has and, on stable Rust, the string and file forms
+  do not.
+- A type of the block that is only in the type of a Lean function that a bound declaration takes
+  gets no Rust definition, and a `Std.HashMap` or a `Std.HashSet` that is only in the result of such
+  a function no codec. With `structure Even where n : UInt32` used only in `@[extern "log"] def log
+  (f : Even → UInt32) : UInt32`, rustc reports E0425, "cannot find type `Even` in this scope", at the
+  macro. `crossing` in `boundary.rs` does not look inside function types. The type is found when
+  the signature of an export mentions it, or another parameter or the result of a bound declaration
+  that an export reaches.
+- A structure whose only stored field is a `Unit`, such as `structure Mark where u : Unit`, is
+  rejected as a parameter or a result, with a proof beside the field or without, and so is
+  `structure Box (α : Type) where val : α` at `Unit`. The message is the general one, "a type that
+  cannot cross into Rust yet (supported: ...)", whose list has the structures of the block in it.
+  Lean represents such a structure as its field, and a `Unit` by itself has no form in a signature.
+  Inside another type, as in `Option Mark`, it crosses, and so does a structure of two `Unit`s.
 - A foreign type cannot take parameters, so a container of the crate's own, such as a map
   with a Lean model, is not possible yet.
 - A `Nat` or an `Int` too large for the pointer bits is copied where Lean would share it: passed
@@ -1856,10 +1881,11 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
 - No checked constructor is generated for a structure that carries a proof. A proof in a constructor
   of an inductive type is not supported, and neither are `Subtype` and `Fin n` in a signature.
 - In a block inside a function body, `super` in a module the macro writes is the module around the
-  function, not the function. So a declaration bound to a Rust function does not compile there, and
-  neither does a structure that carries a proof with a field of a generated type that carries none:
-  rustc reports an unresolved name at the macro. A structure whose fields are of other types works,
-  and so do plain structures and maps.
+  function, not the function. So a declaration bound to a Rust function does not compile there,
+  nor does a collection of `import Inlean`, whose operations are such declarations, nor a
+  structure that carries a proof with a field of a generated type that carries none: rustc reports
+  an unresolved name at the macro. A structure whose fields are of other types works, and so do
+  plain structures and maps.
 - Greek identifiers in the token form trigger rustc's `mixed_script_confusables` lint.
 - The rust-analyzer path (cache only) has been run over LSP, not in an editor's UI, with
   rust-analyzer 1.97.1 and the 0.3.3113 and 0.3.3130 standalone builds, all of which expand
@@ -1900,7 +1926,7 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   macOS ARM64 archive SHA-256
   `49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd`.
 - Warm `lean` on the example: 0.2 s. The driver, interpreted with `import Lean`: 1.1 to 1.4 s,
-  of which 0.3 s is the snippet. Precompiling the driver to `.olean` saves about 0.2 s; a native
+  of which 0.3 s is the block. Precompiling the driver to `.olean` saves about 0.2 s; a native
   driver would not load `Lean` at all.
 - IR of the example: Lean rewrites `2 * x` to `x <<< 1`; two externs, `lean_uint32_dec_le` and
   `lean_uint32_shift_left`.

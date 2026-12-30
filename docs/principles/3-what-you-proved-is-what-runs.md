@@ -124,44 +124,42 @@ proof.
 Trusted, beyond Lean itself: the IR-to-Rust translator (`inlean-codegen`), the runtime
 (`inlean-runtime`: objects, `Nat`, `Int`, strings, arrays, closures), and the conversions at the
 boundary. The collections of the `Inlean` module are Rust's `Vec`, `VecDeque`, `HashMap` and
-`HashSet`, since 2026-12-05. Each operation is a model function in `Inlean.lean` and a Rust function
-in the runtime's `collections` module, paired by one list in the generator (`library_function`). A
-block uses them through declarations that `instantiate` writes, and Lean's driver takes a
-declaration for such an operation only if its body is exactly the model function, applied to the
-declaration's own parameters (`modelOf?`), so that a block cannot bind inlean's function to a model
-of its own. The model functions are `noncomputable`, and compiled code that looks inside a
-collection's model is rejected like code that looks inside a foreign type. The first two types of
-this kind, `Inlean.Map` and `Inlean.UInt`, were removed on 2026-12-04, before foreign types existed.
-`Std.HashMap` is Lean's own verified code, translated like any other. Opaque types add nothing to
-the trusted part: Lean code cannot look inside or make a value of a type declared `opaque Name :
-Type`, so a theorem about it holds for every Rust value that stands for it. Neither does a structure
-of the block with a proof as a field: its Rust type has private fields, in a module of its own, and
-no constructor, so a value of it came from Lean, and what it holds is limited to Rust types that
-inlean chose, whose values do not change while Rust holds them and come back as the same Lean value.
-It takes no type parameters, so its Rust type is that of one Lean type, the one the proof was made
-at. Neither does a type parameter of an exported function: a theorem about the function is about
-every type, so it holds for the one the Rust caller chooses. A bound declaration can take a Lean
-function, which the Rust function calls through a closure that converts each argument and the
-result, and can be generic in a type: a value of that type is the Lean object, which the Rust
-function cannot look inside, keep past the call, or take as a value of another type parameter, since
-each type parameter is a Rust type of its own. A `Std.HashMap` or a `Std.HashSet` is rebuilt from
-its entries on each crossing and may come back as another Lean value, so the generator refuses one,
-at any depth, where Rust hands a value to Lean in the middle of a computation: as an element of a
-collection of the `Inlean` module, in what a bound declaration returns, and in what its Rust
-function gives to a Lean function. The conversions of a type the crate names under
-`[package.metadata.inlean.types]` are the crate's, and a theorem about a collection that holds one,
-or about a bound declaration over one, rests on their undoing each other. What a crate trusts for
-itself is in its `Cargo.toml`: each entry under `[package.metadata.inlean.trusted]` names an
-`@[extern]` declaration and the Rust function that runs for it. An entry under
-`[package.metadata.inlean.foreign]` names a structure or inductive type of a block and the Rust type
-whose values stand for it; like an opaque type it adds no trust until a trusted function is bound to
-it. The generator refuses an `@[extern]` declaration that is not listed, a listed declaration that
-an export reaches and that is not `@[extern]`, and a Rust type for a type that compiled code builds
-or takes apart, which Lean's driver reports from the compiler's code before types are erased. Each
-export's documentation ends with a line `Trusted, not checked:` for every listed function it can
-reach. `bv_decide` and `native_decide` trust Lean's compiler, so they are rejected unless the using
-crate sets `trust-compiler = true` under `[package.metadata.inlean]` in its `Cargo.toml`, where a
-reviewer sees it.
+`HashSet`. Each operation is a model function in `Inlean.lean` and a Rust function in the runtime's
+`collections` module, paired by one list in the generator (`library_function`). A block uses them
+through declarations that `instantiate` writes, and Lean's driver takes a declaration for such an
+operation only if its body is exactly the model function, applied to the declaration's own
+parameters (`modelOf?`), so that a block cannot bind inlean's function to a model of its own. The
+model functions are `noncomputable`, and compiled code that looks inside a collection's model is
+rejected like code that looks inside a foreign type. `Std.HashMap` is Lean's own verified code,
+translated like any other. Opaque types add nothing to the trusted part: Lean code cannot look
+inside or make a value of a type declared `opaque Name : Type`, so a theorem about it holds for
+every Rust value that stands for it. Neither does a structure of the block with a proof as a field:
+its Rust type has private fields, in a module of its own, and no constructor, so a value of it came
+from Lean, and what it holds is limited to Rust types that inlean chose, whose values do not change
+while Rust holds them and come back as the same Lean value. It takes no type parameters, so its
+Rust type is that of one Lean type, the one the proof was made at. Neither does a type parameter of
+an exported function: a theorem about the function is about every type, so it holds for the one the
+Rust caller chooses. A bound declaration can take a Lean function, which the Rust function calls
+through a closure that converts each argument and the result, and can be generic in a type: a value
+of that type is the Lean object, which the Rust function cannot look inside, keep past the call, or
+take as a value of another type parameter, since each type parameter is a Rust type of its own. A
+`Std.HashMap` or a `Std.HashSet` is rebuilt from its entries on each crossing and may come back as
+another Lean value, so the generator refuses one, at any depth, where Rust hands a value to Lean in
+the middle of a computation: as an element of a collection of the `Inlean` module, in what a bound
+declaration returns, and in what its Rust function gives to a Lean function. The conversions of a
+type the crate names under `[package.metadata.inlean.types]` are the crate's, and a theorem about a
+collection that holds one, or about a bound declaration over one, rests on their undoing each
+other. What a crate trusts for itself is in its `Cargo.toml`: each entry under
+`[package.metadata.inlean.trusted]` names an `@[extern]` declaration and the Rust function that
+runs for it. An entry under `[package.metadata.inlean.foreign]` names a structure or inductive type
+of a block and the Rust type whose values stand for it; like an opaque type it adds no trust until
+a trusted function is bound to it. The generator refuses an `@[extern]` declaration that is not
+listed, a listed declaration that an export reaches and that is not `@[extern]`, and a Rust type
+for a type that compiled code builds or takes apart, which Lean's driver reports from the
+compiler's code before types are erased. Each export's documentation ends with a line `Trusted, not
+checked:` for every listed function it can reach. `bv_decide` and `native_decide` trust Lean's
+compiler, so they are rejected unless the using crate sets `trust-compiler = true` under
+`[package.metadata.inlean]` in its `Cargo.toml`, where a reviewer sees it.
 
 ---
 

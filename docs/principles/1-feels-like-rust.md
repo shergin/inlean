@@ -38,14 +38,13 @@ checks, for each kind of failure, that the error is reported at the right line a
 
 The macros are `lean!` and `lean_file!`. When a block has no committed or cached result, the
 macro finds Lean 4.36.0, or downloads it into inlean's cache directory
-(`inlean-codegen/src/toolchain.rs`). Under rust-analyzer the macro answers from its cache and
-never starts Lean, so a new block resolves in the editor once `cargo check` has compiled it
-and its file is next edited. A
-Rust function that a crate binds to a Lean declaration is an ordinary function over the
-types an export uses, such as `&str`, `u64`, `Option<u64>` or a type of the crate, named
-under `[package.metadata.inlean.trusted]`; it never sees a Lean object. A collection of
-`import Inlean` is the standard library's own `Vec`, `VecDeque`, `HashMap` or `HashSet` in an
-exported signature, and needs nothing in `Cargo.toml`.
+(`inlean-codegen/src/toolchain.rs`). Under rust-analyzer the macro answers from its cache
+and never starts Lean, so a new block resolves in the editor once `cargo check` has compiled
+it and its file is next edited. A Rust function that a crate binds to a Lean declaration is
+an ordinary function over the types an export uses, such as `&str`, `u64`, `Option<u64>` or
+a type of the crate, named under `[package.metadata.inlean.trusted]`; it never sees a Lean
+object. A collection of `import Inlean` is the standard library's own `Vec`, `VecDeque`,
+`HashMap` or `HashSet` in an exported signature, and needs nothing in `Cargo.toml`.
 
 ---
 

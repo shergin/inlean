@@ -44,7 +44,8 @@ entry_points! {
     /// the module the macro is used in. Each block is a separate Lean file: blocks do not see
     /// each other's declarations. The build fails, with the error at the offending line, if
     /// Lean reports an error or if a declaration depends on `sorry` or on an axiom other than
-    /// `propext`, `Classical.choice` and `Quot.sound`. A declaration marked `@[extern]` fails
+    /// `propext`, `Classical.choice` and `Quot.sound`. So does an `@[export]` on something that
+    /// Lean compiles no code for, such as a theorem. A declaration marked `@[extern]` fails
     /// it too, unless the crate names the Rust function that runs for it under
     /// `[package.metadata.inlean.trusted]` in its `Cargo.toml`; see [Rust functions in a
     /// block][rust-functions] in the guide.

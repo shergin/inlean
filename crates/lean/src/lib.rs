@@ -35,6 +35,20 @@
 //! commits are in `.inlean/`. The [guide] writes `inlean::` throughout, and holds for this
 //! crate with `lean::` in its place.
 //!
+//! # What crosses
+//!
+//! An exported function takes and returns Rust types: `u32`, `String`, `Vec<T>`, `Option`,
+//! `Result`, tuples, `HashMap`, [`Nat`] and [`Int`] for Lean's unbounded numbers, and a struct or an
+//! enum for each structure and inductive type of the block. A parameter `impl Pass<T>` takes the
+//! value or a reference to it (see [`Pass`]). The guide has the table of [types at the
+//! boundary][types].
+//!
+//! A structure with a proof as a field becomes a struct with private fields that only Lean code
+//! can make, so every value of it in Rust satisfies what Lean proved. See [structures that carry a
+//! proof][proofs]. An exported function with a type parameter becomes a generic Rust function: the
+//! caller chooses the type, which has to be `Clone`, and the function's theorems hold for it. See
+//! [generic functions][generic].
+//!
 //! # Rust types and functions in a block
 //!
 //! A Rust type of the crate takes part at one of three levels, each named in a table of the
@@ -54,6 +68,9 @@
 //!
 //! [`lean!`]: macro.lean.html
 //! [guide]: https://github.com/shergin/inlean/blob/main/docs/guide/README.md
+//! [types]: https://github.com/shergin/inlean/blob/main/docs/guide/types.md
+//! [proofs]: https://github.com/shergin/inlean/blob/main/docs/guide/types.md#structures-that-carry-a-proof
+//! [generic]: https://github.com/shergin/inlean/blob/main/docs/guide/types.md#generic-functions
 //! [levels]: https://github.com/shergin/inlean/blob/main/docs/guide/choosing-a-level.md
 //! [collections]: https://github.com/shergin/inlean/blob/main/docs/guide/collections.md
 

@@ -9,8 +9,8 @@ use std::str::FromStr;
 
 /// A natural number of any size: Lean's `Nat`.
 ///
-/// Converts from every unsigned integer type, and back with `TryFrom` when the value fits.
-/// It prints and parses as decimal digits.
+/// Converts from every unsigned integer type and from 64-bit limbs, and back with `TryFrom`
+/// when the value fits. It prints and parses as decimal digits.
 ///
 /// ```
 /// use inlean_runtime::Nat;
@@ -256,7 +256,8 @@ impl<const N: usize> TryFrom<Nat> for [u64; N] {
     }
 }
 
-/// A [`Nat`] does not fit the integer type it was converted to.
+/// A [`Nat`] or an [`Int`] does not fit the integer type, or a [`Nat`] the array of limbs, that it
+/// was converted to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooLarge;
 
@@ -332,8 +333,8 @@ impl std::hash::Hash for Nat {
 
 /// An integer of any size: Lean's `Int`.
 ///
-/// Converts from every signed integer type, and back with `TryFrom` when the value fits. It
-/// prints and parses as decimal digits with an optional minus sign.
+/// Converts from every signed integer type and from a [`Nat`], and to a signed integer type with
+/// `TryFrom` when the value fits. It prints and parses as decimal digits with an optional minus sign.
 ///
 /// ```
 /// use inlean_runtime::Int;
@@ -584,6 +585,9 @@ impl std::hash::Hash for Int {
 /// The lifetime closes the other way to do that. It is the call's own, so the type is not
 /// `'static`, and a value cannot be kept in a place that outlives the call or be told apart
 /// at run time.
+///
+/// A type parameter of an exported function is another matter: there the Rust caller chooses the
+/// type and passes its own values, and this type is not in the signature.
 pub struct Generic<'a, const N: usize>(Obj, std::marker::PhantomData<&'a ()>);
 
 impl<const N: usize> Generic<'_, N> {

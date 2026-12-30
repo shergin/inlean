@@ -37,18 +37,35 @@ Lean file: blocks do not see each other's definitions.
 ## Limits
 
 Differences from Lean: `panic!` and an out-of-bounds `arr[i]!` panic in Rust, where Lean prints a
-message and continues. Lean rejects `@&` (borrowed) parameters on exports. Not yet at the boundary:
-types with parameters that are not types (`Vec3 (n : Nat)`), indexed types, types with a parameter
-that no field uses or that fields only pass on to the type itself, a class instance, a function or a
-map over a type parameter as a field, a type named like a generated type parameter (`T0`, `T1`, ...)
-where a generic export or a type with parameters has that parameter, a proof in a constructor of an
-inductive type, a structure with both a proof as a field and a type parameter (without the parameter
-it can [carry the proof](types.md#structures-that-carry-a-proof)), opaque types with parameters,
-functions as arguments of an export, and, in an export with type parameters, a class instance, a map
-or a collection of `import Inlean` over one (see [Generic functions](types.md#generic-functions)).
-`@[export]` on something Lean compiles no code for, such as a function that returns a type, fails
-the build. Not yet inside a block: thunks, `Float.toString`, IO. A block that reaches a missing
-runtime primitive fails to compile and names it. An unsupported boundary type fails like this:
+message and continues. Lean rejects `@&` (borrowed) parameters on exports.
+
+Not at the boundary yet:
+
+- types with parameters that are not types (`Vec3 (n : Nat)`), indexed types, `Fin n` and `Subtype`;
+- types with a parameter that no field uses or that fields only pass on to the type itself, a class
+  instance, a function or a map over a type parameter as a field, and a type named like a generated
+  type parameter (`T0`, `T1`, ...) where a generic export or a type with parameters has that
+  parameter (see [Structures and inductive types](types.md#structures-and-inductive-types));
+- a proof as a parameter of an export, a proof in a constructor of an inductive type, and a structure
+  with both a proof as a field and a type parameter. Without the parameter, a structure can [carry the
+  proof](types.md#structures-that-carry-a-proof);
+- `Unit` as a parameter or a result by itself, and a structure whose only stored field is one;
+- opaque types with parameters;
+- functions as arguments of an export, and, in an export with type parameters, a class instance, a map
+  or a collection of `import Inlean` over one (see [Generic functions](types.md#generic-functions)).
+
+`@[export]` on something Lean compiles no code for, such as a function that returns a type, a theorem
+or a `noncomputable` definition, fails the build.
+
+Not inside a block yet: thunks, `Float.toString`, IO, and a function of more than 16 parameters used
+as a value. A block that reaches a missing runtime primitive fails to compile and names it.
+
+In a block inside a function body, three things do not compile, and rustc reports a name it cannot
+find: a declaration bound to a Rust function, a collection of `import Inlean`, and a structure that
+carries a proof with a field of a type of the block that carries none. Put such a block in a module,
+which can itself be inside the function.
+
+An unsupported boundary type fails like this:
 
 ```
 error: `force` takes `t : Thunk UInt32`, a type that cannot cross into Rust yet (supported: the fixed-width integers, Bool, Char, Float, Float32, Nat, Int, String, BitVec of 8, 16, 32 or a multiple of 64 bits, structures and inductive types of the block, ByteArray, FloatArray, Std.HashMap, Std.HashSet, opaque and foreign types that Cargo.toml gives a Rust type, the collections of `import Inlean`, and Array, List, Option, Except and pairs of these)

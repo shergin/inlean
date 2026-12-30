@@ -60,7 +60,9 @@ hold is a compile error, and so are a `sorry`, an axiom beyond Lean's standard t
 fixed-width scalars expands to safe Rust; any other block calls a small runtime written in
 Rust. The crate and its runtime have no third-party dependencies. Values cross as Rust types,
 such as `u32`, `String`, `Vec<T>`, `Option`, `Result` and `HashMap`, and Lean structures and
-inductive types become Rust structs and enums.
+inductive types become Rust structs and enums. A structure with a proof as a field becomes a
+struct that only Lean code can make, and a Lean function with a type parameter a generic Rust
+function.
 
 **Your Rust takes part in the Lean code.** A crate's own type can stand for a Lean type, a Lean
 declaration can run a Rust function of the crate, and Rust's own `Vec`, `VecDeque`, `HashMap`
@@ -70,7 +72,7 @@ and `HashSet` are usable inside Lean, with models in Lean that proofs use.
 Lean downstream, on docs.rs and offline.
 
 **What is trusted is written down.** Your definitions are verified. Lean's compiler and the
-translator and runtime are trusted, and tested against real Lean on roughly 35,000 results.
+translator and runtime are trusted, and tested against real Lean on roughly 45,000 results.
 Anything more a crate trusts is one named line in its `Cargo.toml`, and appears in the
 documentation of every exported function that can reach it.
 
