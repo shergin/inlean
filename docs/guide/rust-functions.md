@@ -153,12 +153,6 @@ What the Rust function receives for a function:
 An argument of the Lean function cannot be or hold a `Std.HashMap` or a `Std.HashSet` (see [Maps
 and sets of Lean's library](#maps-and-sets-of-leans-library)); its result can.
 
-A structure or inductive type of the block that is only in the type of such a function, as `Even` in
-`@[extern "log"] def log (f : Even → UInt32) : UInt32`, gets no Rust definition, and rustc reports
-that it cannot find the type `Even`. The same goes for a `Std.HashMap` or a `Std.HashSet` that is only
-in the result of one. Have the type in the signature of an exported function too, or as the type of a
-parameter or in the result of a bound declaration that an export reaches.
-
 A type parameter of the declaration, `{β : Type}` above, has no parameter in Rust, as a proof
 has none. A value of that type reaches the Rust function as `inlean::Generic<'a, N>`, the Lean
 value itself, `N` being the place of the type among the declaration's type parameters. The

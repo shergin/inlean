@@ -342,6 +342,7 @@ The types in an export's signature are what "seamless" means in practice.
 | `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
 | `BitVec w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
 | `BitVec w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
+| `Unit` | `()` | same |
 | `String` | `impl Pass<String>` | `String` |
 | `ByteArray`, `FloatArray` | `impl Pass<Vec<u8>>`, `impl Pass<Vec<f64>>` | `Vec<u8>`, `Vec<f64>` |
 | `Array α`, `List α` | `impl Pass<Vec<T>>` | `Vec<T>` |
@@ -360,14 +361,13 @@ The types in an export's signature are what "seamless" means in practice.
 Lean rejects borrow annotations (`@&`) on exported functions, so an export always takes
 ownership of its arguments.
 
-A parameter follows one rule. A scalar and a `BitVec` word are the Rust type itself, since they
-are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`, since a
-caller has a machine integer more often than the type. A type parameter is the caller's type
-itself (see Generic exports). Every other type is `impl Pass<T>`, where `T` is the type of the
-result column. Nested types use that form (`Array (Option String)` is `Vec<Option<String>>`).
-`Unit` inside another type is `()`, so `Except String Unit` is `Result<(), String>`; by itself
-it is neither a parameter nor a result. Lean names the error type of `Except` first and Rust
-names it last; the generated signature follows Rust.
+A parameter follows one rule. A scalar, a `BitVec` word and `()` are the Rust type itself,
+since they are copied either way. `Nat` and `Int` are `impl Into<Nat>` and `impl Into<Int>`,
+since a caller has a machine integer more often than the type. A type parameter is the caller's
+type itself (see Generic exports). Every other type is `impl Pass<T>`, where `T` is the type of
+the result column. Nested types use that form (`Array (Option String)` is
+`Vec<Option<String>>`). `Except String Unit` is `Result<(), String>`: Lean names the error type
+of `Except` first and Rust names it last; the generated signature follows Rust.
 
 `inlean::Pass<T>` is public. It is implemented for `T`, which moves into Lean, and for `&T`,
 which is copied, or lent where the codec can lend (see below). It is also implemented for
@@ -1808,19 +1808,6 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   function and that is not `Sync`. Pointing at the declaration needs generated code that carries
   its position, which the token form of a block has and, on stable Rust, the string and file forms
   do not.
-- A type of the block that is only in the type of a Lean function that a bound declaration takes
-  gets no Rust definition, and a `Std.HashMap` or a `Std.HashSet` that is only in the result of such
-  a function no codec. With `structure Even where n : UInt32` used only in `@[extern "log"] def log
-  (f : Even → UInt32) : UInt32`, rustc reports E0425, "cannot find type `Even` in this scope", at the
-  macro. `crossing` in `boundary.rs` does not look inside function types. The type is found when
-  the signature of an export mentions it, or another parameter or the result of a bound declaration
-  that an export reaches.
-- A structure whose only stored field is a `Unit`, such as `structure Mark where u : Unit`, is
-  rejected as a parameter or a result, with a proof beside the field or without, and so is
-  `structure Box (α : Type) where val : α` at `Unit`. The message is the general one, "a type that
-  cannot cross into Rust yet (supported: ...)", whose list has the structures of the block in it.
-  Lean represents such a structure as its field, and a `Unit` by itself has no form in a signature.
-  Inside another type, as in `Option Mark`, it crosses, and so does a structure of two `Unit`s.
 - A foreign type cannot take parameters, so a container of the crate's own, such as a map
   with a Lean model, is not possible yet.
 - A `Nat` or an `Int` too large for the pointer bits is copied where Lean would share it: passed
@@ -1952,6 +1939,11 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   structure of one `Float` as `f64`, of one `Bool` and an enumeration as `u8`, of one `Nat` as
   `tobj`, of one `String` and of two fields as `obj`. `opaque T : Type` and a `def T : Type :=
   P.type` for `opaque P : NonemptyType` are passed as `tobj`.
+- Lean passes `Unit` as `tagged`, a number in the pointer bits, and so whatever it represents
+  as one stored `Unit`: a structure or a one-constructor inductive type with that field, with a
+  proof beside it or without, a structure whose one field is such a structure, and `structure
+  Bx (α : Type) where val : α` at `Unit`. A structure of two `Unit`s is not represented as a
+  field. `Unit` is an abbreviation, and the driver reports it as `PUnit`.
 - `BitVec w` is a `tobj` in the IR, also for w of 64 or less, so a lent `BitVec` parameter is
   `@& tobj`; Lean drops `@&` on a scalar parameter such as `UInt64`.
 - A closed term that calls a bound declaration is extracted into a constant

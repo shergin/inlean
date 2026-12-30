@@ -880,3 +880,99 @@ fn parameter_forms_and_borrowed_arguments() {
         "#,
     );
 }
+
+/// The types that Lean represents as a `Unit`, each as an argument and as a result, and `Unit`.
+const UNITS: &str = "
+structure U where
+  u : Unit
+structure Bx (α : Type) where
+  val : α
+inductive I where
+  | mk (u : Unit)
+structure W where
+  inner : U
+structure P where
+  u : PUnit
+@[export u_in] def uIn (x : U) (n : UInt8) : UInt8 := match x with | ⟨()⟩ => n + 1
+@[export u_out] def uOut (_n : UInt8) : U := ⟨()⟩
+@[export bx_in] def bxIn (_x : Bx Unit) (n : UInt8) : UInt8 := n + 2
+@[export bx_out] def bxOut (_n : UInt8) : Bx Unit := ⟨()⟩
+@[export bx_bx] def bxBx (x : Bx (Bx Unit)) : Bx U := ⟨⟨x.val.val⟩⟩
+@[export i_in] def iIn (_x : I) (n : UInt8) : UInt8 := n + 3
+@[export i_out] def iOut (u : Unit) : I := .mk u
+@[export w_in] def wIn (_x : W) (n : UInt8) : UInt8 := n + 4
+@[export w_out] def wOut (u : U) : W := ⟨u⟩
+@[export p_same] def pSame (x : P) : P := x
+@[export unit_in] def unitIn (_x : Unit) (n : UInt8) : UInt8 := n + 5
+@[export unit_out] def unitOut (_n : UInt8) : Unit := ()
+@[export unit_same] def unitSame (x : Unit) : Unit := x
+@[export unit_constant] def unitConstant : Unit := ()
+@[export number] def number (n : UInt8) : UInt8 := n * 3";
+
+/// `Unit` is `()`, taken by value, and a type represented as one is `impl Pass` of its Rust type, as
+/// any other type of the block. The block has numbers besides, and is over objects as a whole, since
+/// Lean passes a `Unit` as one.
+#[test]
+fn units_in_signatures() {
+    let code = expand_ok(UNITS);
+    for signature in [
+        "pub fn u_in(x: impl ::inlean_runtime::Pass<U>, n: u8) -> u8 {",
+        "pub fn u_out(",
+        "pub fn bx_in(",
+        "pub fn bx_bx(x: impl ::inlean_runtime::Pass<Bx<Bx<()>>>) -> Bx<U> {",
+        "pub fn i_out(u: ()) -> I {",
+        "pub fn w_out(u: impl ::inlean_runtime::Pass<U>) -> W {",
+        "pub fn unit_same(x: ()) -> () {",
+        "pub fn unit_constant() -> () {",
+    ] {
+        assert!(code.contains(signature), "{signature}\n{code}");
+    }
+    assert!(code.contains("pub struct U {\n    pub u: (),\n}"), "{code}");
+    assert!(code.contains("pub enum I {\n    Mk { u: () },\n}"), "{code}");
+    assert!(code.contains("pub unsafe fn l_number("), "{code}");
+    // Without a `Unit` in a signature the same number stays safe Rust.
+    let alone = expand_ok("@[export number] def number (n : UInt8) : UInt8 := n * 3");
+    assert!(alone.contains("pub fn l_number(") && !alone.contains("unsafe {"), "{alone}");
+}
+
+/// They go in, by value and by reference, and come back, with no object made or left.
+#[test]
+fn units_cross() {
+    run(
+        &expand_ok(UNITS),
+        "let round = || {
+        let u = u_out(0);
+        assert_eq!((u_in(&u, 1), u_in(u.clone(), 1), u), (2, 2, U { u: () }));
+        assert_eq!((bx_in(Bx { val: () }, 1), bx_in(&bx_out(0), 1), bx_out(0)), (3, 3, Bx { val: () }));
+        assert_eq!(bx_bx(Bx { val: Bx { val: () } }), Bx { val: U { u: () } });
+        assert_eq!((i_in(I::Mk { u: () }, 1), i_in(&i_out(()), 1), i_out(())), (4, 4, I::Mk { u: () }));
+        assert_eq!((w_in(&W { inner: U { u: () } }, 1), w_out(U { u: () })), (5, W { inner: U { u: () } }));
+        assert_eq!(p_same(&P { u: () }), P { u: () });
+        assert_eq!((unit_in((), 1), unit_out(0), unit_same(()), unit_constant()), (6, (), (), ()));
+        assert_eq!((number(5), number(100)), (15, 44));
+        assert_eq!(roundtrip::<codec::Option<__UCodec>>(&Some(U { u: () })), Some(U { u: () }));
+        assert_eq!(roundtrip_owned::<Array<__BxCodec<codec::Unit>>>(vec![Bx { val: () }; 3]), vec![Bx { val: () }; 3]);
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);",
+    );
+}
+
+/// A crate can choose its own type for `Unit`, as for any type that crosses. `Unit` is an
+/// abbreviation, so the table has the name `PUnit`.
+#[test]
+fn a_type_of_the_crate_for_unit() {
+    let options = Options { types: vec![("PUnit".to_owned(), "crate::Done".to_owned())], ..Options::default() };
+    let snippet = "structure U where\n  u : Unit\n@[export k] def k (x : Unit) : U := ⟨x⟩\n@[export back] def back (x : U) : Unit := x.u";
+    let code = match expand(snippet, "m", "::inlean_runtime", &options) {
+        Ok(expansion) => expansion.code,
+        Err(Failure::Rejected(diagnostics)) => panic!("rejected: {diagnostics:#?}"),
+        Err(Failure::Unavailable(e)) => panic!("Lean is not available: {e}"),
+    };
+    let done = "pub struct Done;\n#[derive(Clone, Debug, PartialEq)]\npub struct Finished;\n\
+                impl ::inlean_runtime::Primitive for Done {\n    type Lean = ();\n    type Rust = Finished;\n    \
+                fn to_lean(_: &Finished) {}\n    fn from_lean(_: ()) -> Finished { Finished }\n}\n";
+    run(&format!("{done}{code}"), "assert_eq!(k(Finished), U { u: Finished });\nassert_eq!(back(k(&Finished)), Finished);");
+}

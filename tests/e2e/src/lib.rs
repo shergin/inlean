@@ -309,3 +309,8 @@ pub mod except {
 pub mod bitvec {
     inlean::lean_file!("lean/bitvec.lean");
 }
+
+/// `Unit` and the types Lean represents as one, checked by `tests/units.rs`.
+pub mod units {
+    inlean::lean_file!("lean/units.lean");
+}

@@ -665,6 +665,8 @@ fn surface_default(ty: &LeanTy, cx: Context) -> Option<Surface> {
     let (ir, passing) = match (name.as_str(), args.len()) {
         (name, 0) if scalar(name).is_some() => (scalar(name)?.1, Passing::Value),
         ("Nat" | "Int", 0) => (Ty::TObj, Passing::Into),
+        // The one value of `Unit` is a number in the pointer bits, with nothing to own.
+        ("Unit" | "PUnit", 0) => (Ty::Tagged, Passing::Value),
         ("BitVec", 1) => (Ty::TObj, Passing::Value),
         ("String" | "ByteArray" | "FloatArray", 0) | ("Array", 1) => (Ty::Obj, Passing::Either),
         ("Std.HashMap", _) | ("Std.HashSet", _) | ("Prod", 2) | ("Except", 2) => (Ty::Obj, Passing::Either),
@@ -1416,6 +1418,14 @@ fn adapter_codec(index: usize, rt: &str, module: &Module, module_name: &str) -> 
 /// crosses.
 fn crossing(module: &Module) -> (Vec<&TypeDef>, Vec<usize>) {
     fn visit<'a>(ty: &LeanTy, module: &'a Module, types: &mut Vec<&'a TypeDef>, maps: &mut Vec<usize>) {
+        // A function that a declaration bound to Rust takes: what it is given and what it returns
+        // cross on each call.
+        if let LeanTy::Fun(Some((params, ret))) = ty {
+            for ty in params.iter().chain([&**ret]) {
+                visit(ty, module, types, maps);
+            }
+            return;
+        }
         let LeanTy::Const(name, args) = ty else { return };
         if let Some(index) = module.adapters.iter().position(|a| a.ty == *ty) {
             if !maps.contains(&index) {

@@ -1500,3 +1500,42 @@ fn a_trusted_function_has_the_types_of_the_crate() {
         "#,
     );
 }
+
+/// A `Unit`, and a structure Lean represents as one, as an element, a value and a key: the operations
+/// take and return them by themselves.
+#[test]
+fn elements_that_are_units() {
+    let snippet = "import Inlean\nopen Inlean\n\
+                   structure Mark where\n  u : Unit\n  deriving DecidableEq, Hashable\n\
+                   instantiate Vec Unit\ninstantiate HashMap String Unit\ninstantiate HashSet Mark\n\
+                   @[export push] def push (v : Vec Unit) (u : Unit) : Vec Unit := v.push u\n\
+                   @[export last] def last (v : Vec Unit) : Option Unit := if v.any (· == ()) then v.back? else none\n\
+                   @[export at_or] def atOr (v : Vec Unit) (i : Nat) : Unit := v.getD i ()\n\
+                   @[export note] def note (m : HashMap String Unit) (k : String) : HashMap String Unit := m.insert k ()\n\
+                   @[export noted] def noted (m : HashMap String Unit) (k : String) : Bool := (m.get? k).isSome\n\
+                   @[export mark] def mark (s : HashSet Mark) : HashSet Mark × Bool := (s.insert ⟨()⟩, s.contains ⟨()⟩)";
+    let code = match expand(snippet, "m", RT, &Options::default()) {
+        Ok(expansion) => expansion.code,
+        Err(Failure::Rejected(diagnostics)) => panic!("rejected: {diagnostics:#?}"),
+        Err(Failure::Unavailable(e)) => panic!("Lean is not available: {e}"),
+    };
+    support::run(
+        &code,
+        r#"
+        use ::std::collections::{HashMap, HashSet};
+        let round = || {
+            assert_eq!(push(vec![(); 2], ()), [(); 3]);
+            assert_eq!((last(&vec![()]), last(Vec::new())), (Some(()), None));
+            assert_eq!(at_or(vec![()], 7u8), ());
+            let map = note(HashMap::new(), "a");
+            assert_eq!((noted(&map, "a"), noted(&map, "b")), (true, false));
+            let (set, had) = mark(HashSet::new());
+            assert_eq!((set.len(), had, mark(set).1), (1, false, true));
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}

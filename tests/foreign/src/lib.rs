@@ -790,3 +790,58 @@ pub fn add_all(mut s: HashSet<u64>, keys: &[u64]) -> HashSet<u64> {
 pub mod tables {
     inlean::lean_file!("lean/tables.lean");
 }
+
+// Functions that take a Lean function over types that only its type mentions.
+
+pub fn score_all(f: impl Fn(&callback_types::Entry) -> u64, n: Nat) -> u64 {
+    let n = u64::try_from(n).expect("small");
+    (0..n).fold(0, |sum, i| sum.wrapping_add(f(&callback_types::Entry { key: Nat::from(i), text: i.to_string() })))
+}
+
+pub fn best_of(f: impl FnOnce(&Vec<callback_types::Entry>) -> Option<callback_types::Entry>, texts: Vec<String>) -> String {
+    let key = |text: &String| Nat::from((1u128 << 70) + text.chars().count() as u128);
+    let entries = texts.into_iter().map(|text| callback_types::Entry { key: key(&text), text }).collect();
+    f(&entries).map_or(String::new(), |e| format!("{}{}", e.text, e.key))
+}
+
+pub fn try_step(f: impl Fn(&u64) -> callback_types::Step, x: u64) -> String {
+    use callback_types::Step::{Go, Stop};
+    match f(&x) {
+        Stop { why } => why,
+        Go { next } => match f(&next) {
+            Stop { why } => format!("then {why}"),
+            Go { next } => next.to_string(),
+        },
+    }
+}
+
+pub fn tally_of(f: impl FnOnce(&String) -> HashMap<String, Nat>, key: String) -> Nat {
+    let map = f(&key);
+    let count = u64::try_from(&map[&key]).expect("small");
+    Nat::from(map.len() as u64 * 1000 + count)
+}
+
+pub fn even_after(f: impl FnOnce(&u64) -> callback_types::Even, x: u64) -> u64 {
+    f(&x).n() / 2
+}
+
+pub fn signal(f: impl Fn(&()) -> Nat, g: impl Fn(&Nat), h: impl Fn(&callback_types::Tick) -> callback_types::Tick) -> Nat {
+    g(&Nat::from(1u8));
+    let callback_types::Tick { u } = h(&callback_types::Tick { u: () });
+    let twice = [f(&u), f(&u)].map(|n| n.to_limbs());
+    let mut carry = 0;
+    let mut sum = Vec::new();
+    for i in 0..twice[0].len() + 1 {
+        let limb = |n: &Vec<u64>| n.get(i).copied().unwrap_or(0) as u128;
+        let total = limb(&twice[0]) + limb(&twice[1]) + carry;
+        sum.push(total as u64);
+        carry = total >> 64;
+    }
+    Nat::from_limbs(&sum)
+}
+
+/// Declarations bound to Rust functions that take a Lean function, over types that are in no
+/// other signature.
+pub mod callback_types {
+    inlean::lean_file!("lean/callback_types.lean");
+}

@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A type that is only in the type of a Lean function that a trusted function takes, as `Even` in
+  `@[extern "log"] def log (f : Even → UInt32) : UInt32`, gets its Rust definition. It used to be
+  rustc's error E0425, "cannot find type `Even` in this scope", unless another signature mentioned
+  the type. The same goes for a `Std.HashMap` or a `Std.HashSet` that is only in the result of
+  such a function. See [functions as
+  arguments](docs/guide/rust-functions.md#functions-as-arguments).
+- `Unit` is `()` as a parameter and a result, of an exported function, of a trusted function and
+  of a Lean function that one takes. So a type that Lean represents as a `Unit` crosses by itself:
+  a structure or a one-constructor inductive type whose only stored field is a `Unit`, with a
+  proof beside it or without, a structure that holds only such a structure, and a generic
+  structure of one field at `Unit`. These used to fail with the general error, "a type that cannot
+  cross into Rust yet", and crossed only inside another type, such as an `Option`. A collection of
+  `import Inlean` can hold them too: the operations that take or return an element by itself, such
+  as `push`, used to fail with the same error. See [types at the boundary](docs/guide/types.md).
+
 ## 0.3.0 - 2026-12-29
 
 ### Added

@@ -8,6 +8,7 @@ Values cross the boundary as the types Rust programs already use:
 | `Nat`, `Int` | `impl Into<Nat>`, `impl Into<Int>`: a machine integer, the type, or a reference to it | `inlean::Nat`, `inlean::Int` |
 | `BitVec w`, w = 8, 16, 32, 64, 128 | `u8`, `u16`, `u32`, `u64`, `u128` | same |
 | `BitVec w`, w any other multiple of 64 | `[u64; w/64]`, least significant limb first | same |
+| `Unit` | `()` | same |
 | `String` | `impl Pass<String>` | `String` |
 | `ByteArray`, `FloatArray` | `impl Pass<Vec<u8>>`, `impl Pass<Vec<f64>>` | `Vec<u8>`, `Vec<f64>` |
 | `Array α`, `List α` | `impl Pass<Vec<T>>` | `Vec<T>` |
@@ -25,8 +26,6 @@ Values cross the boundary as the types Rust programs already use:
 
 Nested types use the result form, so `Array (Option String)` is `Vec<Option<String>>`. Lean
 names the error type of `Except` first, Rust last: `Except String Unit` is `Result<(), String>`.
-`Unit` is `()` inside another type. By itself it cannot be a parameter or a result of an exported
-function.
 
 ## Passing arguments
 
@@ -122,10 +121,7 @@ parameters (`T0`, `T1` and so on). Nor may the type itself be named `C0`, `C1` a
 number of its parameters: the code generated for it uses those names, and the error says to rename
 the type. A type that Lean passes as a plain number crosses as that number, with no allocation: an
 enumeration (an inductive type whose constructors have no fields, such as `Priority` below) and a
-structure that Lean represents as its one field, such as a structure of one `UInt64`. A structure
-whose only stored field is a `Unit`, as in `structure Mark where u : Unit`, cannot be a parameter
-or a result by itself: the error is the general one, that the type cannot cross. It can be inside
-another type, as in `Option Mark`.
+structure that Lean represents as its one field, such as a structure of one `UInt64`.
 
 ```rust
 inlean::lean!(r#"

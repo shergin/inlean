@@ -624,3 +624,29 @@ fn numbers_without_a_proof() {
     assert_eq!(any.matches("ANY_SCALAR").count(), 2, "{any}");
     assert!(any.contains("from_scalar(m::l_k("), "{any}");
 }
+
+/// Beside a proof, a `Unit` is a stored field, and the structure is represented as it. Its method
+/// returns `()`, and only Lean makes a value.
+#[test]
+fn a_unit_beside_a_proof() {
+    let code = code(
+        "structure Done where\n  u : Unit\n  h : 1 + 1 = 2\n\
+         structure Outer where\n  done : Done\n\
+         @[export done] def done (_n : UInt8) : Done := ⟨(), rfl⟩\n\
+         @[export after] def after (_d : Done) (n : UInt8) : UInt8 := n + 1\n\
+         @[export wrapped] def wrapped (d : Done) : Outer := ⟨d⟩",
+    );
+    let (sealed, after) = split(&code);
+    assert!(sealed.contains("pub struct Done {\n    u: (),\n}"), "{code}");
+    assert!(sealed.contains("pub fn u(&self) -> () {\n        self.u\n    }"), "{code}");
+    assert!(sealed.contains("pub fn into_parts(self) -> () {"), "{code}");
+    assert!(after.contains("pub fn after(") || code.contains("pub fn after("), "{code}");
+    support::run(
+        &code,
+        "let round = || {\nlet d = done(0);\nassert_eq!((after(&d, 1), after(d.clone(), 2), d.u()), (2, 3, ()));\n\
+         assert_eq!(wrapped(&d).done, d);\nassert_eq!(d.into_parts(), ());\n};\n\
+         round();\nlet live = inlean_runtime::live_objects();\nround();\nassert_eq!(inlean_runtime::live_objects(), live);",
+    );
+    let errors = support::compile_errors(&format!("mod block {{\n{code}\n}}"), "let _ = block::Done { u: () };");
+    assert!(errors.contains("E0451"), "{errors}");
+}

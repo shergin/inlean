@@ -381,7 +381,7 @@ impl<'a, const N: usize> Codec for Generic<'a, N> {
     }
 }
 
-/// Lean's `Unit`, where it is part of another type.
+/// Lean's `Unit`.
 pub struct Unit;
 
 impl Codec for Unit {

@@ -102,6 +102,12 @@ publish = false
 "sortedEntries" = "crate::sorted_entries"
 "insertAll" = "crate::insert_all"
 "addAll" = "crate::add_all"
+"scoreAll" = "crate::score_all"
+"bestOf" = "crate::best_of"
+"tryStep" = "crate::try_step"
+"tallyOf" = "crate::tally_of"
+"evenAfter" = "crate::even_after"
+"signal" = "crate::signal"
 # No block of this crate declares it: an entry that no export reaches is ignored.
 "unused" = "crate::does_not_exist"
 

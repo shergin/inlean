@@ -49,7 +49,6 @@ Not at the boundary yet:
 - a proof as a parameter of an export, a proof in a constructor of an inductive type, and a structure
   with both a proof as a field and a type parameter. Without the parameter, a structure can [carry the
   proof](types.md#structures-that-carry-a-proof);
-- `Unit` as a parameter or a result by itself, and a structure whose only stored field is one;
 - opaque types with parameters;
 - functions as arguments of an export, and, in an export with type parameters, a class instance, a map
   or a collection of `import Inlean` over one (see [Generic functions](types.md#generic-functions)).

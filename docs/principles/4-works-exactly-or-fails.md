@@ -44,11 +44,9 @@ of rustc's points at its definition, and for `Sync` the names of the trait and t
 notes say why it is required. An error at the Lean declaration would be better, and needs generated
 code that carries the declaration's position.
 
-Two are gaps in what the generator writes: a type of the block, or a `Std.HashMap` or a
-`Std.HashSet`, that is only in the type of a Lean function that a bound declaration takes, and, in a
-block inside a function body, a bound declaration, a collection of `import Inlean` or a structure
-that carries a proof with a field of a type of the block that carries none. The generated code then
-uses a name that is not there.
+One is a gap in what the generator writes: in a block inside a function body, a bound declaration,
+a collection of `import Inlean`, or a structure that carries a proof with a field of a type of the
+block that carries none. The generated code then uses a name that is not there.
 
 ## Held by
 
@@ -62,8 +60,7 @@ Rejected today, by name: types with parameters that are not types, indexed types
 proof as a parameter of an export, a proof in a constructor of an inductive type, a `Std.HashMap`,
 a `Std.HashSet` or a type that the crate names or chooses the Rust type of inside a structure that
 carries a proof, a field of such a structure named like a method of its Rust type, a type parameter
-of such a structure, thunks, IO, `@[init]`, `Fin n` and `Subtype`, `Unit` as a parameter or a
-result by itself and a structure whose only stored field is one, map keys that hold a float or a
+of such a structure, thunks, IO, `@[init]`, `Fin n` and `Subtype`, map keys that hold a float or a
 map, map keys that are or hold a type the crate names in `Cargo.toml`, opaque types with
 parameters, an opaque type at the boundary that `Cargo.toml` gives no Rust type, a type named in
 the wrong table of `Cargo.toml`, a foreign type that the block does not define, that takes
