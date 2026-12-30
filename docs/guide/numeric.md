@@ -9,8 +9,8 @@ feature of its library and names the markers in its `Cargo.toml`:
 
 ```toml
 [dependencies]
-inlean = "0.2"
-inlean-numeric = { version = "0.2", features = ["num-bigint-04", "ruint-1"] }
+inlean = "0.3"
+inlean-numeric = { version = "0.3", features = ["num-bigint-04", "ruint-1"] }
 
 [package.metadata.inlean.types]
 "Nat" = "::inlean_numeric::num_bigint_04::BigUint"
