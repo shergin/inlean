@@ -1359,12 +1359,12 @@ fn the_signature_of_an_operation_as_the_library_states_it() {
     // An operation written out by hand is one, and a function that the crate trusts is not.
     assert_eq!(stated("bound", "byHand"), expected(&["(Vec #0)", "Nat"], "(Option #0)"));
     assert_eq!(stated("bound", "crateSize"), None);
-    // Nor is an export. The key is absent, not empty, so what is reported is what it was before.
+    // Nor is an export. The key is absent, not empty, as it is where Lean cannot give the signature.
     assert_eq!(stated("exports", "k"), None);
     assert_eq!(stated("exports", "k0"), None);
 }
 
-/// A result of Lean's without the key `stated`, as earlier versions stored it.
+/// A result of Lean's without the key `stated`, which the driver leaves out where it cannot give one.
 fn without_stated(json: &Json) -> Json {
     match json {
         Json::Obj(fields) => Json::Obj(fields.iter().filter(|(key, _)| key != "stated").map(|(key, v)| (key.clone(), without_stated(v))).collect()),
@@ -1373,35 +1373,35 @@ fn without_stated(json: &Json) -> Json {
     }
 }
 
-/// A result stored by an earlier version is read as it was then: the operations have the crate's
-/// types throughout, which is the same code where the crate names none.
+/// An operation without a stated signature falls back to the crate's types throughout, which is the
+/// same code where the crate names none.
 #[test]
-fn a_result_without_the_stated_signature() {
+fn an_operation_without_a_stated_signature() {
     let snippet = "import Inlean\nopen Inlean\ninstantiate Vec Nat\ninstantiate Vec String\n\
                    @[export push] def push (v : Vec Nat) (n : Nat) : Vec Nat := v.push n\n\
                    @[export count] def count (v : Vec String) : Nat := v.size";
     let result = lean_says(snippet);
-    let old = without_stated(&result);
-    assert_ne!(result, old);
+    let unstated = without_stated(&result);
+    assert_ne!(result, unstated);
     let generated = |json: &Json, types: &[(&str, &str)]| {
         let mut module = Module::from_json(json).unwrap();
         module.primitives = pairs(types);
         emit(&module, "m", RT).unwrap_or_else(|e| panic!("{e:#?}"))
     };
-    assert_eq!(generated(&result, &[]), generated(&old, &[]));
+    assert_eq!(generated(&result, &[]), generated(&unstated, &[]));
     let types = [("Nat", "crate::P")];
-    let (new, old) = (generated(&result, &types), generated(&old, &types));
+    let (stated, unstated) = (generated(&result, &types), generated(&unstated, &types));
     let theirs = "::inlean_runtime::codec::Via<::inlean_runtime::codec::Nat, crate::P> as ::inlean_runtime::Codec>::into_lean(result)";
     let own = "<::inlean_runtime::codec::Nat as ::inlean_runtime::Codec>::into_lean(result)";
     let size = "Inlean.Instances.«Vec String».size";
-    assert!(shim(&old, size).contains(theirs), "{old}");
-    assert!(shim(&new, size).contains(own), "{new}");
+    assert!(shim(&unstated, size).contains(theirs), "{unstated}");
+    assert!(shim(&stated, size).contains(own), "{stated}");
     // An element is of the crate's type in both, and so is what an export takes and returns.
     let push = "Inlean.Instances.«Vec Nat».push";
-    assert_eq!(shim(&old, push), shim(&new, push));
-    assert!(shim(&new, push).contains("::inlean_runtime::codec::Via<::inlean_runtime::codec::Nat, crate::P>"), "{new}");
+    assert_eq!(shim(&unstated, push), shim(&stated, push));
+    assert!(shim(&stated, push).contains("::inlean_runtime::codec::Via<::inlean_runtime::codec::Nat, crate::P>"), "{stated}");
     let exports = |code: &str| code[code.find("pub fn push(").unwrap()..].to_owned();
-    assert_eq!(exports(&old), exports(&new));
+    assert_eq!(exports(&unstated), exports(&stated));
 }
 
 /// A declaration written by hand may leave parameters to the function of the library. Lean's code for

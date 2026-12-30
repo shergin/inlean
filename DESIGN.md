@@ -1553,19 +1553,14 @@ and Lean keep are one allocation.
   constant that every thread reads.
 
 **Stored results.** What the driver says of a block is stored under a format version (`FORMAT` in
-`src/lean.rs`), which is 6. The name of a committed result has that version in it, so a new one
+`src/lean.rs`), which is 7. The name of a committed result has that version in it, so a new one
 renames every committed result. It does not have the library's text or the driver's. A change to a
 model, or to the name of a model function, changes what a committed result was checked against, so
-it needs a new version. A key that the generator can do without does not.
-
-Two things that the driver reports are missing from the results of versions up to 0.2.3, which
-have the same format version. One is the `stated` signature of an operation. A result without it
-is read with the crate's types throughout an operation's signature, which gives the same code
-where the crate names no type that an operation has of its own, and an error of rustc's where it
-does. The other is the violation for an `@[export]` that Lean compiles no code for: from an older
-result the export is left out without a word. So a crate with committed results keeps building,
-and `INLEAN_VENDOR=1` writes them as Lean says them now. `INLEAN_VENDOR=check` reports the older
-results of blocks that use the collections or have such an export, since they differ.
+it needs a new version. So does a change to what the driver reports, where the generator would
+make other code of an older result or miss an error. Format 7 has two such changes from format 6,
+that of 0.2.0 to 0.2.3: the `stated` signature of an operation, and the violation for an
+`@[export]` that Lean compiles no code for. An older result lacks both, and would bring back
+rustc's error for the first and drop the export without a word for the second.
 
 ### Maps
 
@@ -1647,17 +1642,17 @@ The variable only affects the packages being built for their own sake, not their
 dependencies. It is read through `option_env!` in the expansion, so changing it makes the
 compiler expand the blocks again. A file is named by a hash of the block's text, the Lean
 release and a format version, and not by anything in inlean's own sources, so a published
-crate still finds its results when built with a later patch release of inlean. Stale files are
-not removed: delete the directory and run with `INLEAN_VENDOR=1` to start clean.
+crate still finds its results when built with a later patch release of inlean. A result of
+another format has another name and is not found: the block is one without a committed result.
+Stale files are not removed: delete the directory and run with `INLEAN_VENDOR=1` to start clean.
 
 This makes a release rule. A change of the pinned Lean release (`LEAN_VERSION` in
 `src/toolchain.rs`) or of the result format (`FORMAT` in `src/lean.rs`) renames every
 committed result, so the `.inlean/` of every crate downstream stops matching and its users
 need Lean again. Such a change ships only in a semver-breaking release (0.x to 0.(x+1)), never
 in a patch release. A change to the driver or the Lean library that leaves the format alone
-does not invalidate committed results; a change to a model of the library's collections
-changes what they were checked against, and comes with a new format version (see
-Collections).
+does not invalidate committed results. Which changes need a new format version is under
+Collections, *Stored results*.
 
 The intended routine: the author runs `INLEAN_VENDOR=1 cargo build` before committing, and CI
 runs `INLEAN_VENDOR=check cargo build`.

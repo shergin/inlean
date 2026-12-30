@@ -21,6 +21,11 @@
 
 ### Changed
 
+- Breaking: stored results are format 7, and results committed to `.inlean/` by 0.2.0 to 0.2.3
+  (format 6) are not read. A crate that commits its results deletes the directory after
+  upgrading, runs `INLEAN_VENDOR=1 cargo build`, which needs Lean 4.36.0, and commits what it
+  wrote. Until then its build needs Lean, and `INLEAN_VENDOR=check` reports each result as
+  missing. See [committed results](docs/guide/building.md#committed-results).
 - The contract of `inlean::Primitive` covers both directions: the two conversions undo each other. A
   Lean value that goes to Rust and comes back is the same value, and `from_lean` panics at a Lean
   value that the Rust type has no value for, where the contract used to ask for a total function. A
@@ -30,13 +35,6 @@
   value, and it does not change through a shared reference. Nothing checks the contract. The markers
   of `inlean-numeric` keep to it. See [your own
   types](docs/guide/primitive-types.md#what-the-conversions-must-keep-to).
-- A crate that commits its results keeps building with those of 0.2.0 to 0.2.3, without Lean,
-  unless a block does what is now an error. It should write them again with `INLEAN_VENDOR=1 cargo
-  build`. Two of the fixes below need it: an older result still leaves out an `@[export]` that
-  Lean compiles no code for, and still uses a type of the crate's own for all of a collection
-  operation's signature. The errors for a `Std.HashMap` that Rust hands back to Lean do not need
-  it. `INLEAN_VENDOR=check` fails for the older results of blocks that use the collections or have
-  such an export.
 - The guide says what a trusted function that returns an `Inlean.HashMap` or an `Inlean.HashSet` is
   trusted for: also the order of its listing. It changes a map it was given, by the operations its
   model names, and makes none with `HashMap::new()` or `collect()`, or a theorem about a listing can

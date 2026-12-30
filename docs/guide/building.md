@@ -47,6 +47,11 @@ runs `INLEAN_VENDOR=1` before committing and CI runs `INLEAN_VENDOR=check`, so a
 result is never older than its block ([principle 5](../principles/5-lean-stays-out.md)). Stale
 files are not removed; to start clean, delete the directory and write it again.
 
+A release of inlean that is not a patch release can change the format of the results or the Lean
+release. Results committed before the upgrade are then not used, and the blocks need Lean again:
+delete `.inlean/`, run `INLEAN_VENDOR=1 cargo build` and commit the directory. The
+[changelog](../../CHANGELOG.md) says which releases do this.
+
 A crate published to crates.io has to carry `.inlean/` in its package. Cargo leaves the
 directory out when the crate is not in a git repository, since it then skips directories whose
 names start with a dot, and when the crate has an `include` list that does not name it.

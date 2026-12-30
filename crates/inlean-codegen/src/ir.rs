@@ -223,9 +223,8 @@ pub struct Export {
     /// For an operation of a collection: the types of its parameters and of its result as the
     /// function of the library states them, where the types it is used at are still its type
     /// parameters. A type that is written out there, such as the `Nat` of a size, is the
-    /// operation's own, and a type parameter is the place of an element. A result that an
-    /// earlier version stored has none, and is read as it was then: with the crate's types
-    /// throughout.
+    /// operation's own, and a type parameter is the place of an element. None where Lean could
+    /// not give it, and the crate's types are then used throughout.
     pub stated: Option<(Vec<LeanTy>, LeanTy)>,
     /// Where the declaration's name is in the snippet: 1-based line and 0-based column of its
     /// start and end. Line 0 when Lean has no position for it.
