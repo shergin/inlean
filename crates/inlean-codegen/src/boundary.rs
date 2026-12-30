@@ -87,6 +87,29 @@ struct Context<'a> {
     container: Option<&'a str>,
     /// What a type parameter stands for outside a type definition.
     signature: Signature,
+    /// For a type in the signature of an operation of a collection: the same type as the
+    /// function of the library states it, where the types it is used at are still its type
+    /// parameters ([`crate::ir::Export::stated`]). What is written out there is the operation's
+    /// own type, which the runtime's function has as inlean's Rust type whatever the crate chose
+    /// for the Lean type elsewhere. What is a type parameter there is the place of an element,
+    /// which the Rust collection holds as the Rust type the crate chose.
+    stated: Option<&'a LeanTy>,
+}
+
+impl<'a> Context<'a> {
+    /// Whether the type being mapped is one that an operation of a collection states itself.
+    fn own(&self) -> bool {
+        matches!(self.stated, Some(LeanTy::Const(..)))
+    }
+
+    /// The context of argument `index` of the type being mapped.
+    fn inside(self, index: usize) -> Self {
+        let stated = match self.stated {
+            Some(LeanTy::Const(_, args)) => args.get(index),
+            _ => None,
+        };
+        Context { stated, ..self }
+    }
 }
 
 /// Whose signature a type is part of, which decides what a type parameter in it is in Rust.
@@ -438,7 +461,7 @@ fn inspection_message(found: &crate::ir::Inspected, decl: &str) -> String {
 pub(crate) fn held_types(ty: &LeanTy, rt: &str, module: &Module, unique: &str, seen: &mut Vec<String>, out: &mut Vec<String>) {
     let LeanTy::Const(name, args) = ty else { return };
     // The whole Rust type of a collection is held, with the Rust types of its elements in it.
-    let whole = collection(name).and_then(|_| map(ty, Context { rt, module, unique, container: None, signature: Signature::Bound }, true));
+    let whole = collection(name).and_then(|_| map(ty, Context { rt, module, unique, container: None, signature: Signature::Bound, stated: None }, true));
     if let Some(path) = held(name, module).map(str::to_owned).or(whole.map(|m| m.rust)) {
         if !out.contains(&path) {
             out.push(path);
@@ -470,7 +493,9 @@ fn word(width: &LeanTy) -> Option<String> {
 /// The Rust type and codec of a Lean type, or `None` for a type that cannot cross yet.
 /// `on_heap` says that the value is already behind a pointer and needs no `Box`.
 fn map(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
-    let Some(path) = primitive(ty, cx.module) else { return map_default(ty, cx, on_heap) };
+    // An operation's own type is not the crate's to choose.
+    let chosen = if cx.own() { None } else { primitive(ty, cx.module) };
+    let Some(path) = chosen else { return map_default(ty, cx, on_heap) };
     let rt = cx.rt;
     let default = map_default(ty, cx, true)?;
     Some(Mapping {
@@ -507,7 +532,7 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
         LeanTy::Const(name, args) => (name.as_str(), args),
         _ => return None,
     };
-    let nested = |i: usize, on_heap: bool| map(args.get(i)?, cx, on_heap);
+    let nested = |i: usize, on_heap: bool| map(args.get(i)?, cx.inside(i), on_heap);
     // The codec of a type from Lean's library has the type's name.
     let named = |rust: String| Some(Mapping { rust, codec: format!("{rt}::codec::{name}") });
     match (name, args.len()) {
@@ -602,9 +627,22 @@ fn map_default(ty: &LeanTy, cx: Context, on_heap: bool) -> Option<Mapping> {
 /// The Rust side of a Lean type in a signature, or `None` for a type that cannot cross yet.
 /// `rt` is the path of the runtime, and `signature` says whose signature the type is part of.
 pub(crate) fn surface(ty: &LeanTy, rt: &str, module: &Module, unique: &str, signature: Signature) -> Option<Surface> {
-    let cx = Context { rt, module, unique, container: None, signature };
+    surface_as(ty, None, rt, module, unique, signature)
+}
+
+/// [`surface`] for a type in the signature of an operation of a collection, which the function
+/// of the library states as `stated`: see [`Context::stated`].
+pub(crate) fn surface_as(
+    ty: &LeanTy,
+    stated: Option<&LeanTy>,
+    rt: &str,
+    module: &Module,
+    unique: &str,
+    signature: Signature,
+) -> Option<Surface> {
+    let cx = Context { rt, module, unique, container: None, signature, stated };
     let default = surface_default(ty, cx)?;
-    if primitive(ty, module).is_none() {
+    if cx.own() || primitive(ty, module).is_none() {
         return Some(default);
     }
     // The crate's own type: nothing is known about it, so it is passed like any value that
@@ -1126,7 +1164,7 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
             ));
         }
     }
-    let cx = Context { rt, module, unique, container: Some(&def.name), signature: Signature::Bound };
+    let cx = Context { rt, module, unique, container: Some(&def.name), signature: Signature::Bound, stated: None };
     let ctors = def.ctors.iter().map(|c| fields(def, c, cx).map(|f| (c, f))).collect::<Result<Vec<_>, _>>()?;
     for (i, param) in def.params.iter().enumerate() {
         if holds_parameter(module, def, i) {
@@ -1317,7 +1355,7 @@ fn definition(def: &TypeDef, generated: &[&TypeDef], rt: &str, module: &Module, 
 /// functions the driver added to the snippet, which live in the module `module_name`.
 fn adapter_codec(index: usize, rt: &str, module: &Module, module_name: &str) -> Result<String, String> {
     let adapter = &module.adapters[index];
-    let cx = Context { rt, module, unique: module_name, container: None, signature: Signature::Bound };
+    let cx = Context { rt, module, unique: module_name, container: None, signature: Signature::Bound, stated: None };
     let unsupported = || "a map or set at the boundary has a key or value type that cannot cross into Rust yet".to_owned();
     let Mapping { rust, codec } = map(&adapter.ty, cx, false).ok_or_else(unsupported)?;
     let LeanTy::Const(_, args) = &adapter.ty else { return Err(unsupported()) };

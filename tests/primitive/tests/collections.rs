@@ -5,7 +5,7 @@
 
 use inlean_primitive::collections::*;
 use inlean_primitive::{Big, TOO_WIDE, U256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::panic::catch_unwind;
 
 /// Runs `f` twice, and checks that the second run left no Lean object behind. The first makes the
@@ -80,10 +80,40 @@ fn stored_in_a_map() {
 fn compared_by_a_lean_function() {
     no_leaks("a fold", || {
         let mut v = values();
-        assert_eq!(coll_largest(&v), (U256([u64::MAX; 4]), vec![U256([u64::MAX; 4])]));
+        assert_eq!(coll_largest(&v), (U256([u64::MAX; 4]), Big::from_u64(1)));
         v.pop();
         v.push(v[v.len() - 1]);
-        assert_eq!(coll_largest(&v), (v[v.len() - 1], vec![v[v.len() - 1]; 2]));
+        assert_eq!(coll_largest(&v), (v[v.len() - 1], Big::from_u64(2)));
+    });
+}
+
+/// An index is the operation's own `Nat`, whatever the crate has for one: as an index it may be a
+/// number that no place is, and as an element it is the crate's.
+#[test]
+fn sizes_and_indices() {
+    no_leaks("indices", || {
+        let v = values();
+        let seven = U256([7, 0, 0, 0]);
+        for (i, x) in v.iter().enumerate() {
+            assert_eq!(coll_at(&v, Big::from_u64(i as u64)), (Some(*x), *x));
+        }
+        // 2^64 and 2^64 + 1: the low limb is a place that exists.
+        for i in [Big::from_u64(v.len() as u64), Big(vec![0, 1]), Big(vec![1, 1]), Big(vec![u64::MAX])] {
+            assert_eq!(coll_at(&v, &i), (None, seven), "{i:?}");
+        }
+        let d = VecDeque::from([Big(vec![0, 0, 5])]);
+        assert_eq!(coll_replaced(&d, Big::from_u64(0)), (Big(vec![0, 0, 5]), false));
+        assert_eq!(coll_replaced(&d, Big(vec![0, 1])), (Big(vec![0, 0, 1]), false));
+        assert_eq!(coll_replaced(VecDeque::new(), Big::from_u64(3)), (Big::from_u64(9), true));
+    });
+}
+
+#[test]
+fn a_trusted_function_has_the_crates_nat() {
+    no_leaks("a trusted function", || {
+        let m = HashMap::from([("a".to_owned(), Big::from_u64(1))]);
+        assert_eq!(coll_added(values(), &m, Big::from_u64(10)), Big::from_u64(values().len() as u64 + 11));
+        assert_eq!(coll_added(values(), &m, Big(vec![u64::MAX, u64::MAX])), Big(vec![values().len() as u64, 0, 1]));
     });
 }
 

@@ -1,6 +1,7 @@
-//! Committed results (`.inlean/`, `INLEAN_VENDOR`), the `trust-compiler` option and two rejections
-//! that need a table of `Cargo.toml`, which the programs of `tests/ui` cannot have, by
-//! running `cargo` on scratch crates in a temporary directory.
+//! Committed results (`.inlean/`, `INLEAN_VENDOR`), those of an earlier version among them, the
+//! `trust-compiler` option and two rejections that need a table of `Cargo.toml`, which the
+//! programs of `tests/ui` cannot have, by running `cargo` on scratch crates in a temporary
+//! directory.
 //!
 //! SLOW: every test runs nested `cargo build`s (and Lean for blocks that are not cached).
 //! The scratch crates share one target directory, and each test has a private
@@ -525,5 +526,98 @@ fn a_map_returned_by_a_trusted_function() {
     assert!(stderr.contains(message), "{stderr}");
     let line = KEEPING.lines().position(|line| line.contains("def kept")).unwrap() + 1;
     assert!(stderr.contains(&format!("src/main.rs:{line}:9")), "{stderr}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A crate with a type of its own for `Nat`, whose block uses the operations of a collection that
+/// have a `Nat` of their own.
+const SIZING: &str = r##"
+#[derive(Clone, Debug, PartialEq)]
+pub struct Big(pub inlean::Nat);
+
+pub struct BigPrimitive;
+
+impl inlean::Primitive for BigPrimitive {
+    type Lean = inlean::Nat;
+    type Rust = Big;
+    fn to_lean(value: &Big) -> inlean::Nat {
+        value.0.clone()
+    }
+    fn from_lean(value: inlean::Nat) -> Big {
+        Big(value)
+    }
+}
+
+inlean::lean! {
+    import Inlean
+    open Inlean
+
+    instantiate Vec Nat
+
+    @[export size_of]
+    def sizeOfVec (v : Vec Nat) : Nat := v.size
+}
+
+fn main() {
+    let v = vec![Big(inlean::Nat::from(u128::MAX)), Big(inlean::Nat::from(1u8))];
+    assert_eq!(size_of(&v), Big(inlean::Nat::from(2u8)));
+    println!("sized");
+}
+"##;
+
+/// `text` without the values of the key `stated`: a result as versions up to 0.2.3 wrote it.
+fn without_stated(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("\"stated\":{") {
+        out += &rest[..at];
+        let value = &rest[at + "\"stated\":".len()..];
+        let mut depth = 0;
+        let end = value.find(|c| {
+            depth += (c == '{') as i32 - (c == '}') as i32;
+            depth == 0
+        });
+        rest = value[end.unwrap() + 1..].strip_prefix(',').expect("another key after `stated`");
+    }
+    out + rest
+}
+
+/// SLOW. A crate that committed the result of a block with a collection before the signatures of the
+/// operations were part of it: the result is still used, without Lean, and means what it meant. For a
+/// crate with a type of its own for `Nat` that is an error of rustc's, which writing the results
+/// again takes away. The check says that they differ.
+#[test]
+fn results_committed_before_the_stated_signatures() {
+    let root = scratch("stated");
+    let (cache, target) = (root.join("cache"), root.join("target"));
+    let env = |vendor, no_lean| Env { cache: &cache, vendor, no_lean, target: Some(&target) };
+    let table = "\n[package.metadata.inlean.types]\n\"Nat\" = \"crate::BigPrimitive\"\n";
+    let plain = SIZING.replace("assert_eq!(size_of(&v), Big(", "let v: Vec<_> = v.into_iter().map(|n| n.0).collect();\n    assert_eq!(size_of(&v), (");
+    for (name, main, metadata, builds) in [("named", SIZING, table, false), ("plain", plain.as_str(), "", true)] {
+        let krate = root.join(name);
+        write_crate(&krate, &format!("vend_stated_{name}"), main, metadata);
+        ok(&cargo(&krate, &["build"], &env(Some("1"), false)), "vendoring");
+        let files = committed(&krate);
+        assert_eq!(files.len(), 1);
+        let old = without_stated(&files[0].1);
+        assert!(files[0].1.contains("\"stated\"") && !old.contains("\"stated\""), "{old}");
+        std::fs::write(krate.join(".inlean").join(&files[0].0), &old).unwrap();
+
+        // Without Lean and with an empty cache, so that nothing but the committed result is used.
+        let bare = Env { cache: &root.join("empty"), vendor: None, no_lean: true, target: Some(&target) };
+        let output = cargo(&krate, &["run"], &bare);
+        if builds {
+            assert!(ok(&output, "a crate with an older result").contains("sized"));
+        } else {
+            let stderr = failed(&output, "a crate with an older result and a type for `Nat`");
+            assert!(stderr.contains("mismatched types"), "{stderr}");
+        }
+
+        let stderr = failed(&cargo(&krate, &["build"], &env(Some("check"), false)), "check of an older result");
+        assert!(stderr.contains("differs from what Lean says now"), "{stderr}");
+        ok(&cargo(&krate, &["build"], &env(Some("1"), false)), "vendoring again");
+        assert_eq!(committed(&krate), files);
+        assert!(ok(&cargo(&krate, &["run"], &bare), "a crate with a new result").contains("sized"));
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

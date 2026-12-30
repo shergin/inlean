@@ -32,7 +32,6 @@
   value, and it does not change through a shared reference. Nothing checks the contract. The markers
   of `inlean-numeric` keep to it. See [your own
   types](docs/guide/primitive-types.md#what-the-conversions-must-keep-to).
-
 - The guide says what a trusted function that returns an `Inlean.HashMap` or an `Inlean.HashSet` is
   trusted for: also the order of its listing. It changes a map it was given, by the operations its
   model names, and makes none with `HashMap::new()` or `collect()`, or a theorem about a listing can
@@ -54,6 +53,15 @@
   result of an exported function, and as a parameter of a trusted function, works as before. See
   [elements](docs/guide/collections.md#elements) and [maps and sets of Lean's
   library](docs/guide/rust-functions.md#maps-and-sets-of-leans-library).
+- An operation of a collection of `import Inlean` works in a crate that names a type of its own under
+  `[package.metadata.inlean.types]` for a Lean type that the operation takes or returns itself. The
+  crate's type is now used for the elements alone. It used to be a rustc error, "mismatched types" at
+  the macro: with `Nat` named, for `size` and `isEmpty`, for `get?` and `getD` of a `Vec` or a
+  `VecDeque`, and for `v[i]`, `set` and `truncate`; with `Bool` named, for `contains`, `any`, `all`,
+  `filter` and `find?`; and with `Option String`, `Array String` or a pair named, for the operations
+  that return or take one, such as `back?`, `toArray` and a `for` loop. A crate that commits its
+  results writes them again with `INLEAN_VENDOR=1` to get the fix. Until then they are used as they
+  are, and `INLEAN_VENDOR=check` reports that those of blocks that use the collections differ.
 - The README and crate documentation of `lean` no longer say that it is on crates.io or released
   with `inlean`, and it has no crates.io or docs.rs badge. It says to add the crate through git,
   with `cargo add lean --git https://github.com/shergin/inlean`, and that a crate published on

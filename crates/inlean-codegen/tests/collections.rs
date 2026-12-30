@@ -3,9 +3,12 @@
 //! empty collection, that the generated code compiles and runs, and every rejection with its
 //! message: forged operations, code that looks inside a collection or calls a model function,
 //! missing and malformed instantiations, element and key types that cannot be held, the maps and
-//! sets of Lean's library among them. The trust policy holds in a block with collections as in any
-//! other.
+//! sets of Lean's library among them, and every operation over every element type with each type
+//! that a crate may name. The trust policy holds in a block with collections as in any other.
 
+use inlean_codegen::emit::emit;
+use inlean_codegen::ir::Module;
+use inlean_codegen::json::Json;
 use inlean_codegen::{expand, Failure, Options};
 
 mod support;
@@ -1053,6 +1056,442 @@ fn an_element_of_a_type_of_the_crates_choice() {
             assert_eq!(stored(HashMap::new(), "k", x), Some(U256(0, (1 << 100) + 1)));
             let lots: VecDeque<Lot> = [Lot { id: 1, size: U256(7, 0) }, Lot { id: 2, size: x }].into_iter().collect();
             assert_eq!(largest(&lots), x);
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}
+
+// Types of the crate's choice in the signatures of the operations. An operation has types of its
+// own, such as the `Nat` of a size, the `Bool` of a test and the `Option` of a lookup, which the
+// runtime's functions have as inlean's Rust types. Only the elements are of the types the crate
+// chose. The driver says which is which: `stated`, the signature as the model function states it.
+
+/// Functions over a collection of any element type that use every operation of it, and write down
+/// what each gives. The places where a big index is used give what no element has.
+const EVERY_OPERATION: &str = r#"import Inlean
+open Inlean
+
+def big : Nat := 2 ^ 70
+
+/-- How the tests print an element. Lean's `ToString` of a `BitVec` needs what the runtime lacks. -/
+class Text (α : Type) where
+  text : α → String
+open Text
+instance : Text String := ⟨id⟩
+instance : Text Nat := ⟨toString⟩
+instance : Text Int := ⟨toString⟩
+instance : Text Bool := ⟨toString⟩
+instance : Text UInt64 := ⟨toString⟩
+instance {w : Nat} : Text (BitVec w) := ⟨fun x => toString x.toNat⟩
+instance : Text (Option String) := ⟨fun | some s => "some " ++ s | none => "none"⟩
+instance : Text (Array String) := ⟨fun xs => toString xs.size ++ "/" ++ "/".intercalate xs.toList⟩
+instance : Text (String × String) := ⟨fun p => p.1 ++ "/" ++ p.2⟩
+
+def shown {α : Type} [Text α] (xs : Array α) : String := ",".intercalate (xs.toList.map text)
+def opt {α : Type} [Text α] : Option α → String
+  | some a => text a
+  | none => "-"
+def sorted {α : Type} [Text α] (xs : Array α) : String :=
+  ",".intercalate ((xs.map text).qsort (· < ·)).toList
+
+def everyVec {α : Type} [Vec.Ops α] [BEq α] [Text α] (a b c : α) : List String := Id.run do
+  let v : Vec α := ((Vec.empty.push a).push b).push c
+  let mut looped := 0
+  for x in v do
+    if x == b then looped := looped + 1
+  return [shown v.toArray, shown v.pop.toArray, opt v.back?, opt (Vec.empty : Vec α).back?, toString v.size,
+    toString v.isEmpty, opt (v.get? 1), opt (v.get? big), text (v.getD 1 a), text (v.getD big c),
+    if h : 1 < v.size then text v[1] else "-", shown (v.set 1 a).toArray, shown (v.set big a).toArray,
+    shown (v.truncate 1).toArray, shown (v.truncate big).toArray, shown (v ++ v.truncate 1).toArray,
+    shown v.reverse.toArray, shown (Vec.ofArray #[c, a]).toArray, v.foldl (fun s x => s ++ text x) "", toString (v.any (· == b)),
+    toString (v.all (· == b)), shown (v.filter (· == b)).toArray, shown (v.map (fun x => if x == a then c else x)).toArray,
+    opt (v.find? (· == c)), toString looped]
+
+def everyDeque {α : Type} [VecDeque.Ops α] [BEq α] [Text α] (a b c : α) : List String := Id.run do
+  let d : VecDeque α := ((VecDeque.empty.pushBack b).pushBack c).pushFront a
+  let mut looped := 0
+  for x in d do
+    if x == b then looped := looped + 1
+  return [shown d.toArray, shown d.popBack.toArray, shown d.popFront.toArray, opt d.front?, opt d.back?, toString d.size,
+    toString d.isEmpty, opt (d.get? 1), opt (d.get? big), text (d.getD 1 a), text (d.getD big c),
+    shown (VecDeque.ofArray #[c, a]).toArray, d.foldl (fun s x => s ++ text x) "", toString (d.any (· == b)),
+    toString (d.all (· == b)), shown (d.filter (· == b)).toArray, shown (d.map (fun x => if x == a then c else x)).toArray,
+    opt (d.find? (· == c)), toString looped]
+
+def everyMap {κ α : Type} [BEq κ] [Hashable κ] [LawfulBEq κ] [HashMap.Ops κ α] [BEq α] [Text κ] [Text α]
+    (k l : κ) (a b c : α) : List String := Id.run do
+  let m : HashMap κ α := (HashMap.empty.insert k a).insert l b
+  let mut looped := 0
+  for (_, x) in m do
+    if x == b then looped := looped + 1
+  return [opt (m.get? k), opt m[l]?, opt ((m.erase k).get? k), text (m.getD l c), text ((m.erase k).getD k c),
+    toString (m.contains k), toString ((m.erase k).contains k), toString m.size, toString m.isEmpty,
+    sorted (m.toArray.map fun e => text e.1 ++ "=" ++ text e.2), sorted m.keys, sorted m.values,
+    opt ((HashMap.ofArray #[(k, a), (k, b)]).get? k), toString (m.fold (fun n _ x => if x == a then n + 1 else n + 10) 0),
+    toString (m.any (fun _ x => x == a)), toString (m.all (fun j x => j == k && x == a)),
+    sorted (m.filter (fun _ x => x == b)).keys, toString looped]
+
+def everySet {κ : Type} [BEq κ] [Hashable κ] [LawfulBEq κ] [HashSet.Ops κ] [Text κ] (k l : κ) : List String := Id.run do
+  let s : HashSet κ := (HashSet.empty.insert k).insert l
+  let mut looped := 0
+  for x in s do
+    if x == k then looped := looped + 1
+  return [sorted s.toArray, sorted (s.erase k).toArray, toString (s.contains k), toString ((s.erase k).contains k),
+    toString s.size, toString s.isEmpty, sorted (HashSet.ofArray #[k, k]).toArray,
+    toString (s.fold (fun n x => if x == k then n + 1 else n + 10) 0), toString (s.any (· == k)), toString (s.all (· == k)),
+    sorted (s.filter (· == l)).toArray, toString looped]
+"#;
+
+/// The element types: a name, the type in Lean, three values, and how the block prints them. Beside a
+/// `String` each is a type that the crate may name in the test.
+const ELEMENTS: [(&str, &str, [&str; 3], [&str; 3]); 9] = [
+    ("string", "String", ["\"a\"", "\"b\"", "\"c\""], ["a", "b", "c"]),
+    ("nat", "Nat", ["7", "(2 ^ 64 + 1)", "(2 ^ 200)"], ["7", "18446744073709551617", "1606938044258990275541962092341162602522202993782792835301376"]),
+    ("int", "Int", ["(-7)", "(-(2 ^ 70))", "5"], ["-7", "-1180591620717411303424", "5"]),
+    // Two values are all there are: `c` is `a` again.
+    ("bool", "Bool", ["true", "false", "true"], ["true", "false", "true"]),
+    ("bv64", "BitVec 64", ["1", "(2 ^ 63)", "255"], ["1", "9223372036854775808", "255"]),
+    ("bv256", "BitVec 256", ["1", "(2 ^ 200)", "255"], ["1", "1606938044258990275541962092341162602522202993782792835301376", "255"]),
+    ("option", "Option String", ["none", "(some \"b\")", "(some \"\")"], ["none", "some b", "some "]),
+    ("array", "Array String", ["#[]", "#[\"b\"]", "#[\"b\", \"c\"]"], ["0/", "1/b", "2/b/c"]),
+    ("pair", "String × String", ["(\"a\", \"\")", "(\"b\", \"x\")", "(\"c\", \"y\")"], ["a/", "b/x", "c/y"]),
+];
+
+/// What the crate names under `types`: the Lean type as written, and the Rust type inlean has for it.
+const NAMED: [(&str, &str); 9] = [
+    ("Nat", "::inlean_runtime::Nat"),
+    ("Int", "::inlean_runtime::Int"),
+    ("Bool", "bool"),
+    ("String", "::std::string::String"),
+    ("BitVec 64", "u64"),
+    ("BitVec 256", "[u64; 4]"),
+    ("Option String", "::core::option::Option<::std::string::String>"),
+    ("Array String", "::std::vec::Vec<::std::string::String>"),
+    ("Prod String String", "(::std::string::String, ::std::string::String)"),
+];
+
+/// A block that uses every operation of every collection over the types of `ELEMENTS` named in
+/// `over`, with keys of the type `key`, and the text each of its exports returns, as characters: neither those nor the
+/// `UInt8` the exports take is of a type that the crate names.
+fn every_operation(over: &[&str], key: &str, keys: [&str; 2], printed: [&str; 2]) -> (String, String) {
+    let (mut snippet, mut main) = (EVERY_OPERATION.to_owned(), String::new());
+    let ([k, l], [pk, pl]) = (keys, printed);
+    let mut export = |name: &str, call: String, expected: Vec<String>| {
+        snippet += &format!("@[export {name}] def {name} (n : UInt8) : Array Char := (\"\\n\".intercalate ({call})).toList.toArray\n");
+        main += &format!("assert_eq!({name}(0).into_iter().collect::<::std::string::String>(), {:?}, \"{name}\");\n", expected.join("\n"));
+    };
+    let texts = |list: &[&str]| list.iter().map(|text| text.to_string()).collect::<Vec<_>>();
+    let mut instances = format!("instantiate HashSet {key}\n");
+    for (name, ty, [a, b, c], [pa, pb, pc]) in ELEMENTS.into_iter().filter(|(name, ..)| over.contains(name)) {
+        instances += &format!("instantiate Vec ({ty})\ninstantiate VecDeque ({ty})\ninstantiate HashMap {key} ({ty})\n");
+        // It depends on the argument, so that Lean does not make it once and keep it.
+        let typed = format!("(if n == 0 then {a} else {b} : {ty}) {b} {c}");
+        let all = [pa, pb, pc].join(",");
+        let (first_two, last_two) = ([pa, pb].join(","), [pb, pc].join(","));
+        // The first element equal to `c`, and the elements with `a` turned into `c`.
+        let mapped = [pc, pb, pc].join(",");
+        let joined = [pa, pb, pc].concat();
+        export(
+            &format!("vec_{name}"),
+            format!("everyVec {typed}"),
+            texts(&[
+                &all, &first_two, pc, "-", "3", "false", pb, "-", pb, pc, pb, &[pa, pa, pc].join(","), &all, pa, &all,
+                &[pa, pb, pc, pa].join(","), &[pc, pb, pa].join(","), &[pc, pa].join(","), &joined, "true", "false", pb, &mapped, pc, "1",
+            ]),
+        );
+        export(
+            &format!("deque_{name}"),
+            format!("everyDeque {typed}"),
+            texts(&[
+                &all, &first_two, &last_two, pa, pc, "3", "false", pb, "-", pb, pc, &[pc, pa].join(","), &joined, "true", "false", pb,
+                &mapped, pc, "1",
+            ]),
+        );
+        let mut values = [pa, pb];
+        values.sort();
+        export(
+            &format!("map_{name}"),
+            format!("everyMap ({k} : {key}) {l} {typed}"),
+            texts(&[
+                pa, pb, "-", pb, pc, "true", "false", "2", "false", &format!("{pk}={pa},{pl}={pb}"), &format!("{pk},{pl}"),
+                &values.join(","), pb, "11", "true", "false", pl, "1",
+            ]),
+        );
+    }
+    export(
+        "set",
+        format!("everySet (if n == 0 then {k} else {l} : {key}) {l}"),
+        texts(&[&format!("{pk},{pl}"), pl, "true", "false", "2", "false", pk, "11", "true", "false", pl, "1"]),
+    );
+    (snippet.replace("def big : Nat", &format!("{instances}\ndef big : Nat")), main)
+}
+
+/// Whatever type the crate names, every operation compiles and gives what it gives with no type
+/// named: over elements of that type and over strings, which the operation's own `Option`, `Array`
+/// and pairs then hold.
+#[test]
+fn every_operation_with_each_type_of_the_crates_choice() {
+    let check = |types: &[(&str, &str)], over: &[&str]| {
+        // A type the crate names cannot be a key.
+        let (snippet, main) = match types.iter().any(|(lean, _)| *lean == "String") {
+            true => every_operation(over, "UInt64", ["3", "4"], ["3", "4"]),
+            false => every_operation(over, "String", ["\"k\"", "\"l\""], ["k", "l"]),
+        };
+        let named = types.iter().enumerate().map(|(i, (lean, _))| (lean.to_string(), format!("crate::P{i}"))).collect();
+        let generated = code(&snippet, &Options { types: named, ..Options::default() });
+        let mut rust = String::new();
+        for (i, (_, ty)) in types.iter().enumerate() {
+            rust += &format!(
+                "pub struct P{i};\n#[derive(Clone, Debug, PartialEq)]\npub struct R{i}(pub {ty});\n\
+                 impl ::inlean_runtime::Primitive for P{i} {{\n    type Lean = {ty};\n    type Rust = R{i};\n    \
+                 fn to_lean(x: &R{i}) -> {ty} {{ x.0.clone() }}\n    fn from_lean(x: {ty}) -> R{i} {{ R{i}(x) }}\n}}\n"
+            );
+            // The crate's types are where the elements are.
+            assert!(generated.contains(&format!("<crate::P{i} as ::inlean_runtime::Primitive>::Rust")), "{types:?}");
+        }
+        support::run(
+            &format!("{rust}{generated}\nfn all() {{\n{main}}}\n"),
+            "all();\n    let live = ::inlean_runtime::live_objects();\n    all();\n    assert_eq!(::inlean_runtime::live_objects(), live);",
+        );
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| check(&[], &["string"]));
+        for (named, element) in NAMED.iter().zip(["nat", "int", "bool", "option", "bv64", "bv256", "option", "array", "pair"]) {
+            // The one that names `String` has an element that holds it.
+            scope.spawn(move || check(std::slice::from_ref(named), &["string", element]));
+        }
+        // All at once but `String`: with it, the default type of `Option String` would hold the crate's.
+        let all: Vec<_> = NAMED.into_iter().filter(|(lean, _)| *lean != "String").collect();
+        scope.spawn(move || check(&all, &ELEMENTS.map(|(name, ..)| name)));
+    });
+}
+
+/// A type as the driver reports it, on one line: a type parameter as `#` and its place, and an
+/// argument that is not a type as `_`.
+fn reported(ty: &Json) -> String {
+    let list = |key: &str| ty.get(key).and_then(Json::as_arr).unwrap_or_default().iter().map(reported).collect::<Vec<_>>();
+    match ty.get("kind").and_then(Json::as_str) {
+        Some("param") => format!("#{}", ty.get("index").and_then(Json::as_u32).unwrap()),
+        Some("const") => {
+            let name = ty.get("name").and_then(Json::as_str).unwrap().trim_start_matches("Inlean.");
+            let args: Vec<String> = list("args").into_iter().filter(|arg| arg != "_").collect();
+            if args.is_empty() { name.to_owned() } else { format!("({name} {})", args.join(" ")) }
+        }
+        Some("fun") => format!("({} → {})", list("params").join(" → "), reported(ty.get("ret").unwrap())),
+        Some("term") => "_".to_owned(),
+        Some(kind) => kind.to_owned(),
+        None => panic!("no type: {ty:?}"),
+    }
+}
+
+/// The entry for `decl` in the list `key` of what Lean said.
+fn entry<'a>(result: &'a Json, key: &str, decl: &str) -> &'a Json {
+    let entries = result.get(key).and_then(Json::as_arr).unwrap();
+    entries.iter().find(|e| e.get("decl").and_then(Json::as_str) == Some(decl)).unwrap_or_else(|| panic!("no {decl} in {key}"))
+}
+
+fn lean_says(snippet: &str) -> Json {
+    inlean_codegen::lean::check(snippet).unwrap_or_else(|e| panic!("Lean is not available: {e}")).result
+}
+
+/// The driver reports the signature of an operation twice: at the types the block uses it at, and as
+/// the function of the library states it, where the places of the elements are type parameters. The
+/// second is what tells the `Nat` of a size from a `Nat` in the collection.
+#[test]
+fn the_signature_of_an_operation_as_the_library_states_it() {
+    let head = "import Inlean\nopen Inlean\ninstantiate Vec Nat\ninstantiate VecDeque Bool\ninstantiate HashMap Nat Nat\ninstantiate HashSet Nat\n\
+                @[extern \"crate_size\"] def crateSize (v : @& Vec Nat) (n : Nat) : Nat := v.items.size + n\n\
+                @[extern \"Inlean.Vec.Model.get?\"] def byHand (v : @& Vec Nat) (i : @& Nat) : Option Nat := Inlean.Vec.Model.get? v i\n\
+                @[export k] def k (v : Vec Nat) (n : Nat) : Nat := crateSize v n + (byHand v n).getD 0\n";
+    let cases: &[(&str, &str, &str, &[&str], &str)] = &[
+        ("Vec Nat", "empty", "({} : Vec Nat)", &[], "(Vec #0)"),
+        ("Vec Nat", "push", "v.push n", &["(Vec #0)", "#0"], "(Vec #0)"),
+        ("Vec Nat", "size", "v.size", &["(Vec #0)"], "Nat"),
+        ("Vec Nat", "get?", "v.get? n", &["(Vec #0)", "Nat"], "(Option #0)"),
+        ("Vec Nat", "get", "if h : n < v.size then v[n] else 0", &["(Vec #0)", "Nat", "proof"], "#0"),
+        ("Vec Nat", "getD", "v.getD n n", &["(Vec #0)", "Nat", "#0"], "#0"),
+        ("Vec Nat", "set", "v.set n n", &["(Vec #0)", "Nat", "#0"], "(Vec #0)"),
+        ("Vec Nat", "toArray", "v.toArray", &["(Vec #0)"], "(Array #0)"),
+        // The type a fold accumulates is one more type parameter.
+        ("Vec Nat", "foldl", "v.foldl (· + ·) n", &["sort", "(#1 → #0 → #1)", "#1", "(Vec #0)"], "#1"),
+        ("Vec Nat", "map", "v.map (· + n)", &["(Vec #0)", "(#0 → #0)"], "(Vec #0)"),
+        ("Vec Nat", "find?", "v.find? (· == n)", &["(Vec #0)", "(#0 → Bool)"], "(Option #0)"),
+        ("VecDeque Bool", "getD", "d.getD n b", &["(VecDeque #0)", "Nat", "#0"], "#0"),
+        ("VecDeque Bool", "any", "d.any (· == b)", &["(VecDeque #0)", "(#0 → Bool)"], "Bool"),
+        ("VecDeque Bool", "front?", "d.front?", &["(VecDeque #0)"], "(Option #0)"),
+        ("HashMap Nat Nat", "getD", "m.getD n n", &["(HashMap #0 #1)", "#0", "#1"], "#1"),
+        ("HashMap Nat Nat", "contains", "m.contains n", &["(HashMap #0 #1)", "#0"], "Bool"),
+        ("HashMap Nat Nat", "size", "m.size", &["(HashMap #0 #1)"], "Nat"),
+        ("HashMap Nat Nat", "toArray", "m.toArray", &["(HashMap #0 #1)"], "(Array (Prod #0 #1))"),
+        ("HashMap Nat Nat", "values", "m.values", &["(HashMap #0 #1)"], "(Array #1)"),
+        (
+            "HashMap Nat Nat",
+            "fold",
+            "m.fold (fun a k x => a + k + x) n",
+            &["sort", "(#2 → #0 → #1 → #2)", "#2", "(HashMap #0 #1)"],
+            "#2",
+        ),
+        ("HashMap Nat Nat", "filter", "m.filter (fun k _ => k == n)", &["(HashMap #0 #1)", "(#0 → #1 → Bool)"], "(HashMap #0 #1)"),
+        ("HashSet Nat", "contains", "s.contains n", &["(HashSet #0)", "#0"], "Bool"),
+        ("HashSet Nat", "size", "s.size", &["(HashSet #0)"], "Nat"),
+        ("HashSet Nat", "all", "s.all (· == n)", &["(HashSet #0)", "(#0 → Bool)"], "Bool"),
+    ];
+    let mut snippet = head.to_owned();
+    for (i, (_, _, body, ..)) in cases.iter().enumerate() {
+        snippet += &format!(
+            "@[export k{i}] def k{i} (v : Vec Nat) (d : VecDeque Bool) (m : HashMap Nat Nat) (s : HashSet Nat) (n : Nat) (b : Bool) := {body}\n"
+        );
+    }
+    let result = lean_says(&snippet);
+    let stated = |key: &str, decl: &str| {
+        let stated = entry(&result, key, decl).get("stated")?;
+        let params = stated.get("params").and_then(Json::as_arr).unwrap().iter().map(reported).collect::<Vec<_>>();
+        Some((params, reported(stated.get("ret").unwrap())))
+    };
+    let expected = |params: &[&str], ret: &str| Some((params.iter().map(|p| p.to_string()).collect::<Vec<_>>(), ret.to_owned()));
+    for (ty, operation, _, params, ret) in cases {
+        assert_eq!(stated("bound", &format!("Inlean.Instances.«{ty}».{operation}")), expected(params, ret), "{operation} of {ty}");
+    }
+    // An operation written out by hand is one, and a function that the crate trusts is not.
+    assert_eq!(stated("bound", "byHand"), expected(&["(Vec #0)", "Nat"], "(Option #0)"));
+    assert_eq!(stated("bound", "crateSize"), None);
+    // Nor is an export. The key is absent, not empty, so what is reported is what it was before.
+    assert_eq!(stated("exports", "k"), None);
+    assert_eq!(stated("exports", "k0"), None);
+}
+
+/// A result of Lean's without the key `stated`, as earlier versions stored it.
+fn without_stated(json: &Json) -> Json {
+    match json {
+        Json::Obj(fields) => Json::Obj(fields.iter().filter(|(key, _)| key != "stated").map(|(key, v)| (key.clone(), without_stated(v))).collect()),
+        Json::Arr(items) => Json::Arr(items.iter().map(without_stated).collect()),
+        other => other.clone(),
+    }
+}
+
+/// A result stored by an earlier version is read as it was then: the operations have the crate's
+/// types throughout, which is the same code where the crate names none.
+#[test]
+fn a_result_without_the_stated_signature() {
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec Nat\ninstantiate Vec String\n\
+                   @[export push] def push (v : Vec Nat) (n : Nat) : Vec Nat := v.push n\n\
+                   @[export count] def count (v : Vec String) : Nat := v.size";
+    let result = lean_says(snippet);
+    let old = without_stated(&result);
+    assert_ne!(result, old);
+    let generated = |json: &Json, types: &[(&str, &str)]| {
+        let mut module = Module::from_json(json).unwrap();
+        module.primitives = pairs(types);
+        emit(&module, "m", RT).unwrap_or_else(|e| panic!("{e:#?}"))
+    };
+    assert_eq!(generated(&result, &[]), generated(&old, &[]));
+    let types = [("Nat", "crate::P")];
+    let (new, old) = (generated(&result, &types), generated(&old, &types));
+    let theirs = "::inlean_runtime::codec::Via<::inlean_runtime::codec::Nat, crate::P> as ::inlean_runtime::Codec>::into_lean(result)";
+    let own = "<::inlean_runtime::codec::Nat as ::inlean_runtime::Codec>::into_lean(result)";
+    let size = "Inlean.Instances.«Vec String».size";
+    assert!(shim(&old, size).contains(theirs), "{old}");
+    assert!(shim(&new, size).contains(own), "{new}");
+    // An element is of the crate's type in both, and so is what an export takes and returns.
+    let push = "Inlean.Instances.«Vec Nat».push";
+    assert_eq!(shim(&old, push), shim(&new, push));
+    assert!(shim(&new, push).contains("::inlean_runtime::codec::Via<::inlean_runtime::codec::Nat, crate::P>"), "{new}");
+    let exports = |code: &str| code[code.find("pub fn push(").unwrap()..].to_owned();
+    assert_eq!(exports(&old), exports(&new));
+}
+
+/// A declaration written by hand may leave parameters to the function of the library. Lean's code for
+/// it has them all the same, and `stated` has the type of each: with one left, two, and all of them,
+/// and for a fold, whose type parameter comes before. So an index is inlean's `Nat` here too, where
+/// the crate has a type of its own for the elements.
+#[test]
+fn an_operation_by_hand_that_leaves_parameters_to_the_library() {
+    let snippet = "import Inlean\nopen Inlean\n\
+                   @[extern \"Inlean.Vec.Model.get?\"] def nth (v : @& Vec Nat) : (@& Nat) → Option Nat := Inlean.Vec.Model.get? v\n\
+                   @[extern \"Inlean.Vec.Model.getD\"] def nthD (v : @& Vec Nat) : (@& Nat) → (@& Nat) → Nat := Inlean.Vec.Model.getD v\n\
+                   @[extern \"Inlean.Vec.Model.set\"] def put : Vec Nat → (@& Nat) → Nat → Vec Nat := Inlean.Vec.Model.set\n\
+                   @[extern \"Inlean.Vec.Model.foldl\"] def over {β : Type} (f : @& (β → Nat → β)) : β → (@& Vec Nat) → β :=\n  \
+                   Inlean.Vec.Model.foldl f\n\
+                   @[export k_nth] def kNth (v : Vec Nat) (i : Nat) : Option Nat := nth v i\n\
+                   @[export k_nth_d] def kNthD (v : Vec Nat) (i n : Nat) : Nat := nthD v i n\n\
+                   @[export k_put] def kPut (v : Vec Nat) (i n : Nat) : Vec Nat := put v i n\n\
+                   @[export k_over] def kOver (v : Vec Nat) (n : Nat) : Nat := over (fun a x => a * 2 + x) n v";
+    let result = lean_says(snippet);
+    let cases: [(&str, &[&str], &str); 4] = [
+        ("nth", &["(Vec #0)", "Nat"], "(Option #0)"),
+        ("nthD", &["(Vec #0)", "Nat", "#0"], "#0"),
+        ("put", &["(Vec #0)", "Nat", "#0"], "(Vec #0)"),
+        ("over", &["sort", "(#1 → #0 → #1)", "#1", "(Vec #0)"], "#1"),
+    ];
+    for (decl, params, ret) in cases {
+        let bound = entry(&result, "bound", decl);
+        let stated = bound.get("stated").unwrap_or_else(|| panic!("{decl} has no stated signature"));
+        let list = |of: &Json| of.get("params").and_then(Json::as_arr).unwrap().to_vec();
+        assert_eq!(list(stated).iter().map(reported).collect::<Vec<_>>(), params, "{decl}");
+        assert_eq!(reported(stated.get("ret").unwrap()), ret, "{decl}");
+        assert_eq!(list(bound).len(), params.len(), "{decl}: one type for each parameter of Lean's code");
+    }
+    let generated = code(snippet, &Options { types: pairs(&[("Nat", "crate::P")]), ..Options::default() });
+    let rust = "use ::inlean_runtime::{Nat, Primitive};\n\
+                #[derive(Clone, Debug, PartialEq)]\npub struct Big(pub Nat);\npub struct P;\n\
+                impl Primitive for P { type Lean = Nat; type Rust = Big; fn to_lean(x: &Big) -> Nat { x.0.clone() } fn from_lean(x: Nat) -> Big { Big(x) } }\n";
+    support::run(
+        &format!("{rust}{generated}"),
+        r#"
+        let big = |limbs: &[u64]| Big(Nat::from_limbs(limbs));
+        let round = || {
+            let v = vec![big(&[1]), big(&[0, 0, 7]), big(&[3])];
+            assert_eq!(k_nth(&v, big(&[1])), Some(big(&[0, 0, 7])));
+            // 2^64 + 1, whose low limb is a place that exists.
+            assert_eq!(k_nth(&v, big(&[1, 1])), None);
+            assert_eq!(k_nth_d(&v, big(&[1]), big(&[9])), big(&[0, 0, 7]));
+            assert_eq!(k_nth_d(&v, big(&[1, 1]), big(&[9, 9])), big(&[9, 9]));
+            assert_eq!(k_put(&v, big(&[2]), big(&[0, 5])), vec![big(&[1]), big(&[0, 0, 7]), big(&[0, 5])]);
+            assert_eq!(k_put(v.clone(), big(&[2, 1]), big(&[0, 5])), v);
+            assert_eq!(k_over(&v[..1], big(&[0, 1])), big(&[1, 2]));
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}
+
+/// A trusted function of the crate has the crate's types throughout, in what it takes, returns and
+/// gives to a Lean function, beside operations of the library that have inlean's.
+#[test]
+fn a_trusted_function_has_the_types_of_the_crate() {
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec Nat\n\
+                   @[extern \"add\"] def add (v : @& Vec Nat) (n : Nat) (k : @& Nat) : Nat := v.items.size + n + k\n\
+                   @[extern \"pick\"] def pick (p : Nat → Bool) (n : Nat) : Option Nat := if p n then some n else none\n\
+                   @[export total] def total (v : Vec Nat) (n : Nat) : Nat := add v n v.size + (pick (· > 5) n).getD (v.getD 0 n)";
+    let options = Options {
+        types: pairs(&[("Nat", "crate::P"), ("Bool", "crate::Q")]),
+        trusted: pairs(&[("add", "crate::add"), ("pick", "crate::pick")]),
+        ..Options::default()
+    };
+    let generated = code(snippet, &options);
+    assert!(shim(&generated, "pick").contains("|p0: &<crate::P as ::inlean_runtime::Primitive>::Rust| -> <crate::Q as ::inlean_runtime::Primitive>::Rust {"), "{generated}");
+    let rust = "use ::inlean_runtime::{Nat, Primitive};\n\
+                #[derive(Clone, Debug, PartialEq)]\npub struct Big(pub Nat);\npub struct P;\n\
+                impl Primitive for P { type Lean = Nat; type Rust = Big; fn to_lean(x: &Big) -> Nat { x.0.clone() } fn from_lean(x: Nat) -> Big { Big(x) } }\n\
+                #[derive(Clone, Debug, PartialEq)]\npub struct Flag(pub bool);\npub struct Q;\n\
+                impl Primitive for Q { type Lean = bool; type Rust = Flag; fn to_lean(x: &Flag) -> bool { x.0 } fn from_lean(x: bool) -> Flag { Flag(x) } }\n\
+                fn small(n: &Big) -> u64 { u64::try_from(&n.0).unwrap() }\n\
+                pub fn add(v: &Vec<Big>, n: Big, k: &Big) -> Big { Big(Nat::from(v.len() as u64 + small(&n) + small(k))) }\n\
+                pub fn pick(p: impl Fn(&Big) -> Flag, n: Big) -> Option<Big> { p(&n).0.then_some(n) }\n";
+    support::run(
+        &format!("{rust}{generated}"),
+        r#"
+        let big = |n: u64| Big(Nat::from(n));
+        let round = || {
+            assert_eq!(total(vec![big(100), big(1)], big(7)), big(2 + 7 + 2 + 7));
+            assert_eq!(total(&vec![big(100)], &big(3)), big(1 + 3 + 1 + 100));
         };
         round();
         let live = ::inlean_runtime::live_objects();

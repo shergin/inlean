@@ -1429,6 +1429,22 @@ structure, so it may not hold a float, a map, a type the crate names in `Cargo.t
 collection of the library, for which Lean has no equality. `held_problem` reports it for every
 signature, of an export or of a bound declaration, that mentions the collection.
 
+**The operation's own types.** With a type of the crate's own named for `Nat`, a `Vec Nat` is a
+`Vec` of the crate's type, and `Vec.size` still returns an `inlean::Nat`: the functions of
+`collections.rs` are generic in the elements only, and name inlean's Rust types for the rest. The
+signature of the declaration does not say which `Nat` is which. For `getD` of a `Vec Nat` it is
+`(Vec Nat, Nat, Nat) → Nat`, where the first `Nat` alone is an index. So the driver reports a second
+signature beside `model`, under `stated` (`statedJson`): the types that the model function's own
+type gives to the parameters of the declaration and to the result, where the types the function is
+used at are still its type parameters. For `getD` that is `(Vec #0, Nat, #0) → #0`. A declaration
+that leaves parameters to the function has the types of those too, after the types of its own. The
+generator maps the declaration's types and follows the stated ones beside them (`Context::stated` in
+`boundary.rs`). A type that is written out there gets inlean's Rust type and codec, whatever the
+crate named for the Lean type; at a type parameter the type is mapped as anywhere else, so an
+element has the crate's type, at any depth. This holds in the type of a function that an operation
+takes as well: a test over a `Vec Nat` is given the crate's number and returns a `bool`. A trusted
+function of the crate has no stated signature, and has the crate's types throughout.
+
 **Elements.** The models say that what is read out of a collection is what was put in:
 `(v.push x).back? = some x`. The collection holds the Rust value of `x`, made by `from_lean`, and
 the read gives Lean the `to_lean` of it. So the equation is true of the program exactly if Lean →
@@ -1536,7 +1552,13 @@ every committed result. The name of a committed result does not include the libr
 A change to a model, or to the name of a model function, changes what a committed result was
 checked against, so it needs a new format version as well. The `held` list that `as Arc` adds
 made the format version 5. The description of function types and type parameters in a
-signature made it version 6.
+signature made it version 6. The `stated` signature of an operation did not make a new version: the
+key is written only for an operation of the library, and a result without it is read as it was
+before, with the crate's types throughout an operation's signature. That is the same code where the
+crate names no type that an operation has of its own, and an error of rustc's where it does. So a
+crate with committed results keeps building, and `INLEAN_VENDOR=1` writes them with the key.
+`INLEAN_VENDOR=check` reports the older results of blocks that use the collections, since they differ
+from what Lean says now.
 
 ### Maps
 
@@ -1810,16 +1832,11 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   `&Vec<(T0, u32)>`. Nothing over a type parameter is lent.
 - No `BTreeMap` or `BTreeSet`. Their order is defined, so the model is simple, but the order of
   keys in Rust has to be the order in Lean, which needs its own rule for keys.
-- An operation of a collection whose signature has a type of its own that the crate names under
-  `types` does not compile. The shim gives the Rust function the crate's type for every type in the
-  signature, the elements and the rest alike, and the functions of the runtime's `collections` module
-  are generic in the elements only: an index and a size are `inlean::Nat` there. With `Nat` named,
-  whatever the elements are, that is `size` (and `isEmpty`, which is Lean code over it) of all four
-  collections, `get?` and `getD` of `Vec` and `VecDeque`, and `v[i]`, `set` and `truncate` of `Vec`.
-  With `Bool` named it is the operations that return a `Bool` or take a test (`contains`, `any`,
-  `all`, `filter`, `find?`), and with `Option String`, `Array String` or `String × String` named,
-  over elements of `String`, those whose signature has that type. No operation has an `Int` or a
-  `BitVec` of its own. The error is rustc's, "mismatched types" at the macro.
+- A declaration of a collection's operation written by hand has to lend, with `@&`, the parameters
+  that the one `instantiate` writes lends, such as the collection and the index of `get?`. The
+  function before an operation passes a parameter by value or by reference as the declaration says,
+  and the runtime's function takes a collection or an index in one of the two ways only. With
+  another choice the error is rustc's, "mismatched types" at the macro.
 - The hasher is the standard one: `HashMap<K, V, S>` with another `S` is another type.
 - `instantiate` is written by hand, once per collection and element types. The driver could
   say which lines are missing where a type appears in an exported signature; a macro cannot
@@ -2040,6 +2057,16 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   the same order in all of them. With `extend` the order differed in 164, with `reserve` first in all,
   with `shrink_to_fit` first in 511, with `entry(k).or_insert(0)` or with `get_mut` where the key was
   there in 2, and with `collect` in all.
+- The model function's type tells an operation's own types from those of its elements. For the
+  `getD` that `instantiate Vec Nat` writes, the declaration's type is `(Vec Nat, Nat, Nat) → Nat`, and
+  that of `Vec.Model.getD` gives its parameters `(Vec #0, Nat, #0) → #0`; for the fold of a `HashMap
+  Nat Nat` it gives the function `#2 → #0 → #1 → #2`, `#2` being what is accumulated. What the driver
+  prints for the blocks of `tests/*/lean` that use no collection is byte for byte what it printed
+  before the key `stated`, and for the others it differs in that key alone.
+- Before it, with a type of the crate's named for `Nat`, `Bool`, `Option String`, `Array String` or
+  `String × String`, the operations whose signature has that type of their own failed in rustc, over
+  elements of any type for the first two. `Int`, `BitVec 64`, `BitVec 256` and `String` broke none, as
+  no operation has one of its own.
 - A struct in a private module with private fields, exported again with `pub use`, cannot be built,
   changed or copied with struct-update syntax by the module around it: E0451 and E0616. `use
   super::*;` inside gives the other generated types, the private imports of the module around it,

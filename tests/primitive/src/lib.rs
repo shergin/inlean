@@ -165,6 +165,22 @@ pub mod lean {
     inlean::lean_file!("lean/primitive.lean");
 }
 
+/// The sum of the size of `v` and two numbers: a function that the crate trusts, which takes and
+/// returns the crate's type for `Nat`.
+pub fn add_sizes(v: &[U256], n: Big, k: &Big) -> Big {
+    let mut limbs = n.0;
+    for mut carry in [v.len() as u64].into_iter().chain(k.limbs().first().copied()) {
+        for limb in &mut limbs {
+            let (sum, over) = limb.overflowing_add(carry);
+            (*limb, carry) = (sum, over as u64);
+        }
+        if carry != 0 {
+            limbs.push(carry);
+        }
+    }
+    Big(limbs)
+}
+
 /// Collections of `import Inlean` over the crate's types.
 pub mod collections {
     inlean::lean_file!("lean/collections.lean");

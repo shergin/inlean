@@ -310,6 +310,11 @@ fn shim_name(module_name: &str, decl: &Decl) -> String {
 /// reference, and where the Lean object holds the Rust value that reference points into it.
 fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &str, runtime: &str) -> Result<String, String> {
     let bound = module.bound.iter().find(|b| b.sym == decl.sym).ok_or("is bound to a Rust function, but Lean did not report its signature")?;
+    // An operation of the library has types of its own, such as the `Nat` of a size, which the
+    // runtime's function takes and returns as inlean's Rust types. Only the elements are of the
+    // Rust types the crate chose. A function of the crate has the crate's types throughout.
+    let stated = bound.stated.as_ref().filter(|(params, _)| trust == Trust::Library && params.len() == bound.params.len());
+    let stated_param = |i: usize| stated.map(|(params, _)| &params[i]);
     if bound.params.len() != decl.params.len() {
         return Err("does not take its arguments the way its type says; write every argument before the colon".to_owned());
     }
@@ -342,7 +347,7 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
                     param.name, param.pp
                 ));
             };
-            let closure = callback(module, param, takes, gives, i, module_name, runtime)?;
+            let closure = callback(module, param, takes, gives, stated_param(i), i, module_name, runtime)?;
             // What the Lean function is given goes into Lean, and what it makes of it can be
             // part of a closed term, whose value Lean keeps for every thread, as much as what
             // the Rust function returns can. So the Rust values it holds must be `Sync` too.
@@ -363,7 +368,7 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
         if let Some(problem) = boundary::held_problem(&param.ty, module, Signature::Bound) {
             return Err(format!("takes `{} : {}`, but {problem}", param.name, param.pp));
         }
-        let surface = surface(&param.ty, runtime, module, module_name, Signature::Bound).ok_or_else(|| {
+        let surface = boundary::surface_as(&param.ty, stated_param(i), runtime, module, module_name, Signature::Bound).ok_or_else(|| {
             format!(
                 "takes `{} : {}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})",
                 param.name, param.pp
@@ -406,7 +411,8 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
             bound.ret_pp
         ));
     }
-    let result = surface(&bound.ret, runtime, module, module_name, Signature::Bound).ok_or_else(|| {
+    let stated_ret = stated.map(|(_, ret)| ret);
+    let result = boundary::surface_as(&bound.ret, stated_ret, runtime, module, module_name, Signature::Bound).ok_or_else(|| {
         format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", bound.ret_pp)
     })?;
     if result.ir != decl.ret {
@@ -482,12 +488,19 @@ fn callback(
     param: &ExportParam,
     takes: &[LeanTy],
     gives: &LeanTy,
+    stated: Option<&LeanTy>,
     index: usize,
     module_name: &str,
     runtime: &str,
 ) -> Result<String, String> {
     let problem = |what: &str, reason: String| format!("takes `{} : {}`, a function {what} {reason}", param.name, param.pp);
     let cannot_cross = || format!("a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})");
+    // For a function that an operation of the library takes: its type as the library states it,
+    // which says what in it is the operation's own, such as the `Bool` a test returns.
+    let (stated_takes, stated_gives) = match stated {
+        Some(LeanTy::Fun(Some((params, ret)))) if params.len() == takes.len() => (Some(params), Some(&**ret)),
+        _ => (None, None),
+    };
     let mut parameters = Vec::new();
     let mut arguments = Vec::new();
     for (j, ty) in takes.iter().enumerate() {
@@ -499,7 +512,9 @@ fn callback(
             let reason = format!("Rust cannot give a Lean function a value that is or holds {what}");
             return Err(problem("whose argument cannot cross:", reason));
         }
-        let surface = surface(ty, runtime, module, module_name, Signature::Bound).ok_or_else(|| problem("over", cannot_cross()))?;
+        let stated = stated_takes.map(|params| &params[j]);
+        let surface = boundary::surface_as(ty, stated, runtime, module, module_name, Signature::Bound)
+            .ok_or_else(|| problem("over", cannot_cross()))?;
         let codec = &surface.codec;
         match ty {
             LeanTy::Param(_) => {
@@ -515,7 +530,8 @@ fn callback(
     if let Some(reason) = boundary::held_problem(gives, module, Signature::Bound) {
         return Err(problem("whose result cannot cross:", reason));
     }
-    let result = surface(gives, runtime, module, module_name, Signature::Bound).ok_or_else(|| problem("that returns", cannot_cross()))?;
+    let result = boundary::surface_as(gives, stated_gives, runtime, module, module_name, Signature::Bound)
+        .ok_or_else(|| problem("that returns", cannot_cross()))?;
     let codec = &result.codec;
     Ok(format!(
         "|{}| -> {} {{ <{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::take(f{index}.call(&[{}]))) }}",

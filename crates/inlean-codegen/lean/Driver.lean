@@ -200,7 +200,46 @@ def withSignature (d : IR.Decl) (k : Array Expr → Expr → MetaM α) : MetaM �
   if d.params.isEmpty then k #[] info.type
   else forallBoundedTelescope info.type (some d.params.size) (whnfType := true) k
 
+/--
+The signature of the declaration `n` as the model function `model` states it: for each parameter
+of `n`, and for its result, the type that the function's own type gives it, in which the types
+the function is used at are still its type parameters, each named by its place among them. That
+tells the types that are the operation's own, such as the `Nat` that `size` returns, from the
+types of the elements, which the Rust collection holds as the Rust values the crate chose.
+
+`n` is the function applied to the parameters of `n` in order, which is what makes it an
+operation of the library, so the type of a parameter of `n` is that of the parameter of the
+function that it is given for. A declaration may give the function fewer values than it takes
+and leave the rest to it: Lean's code for `n` has `count` parameters all the same, and the ones
+left over are the function's next ones, in order.
+-/
+def statedJson (n model : Name) (count : Nat) : MetaM (Option Json) := do
+  let some value := (← getConstInfo n).value? | return none
+  let rec body (e : Expr) (arity : Nat) : Expr × Nat :=
+    match e with
+    | .lam _ _ b _ => body b (arity + 1)
+    | e => (e, arity)
+  let (applied, arity) := body value 0
+  let args := applied.getAppArgs
+  if count < arity then return none
+  let left := count - arity
+  forallBoundedTelescope (← getConstInfo model).type (some (args.size + left)) fun xs ret => do
+    if xs.size != args.size + left || (← whnfR ret).isForall then return none
+    let generic ← xs.filterM fun x => do return (← whnf (← inferType x)).isSort
+    let mut params := Array.replicate count Json.null
+    for a in args, x in xs do
+      if let .bvar i := a then
+        params := params.set! (arity - 1 - i) (← typeJson (← inferType x) generic)
+    for k in [0:left] do
+      params := params.set! (arity + k) (← typeJson (← inferType xs[args.size + k]!) generic)
+    return some (Json.mkObj [("params", Json.arr params), ("ret", ← typeJson ret generic)])
+
 def exportJson (d : IR.Decl) (exportName : Name) (model : Option Name := none) : MetaM Json := do
+  -- Only for an operation of the library, so that what is reported of any other declaration is
+  -- what it was before.
+  let stated ← match model with
+    | some m => statedJson d.name m d.params.size
+    | none => pure none
   withSignature d fun xs ret => do
     -- The parameters that are types: the declaration is generic in them, and another
     -- parameter's type names one by its place among them.
@@ -217,7 +256,7 @@ def exportJson (d : IR.Decl) (exportName : Name) (model : Option Name := none) :
     let (pos, endPos) := match range with
       | some r => (r.pos, r.endPos)
       | none => (⟨0, 0⟩, ⟨0, 0⟩)
-    return Json.mkObj [
+    return Json.mkObj <| [
       ("line", num pos.line), ("col", num pos.column),
       ("endLine", num endPos.line), ("endCol", num endPos.column),
       ("decl", Json.str d.name.toString),
@@ -227,7 +266,7 @@ def exportJson (d : IR.Decl) (exportName : Name) (model : Option Name := none) :
       ("ret", ← typeJson ret generic),
       ("retPp", Json.str (toString (← ppExpr ret))),
       ("model", match model with | some m => Json.str m.toString | none => Json.null),
-      ("doc", Json.str doc)]
+      ("doc", Json.str doc)] ++ (match stated with | some s => [("stated", s)] | none => [])
 
 /--
 The inductive types of the snippet that occur in `ty`, added to `acc`, with the types their

@@ -220,6 +220,13 @@ pub struct Export {
     /// For a declaration bound to foreign code: the function of inlean's library that Lean
     /// found it to be, by name. Such a declaration is an operation of a collection.
     pub model: Option<String>,
+    /// For an operation of a collection: the types of its parameters and of its result as the
+    /// function of the library states them, where the types it is used at are still its type
+    /// parameters. A type that is written out there, such as the `Nat` of a size, is the
+    /// operation's own, and a type parameter is the place of an element. A result that an
+    /// earlier version stored has none, and is read as it was then: with the crate's types
+    /// throughout.
+    pub stated: Option<(Vec<LeanTy>, LeanTy)>,
     /// Where the declaration's name is in the snippet: 1-based line and 0-based column of its
     /// start and end. Line 0 when Lean has no position for it.
     pub range: ((u32, u32), (u32, u32)),
@@ -617,6 +624,13 @@ fn parse_export(json: &Json) -> Result<Export, String> {
         ret_pp: string(field(json, "retPp")?)?,
         doc: string(field(json, "doc")?)?,
         model: json.get("model").and_then(Json::as_str).map(str::to_owned),
+        stated: match json.get("stated") {
+            Some(stated) => {
+                let params = arr(field(stated, "params")?)?.iter().map(parse_lean_ty).collect::<Result<_, String>>()?;
+                Some((params, parse_lean_ty(field(stated, "ret")?)?))
+            }
+            None => None,
+        },
         range: {
             let at = |key: &str| json.get(key).and_then(Json::as_u32).unwrap_or(0);
             ((at("line"), at("col")), (at("endLine"), at("endCol")))

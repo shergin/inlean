@@ -55,10 +55,23 @@ theorem square_get (m : HashMap String Nat) (k : String) (n : Nat) (h : m.get? k
   simp at h
   simp [square, h]
 
-/-- Each element is given to a Lean function: the largest, and the elements equal to it. -/
-@[export coll_largest] def largest (v : Vec (BitVec 256)) : BitVec 256 × Vec (BitVec 256) :=
+/-- Each element is given to a Lean function: the largest, and how many are equal to it. -/
+@[export coll_largest] def largest (v : Vec (BitVec 256)) : BitVec 256 × Nat :=
   let x := v.foldl (fun a x => if a < x then x else a) 0
-  (x, v.filter (· == x))
+  (x, (v.filter (· == x)).size)
+
+/-! A `Nat` that is an operation's own, an index or a size, beside elements of the crate's types.
+`addSizes` is a function that the crate trusts, which has the crate's `Nat` throughout. -/
+
+@[extern "add_sizes"] def addSizes (v : @& Vec (BitVec 256)) (n : Nat) (k : @& Nat) : Nat := v.items.size + n + k
+
+@[export coll_at] def at' (v : Vec (BitVec 256)) (i : Nat) : Option (BitVec 256) × BitVec 256 :=
+  (v.get? i, v.getD i 7)
+@[export coll_replaced] def replaced (d : VecDeque Nat) (i : Nat) : Nat × Bool := (d.getD i (i * i), d.isEmpty)
+@[export coll_added] def added (v : Vec (BitVec 256)) (m : HashMap String Nat) (n : Nat) : Nat := addSizes v n m.size
+
+theorem added_eq (v : Vec (BitVec 256)) (m : HashMap String Nat) (n : Nat) : added v m n = v.size + n + m.size := by
+  simp [added, addSizes]
 
 /-! `BitVec 128`, whose Rust type has only the numbers below `2 ^ 64`. -/
 

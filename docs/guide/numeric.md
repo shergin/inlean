@@ -89,12 +89,11 @@ in. The crate has no `unsafe` code.
 
 ## In collections
 
-With `"Nat"` named, some operations of the collections of `import Inlean` do not compile, whatever
-the elements are: `size` and `isEmpty`, `get?` and `getD` of a `Vec` and a `VecDeque`, and `v[i]`,
-`set` and `truncate` of a `Vec`. They take or return a `Nat` of their own, which inlean's functions
-have as an `inlean::Nat` and the crate as a `BigUint`, and rustc reports "mismatched types" at the
-macro. The other operations work, and `v.toArray.size` is the size. `"Int"` and a `BitVec` named
-there break no operation.
+A collection of `import Inlean` holds the library's type where its elements are or hold a `Nat`, an
+`Int` or a `BitVec`: with `"Nat"` named, a `Vec Nat` is a `Vec<BigUint>`. The types that an
+operation has of its own, such as a size or an index, are inlean's (see
+[Elements](collections.md#elements)). In an exported function a size is a `Nat` like any other, and
+is returned as a `BigUint`.
 
 A type that the crate names cannot be a key of a map or an element of a set of `import Inlean` (see
 [Keys](collections.md#keys)). So with `"Nat"` named, a `HashMap Nat String` fails the build.

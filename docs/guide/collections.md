@@ -325,6 +325,11 @@ put in, so an element has a type whose conversions give back the same Lean value
   conversions must keep to](primitive-types.md#what-the-conversions-must-keep-to), which nothing
   checks. The markers of [`inlean-numeric`](numeric.md) do.
 
+The crate's type stands for the elements. The types that an operation has of its own are inlean's: the
+`Nat` of a size or an index, the `Bool` of a test, and the `Option`, the `Array` or the pairs that
+hold what is read. So in a crate that names a type for `Nat`, `v.size` and `v.get? i` work on every
+`Vec`, and a `Vec Nat` holds the crate's numbers.
+
 A `Std.HashMap` can be a parameter or the result of an exported function whose block uses
 collections: it crosses once there, and is not read back.
 
@@ -368,11 +373,16 @@ Each of these is a build error:
 
 - A declaration of the block marked `@[extern "Inlean.Vec.Model.size"]`, or with the name of
   another function of the library, whose body is not exactly that function applied to its
-  own parameters in order: "`fakeSize` is bound to `Inlean.Vec.Model.size` of inlean's library,
-  but it is not that function applied to its own parameters in order, so the Rust function
-  would not compute what `fakeSize` says; `instantiate` writes the operations of a collection".
-  Otherwise a block could have inlean's Rust function run under a model of its own choosing. A
-  declaration written by hand that is exactly the model function is accepted.
+  own parameters in order: "`fakeSize` is bound to `Inlean.Vec.Model.size` of inlean's
+  library, but it is not that function applied to its own parameters in order, so the Rust
+  function would not compute what `fakeSize` says; `instantiate` writes the operations of a
+  collection". Otherwise a block could have inlean's Rust function run under a model of its
+  own choosing. A declaration written by hand that is exactly the model function is accepted
+  if it also lends the parameters, with `@&`, that the one `instantiate` writes for the
+  operation lends. For `get?` those are the collection and the index: `@[extern
+  "Inlean.Vec.Model.get?"] def nth (v : @& Vec String) (i : @& Nat) : Option String :=
+  Inlean.Vec.Model.get? v i`. With `(i : Nat)` rustc reports "mismatched types" at the
+  macro.
 - Such a declaration of a fold at a fixed type to accumulate, such as `Nat`: "`k` reaches
   `sumLen`, which is `Inlean.Vec.Model.foldl` of inlean's library with the type it accumulates
   fixed; the Rust function is generic in that type, so the declaration takes it as a parameter
@@ -399,14 +409,6 @@ Each of these is a build error:
 - The hasher is the standard one. A `HashMap<K, V, S>` with another `S` is another type and
   does not cross.
 - Each collection is instantiated by hand for each set of element types it is used at.
-- In a crate that names a type of its own for `Nat` under `[package.metadata.inlean.types]`, the
-  operations that take or return a `Nat` of their own do not compile, whatever the elements are:
-  `size` and `isEmpty` of all four collections, `get?` and `getD` of a `Vec` and a `VecDeque`, and
-  `v[i]`, `set` and `truncate` of a `Vec`. The error is rustc's, "mismatched types" at the macro.
-  The other operations work, on elements that are or hold a `Nat` too, and `v.toArray.size` is the
-  size. `Int` and `BitVec` named there break no operation. `Bool`, and an `Option`, an `Array` or a
-  pair named there as a whole, such as `Option String`, break the operations that return or take
-  exactly that type.
 
 ## What is trusted
 

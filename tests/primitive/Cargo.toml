@@ -15,5 +15,8 @@ publish = false
 "Tag" = "crate::TagPrimitive"
 "Ticket" = "crate::TicketPrimitive"
 
+[package.metadata.inlean.trusted]
+"addSizes" = "crate::add_sizes"
+
 [dependencies]
 inlean = { path = "../../crates/inlean" }

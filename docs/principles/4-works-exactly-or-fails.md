@@ -37,6 +37,10 @@ its definition, and for `Sync` the names of the trait and the function in the no
 is required. An error at the Lean declaration would be better, and needs generated code that
 carries the declaration's position.
 
+A fourth is rustc's too: a declaration of an operation of a collection written by hand that does not
+lend the parameters that the one `instantiate` writes lends. The generator passes a parameter as the
+declaration says, and does not know how the runtime's function takes it.
+
 ## Held by
 
 `tests/e2e/tests/ui.rs` and its expected outputs: each rejection, its wording and its
