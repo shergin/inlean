@@ -1,0 +1,5 @@
+error: `count` takes `_v : Inlean.Vec (Std.HashMap Nat String)`, but a `Vec` cannot hold a `Std.HashMap`, which is rebuilt from its entries each time it crosses and may come back as another Lean value: what is read out of it would not be what was put in
+ --> tests/ui/collection_of_maps.rs:6:9
+  |
+6 |     def count (_v : Inlean.Vec (Std.HashMap Nat String)) : Nat := 0
+  |         ^^^^^

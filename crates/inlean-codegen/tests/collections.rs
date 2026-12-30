@@ -2,8 +2,9 @@
 //! signatures of exports over them, the codec, the shims of their operations and the kept
 //! empty collection, that the generated code compiles and runs, and every rejection with its
 //! message: forged operations, code that looks inside a collection or calls a model function,
-//! missing and malformed instantiations, element and key types that cannot be held. The trust
-//! policy holds in a block with collections as in any other.
+//! missing and malformed instantiations, element and key types that cannot be held, the maps and
+//! sets of Lean's library among them. The trust policy holds in a block with collections as in any
+//! other.
 
 use inlean_codegen::{expand, Failure, Options};
 
@@ -848,4 +849,215 @@ fn a_set_of_pairs_and_a_map_have_shapes_apart() {
     }
     // Without the theorem the block is accepted: both tables work side by side.
     code(prefix, &Options::default());
+}
+
+// Elements that would not come back as they were: the maps and sets of Lean's library, which are
+// rebuilt from their entries on each crossing. What is read out of a collection is converted from
+// the Rust value it holds, so an element has to come back as the Lean value that went in.
+
+const REBUILT: &str = "import Inlean\nimport Std.Data.HashMap\nimport Std.Data.HashSet\nopen Inlean\n\
+                       structure Row where\n  entries : Std.HashMap Nat String\n  n : Nat\n\
+                       structure Wrap (α : Type) where\n  val : Array α\n  n : Nat\n";
+
+/// Why a collection `short` cannot hold the map or set `held`.
+fn cannot_hold(short: &str, held: &str) -> String {
+    format!(
+        "a `{short}` cannot hold a `{held}`, which is rebuilt from its entries each time it crosses and may come back as \
+         another Lean value: what is read out of it would not be what was put in"
+    )
+}
+
+/// Collections over a map or a set of Lean's library at any depth, each with the short name of
+/// the collection the message names, which is the outermost one, and what it cannot hold.
+const OVER_MAPS: &[(&str, &str, &str)] = &[
+    ("Vec (Std.HashMap Nat String)", "Vec", "Std.HashMap"),
+    ("Vec (Std.HashSet Nat)", "Vec", "Std.HashSet"),
+    ("VecDeque (Std.HashMap Nat String)", "VecDeque", "Std.HashMap"),
+    ("VecDeque (Std.HashSet Nat)", "VecDeque", "Std.HashSet"),
+    ("HashMap Nat (Std.HashMap Nat String)", "HashMap", "Std.HashMap"),
+    ("HashMap Nat (Std.HashSet Nat)", "HashMap", "Std.HashSet"),
+    ("Vec (Array (Std.HashMap Nat String))", "Vec", "Std.HashMap"),
+    ("Vec (Option (Std.HashSet Nat))", "Vec", "Std.HashSet"),
+    ("Vec (Nat × Std.HashMap Nat String)", "Vec", "Std.HashMap"),
+    ("Vec (Except String (List (Std.HashSet Nat)))", "Vec", "Std.HashSet"),
+    // In a structure of the block, and in one through its type argument.
+    ("Vec Row", "Vec", "Std.HashMap"),
+    ("HashMap Nat (Option Row)", "HashMap", "Std.HashMap"),
+    ("Vec (Wrap (Std.HashSet Nat))", "Vec", "Std.HashSet"),
+    // In a collection in a collection.
+    ("Vec (Vec (Std.HashMap Nat String))", "Vec", "Std.HashMap"),
+    ("VecDeque (HashMap Nat (Std.HashSet Nat))", "VecDeque", "Std.HashSet"),
+];
+
+/// Checks that some message for each export of `snippet` is what `expected` holds for it.
+fn each_rejected(snippet: &str, expected: &[(String, String)]) {
+    let messages = rejection(snippet, &Options::default());
+    for (start, end) in expected {
+        assert!(messages.iter().any(|(_, m)| m.starts_with(start) && m.ends_with(end)), "expected {start:?} … {end:?}\nin {messages:#?}");
+    }
+}
+
+/// The signature alone is enough: nothing here is instantiated or used.
+#[test]
+fn a_map_of_leans_library_as_an_element_in_a_signature() {
+    let (mut snippet, mut expected) = (REBUILT.to_owned(), Vec::new());
+    for (i, (ty, short, held)) in OVER_MAPS.iter().enumerate() {
+        snippet += &format!(
+            "@[export p{i}] def p{i} (v : {ty}) : Nat := 0\n@[export n{i}] def n{i} (v : Option ({ty})) : Nat := 0\n\
+             @[export r{i}] def r{i} (_n : Nat) : Option ({ty}) := none\n"
+        );
+        let reason = format!("`, but {}", cannot_hold(short, held));
+        for start in [format!("`p{i}` takes `v : Inlean."), format!("`n{i}` takes `v : Option (Inlean."), format!("`r{i}` returns `Option (Inlean.")] {
+            expected.push((start, reason.clone()));
+        }
+    }
+    each_rejected(&snippet, &expected);
+    rejected_exactly(
+        &format!("{REBUILT}@[export k] def k (v : Vec (Std.HashMap Nat String)) : Nat := 0"),
+        &Options::default(),
+        &format!("`k` takes `v : Inlean.Vec (Std.HashMap Nat String)`, but {}", cannot_hold("Vec", "Std.HashMap")),
+    );
+    // A collection in a field of a structure of the block.
+    rejected_exactly(
+        &format!("{REBUILT}structure Rows where\n  rows : Vec Row\n  n : Nat\n@[export k] def k (r : Rows) : Nat := r.n"),
+        &Options::default(),
+        &format!("`k` cannot be exported: the type `Rows` has a field `rows : Inlean.Vec Row`, but {}", cannot_hold("Vec", "Std.HashMap")),
+    );
+}
+
+/// The collection is in no signature: the export reaches an operation over it. Held in an `Arc`
+/// it is read out in the same way.
+#[test]
+fn a_map_of_leans_library_as_an_element_inside_a_block() {
+    for holder in ["", " as Arc"] {
+        let (mut snippet, mut expected) = (REBUILT.to_owned(), Vec::new());
+        for (i, (ty, short, held)) in OVER_MAPS.iter().enumerate() {
+            snippet += &format!("instantiate {ty}{holder}\n@[export k{i}] def k{i} (_n : Nat) : Nat := ({{}} : {ty}).size\n");
+            expected.push((
+                format!("`k{i}` reaches `Inlean.Instances.«{ty}».empty`, which returns `Inlean."),
+                format!("`, but {}", cannot_hold(short, held)),
+            ));
+        }
+        each_rejected(&snippet, &expected);
+    }
+    // The program that showed the bug: `same` is proved to be `true`, and was `false` for a map
+    // whose entries share a bucket.
+    let snippet = format!(
+        "{REBUILT}instantiate Vec (Std.HashMap Nat String)\n\
+         @[export direct] def direct (m : Std.HashMap Nat String) : List Nat := m.toList.map (·.1)\n\
+         @[export through_vec] def throughVec (m : Std.HashMap Nat String) : List Nat :=\n  \
+         match ((Vec.empty : Vec (Std.HashMap Nat String)).push m).back? with\n  \
+         | some back => back.toList.map (·.1)\n  | none => []\n\
+         @[export same] def same (m : Std.HashMap Nat String) : Bool := throughVec m == direct m\n\
+         theorem same_true (m : Std.HashMap Nat String) : same m = true := by simp [same, throughVec, direct]"
+    );
+    for export in ["throughVec", "same"] {
+        rejected_exactly(
+            &snippet,
+            &Options::default(),
+            &format!(
+                "`{export}` reaches `Inlean.Instances.«Vec (Std.HashMap Nat String)».empty`, which returns \
+                 `Inlean.Vec (Std.HashMap Nat String)`, but {}",
+                cannot_hold("Vec", "Std.HashMap")
+            ),
+        );
+    }
+}
+
+/// A Rust type of the crate's own for the map changes nothing: it is converted from the map that
+/// inlean rebuilds.
+#[test]
+fn a_map_of_leans_library_with_a_rust_type_of_the_crate() {
+    let options = Options { types: pairs(&[("Std.HashMap Nat String", "crate::Entries"), ("Row", "crate::RowPrimitive")]), ..Options::default() };
+    for ty in ["Vec (Std.HashMap Nat String)", "Vec Row"] {
+        rejected_with(&format!("{REBUILT}@[export k] def k (v : {ty}) : Nat := 0"), &options, &["`k` takes `v : ", &cannot_hold("Vec", "Std.HashMap")]);
+    }
+}
+
+/// What to write instead: the entries as an array, which cross as they are, or a map of `import
+/// Inlean`. A `Std.HashMap` in the signature of an export crosses once, and may stand beside a
+/// collection. A foreign type is held as the Rust value, whatever its model holds.
+#[test]
+fn collections_beside_the_maps_of_leans_library() {
+    let snippet = format!(
+        "{REBUILT}structure Index where\n  entries : Std.HashMap Nat String\n\
+         @[extern \"index_size\"] def Index.size (i : @& Index) : Nat := i.entries.size\n\
+         instantiate Vec (Array (Nat × String))\ninstantiate HashMap Nat String\n\
+         instantiate Vec (HashMap Nat String)\ninstantiate Vec Index\n\
+         @[export pushed] def pushed (m : Std.HashMap Nat String) : Bool :=\n  \
+         (((Vec.empty : Vec (Array (Nat × String))).push m.toArray).back?.map (·.map (·.1))) == some (m.toArray.map (·.1))\n\
+         theorem pushed_true (m : Std.HashMap Nat String) : pushed m = true := by simp [pushed]\n\
+         @[export of_std] def ofStd (m : Std.HashMap Nat String) : HashMap Nat String := HashMap.ofArray m.toArray\n\
+         @[export to_std] def toStd (v : Vec (HashMap Nat String)) : Std.HashMap Nat String :=\n  \
+         match v.back? with\n  | some m => Std.HashMap.ofList m.toArray.toList\n  | none => {{}}\n\
+         @[export set_of] def setOf (m : HashMap Nat String) : Std.HashSet Nat := Std.HashSet.ofList m.keys.toList\n\
+         @[export sizes] def sizes (v : Vec Index) : Nat := v.foldl (fun n i => n + i.size) 0"
+    );
+    let options =
+        Options { foreign: pairs(&[("Index", "crate::Index")]), trusted: pairs(&[("Index.size", "crate::Index::size")]), ..Options::default() };
+    let generated = code(&snippet, &options);
+    let rust = "#[derive(Clone)]\npub struct Index(pub ::std::collections::HashMap<u64, u64>);\n\
+                impl Index { pub fn size(&self) -> ::inlean_runtime::Nat { ::inlean_runtime::Nat::from(self.0.len() as u64) } }\n";
+    support::run(
+        &format!("{rust}{generated}"),
+        r#"
+        use ::inlean_runtime::Nat;
+        use std::collections::{HashMap, HashSet};
+        let map = || [0u32, 8, 16].into_iter().map(|k| (Nat::from(k), k.to_string())).collect::<HashMap<_, _>>();
+        let round = || {
+            for _ in 0..50 {
+                assert!(pushed(map()));
+            }
+            assert_eq!(of_std(&map()), map());
+            assert_eq!(to_std(vec![HashMap::new(), map()]), map());
+            assert_eq!(to_std(Vec::<HashMap<Nat, String>>::new()), HashMap::new());
+            assert_eq!(set_of(map()), map().into_keys().collect::<HashSet<_>>());
+            assert_eq!(sizes(vec![Index([(1, 2)].into_iter().collect()), Index(HashMap::new())]), Nat::from(1u8));
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}
+
+/// A type whose Rust type the crate chose can be an element: the crate states that its
+/// conversions undo each other. Here they do.
+#[test]
+fn an_element_of_a_type_of_the_crates_choice() {
+    let snippet = "import Inlean\nopen Inlean\nstructure Lot where\n  id : UInt64\n  size : BitVec 256\n\
+                   instantiate Vec (BitVec 256)\ninstantiate VecDeque Lot\ninstantiate HashMap String (BitVec 256)\n\
+                   @[export same] def same (v : Vec (BitVec 256)) (x : BitVec 256) : Bool := (v.push x).back? == some x\n\
+                   theorem same_true (v : Vec (BitVec 256)) (x : BitVec 256) : same v x = true := by simp [same]\n\
+                   @[export stored] def stored (m : HashMap String (BitVec 256)) (k : String) (x : BitVec 256) : Option (BitVec 256) :=\n  \
+                   (m.insert k (x + 1)).get? k\n\
+                   @[export largest] def largest (d : VecDeque Lot) : BitVec 256 :=\n  \
+                   d.foldl (fun x l => if x < l.size then l.size else x) 0";
+    let options = Options { types: pairs(&[("BitVec 256", "crate::Wide")]), ..Options::default() };
+    let generated = code(snippet, &options);
+    assert!(generated.contains("::inlean_runtime::Pass<::std::vec::Vec<<crate::Wide as ::inlean_runtime::Primitive>::Rust>>"), "{generated}");
+    let push = shim(&generated, "Inlean.Instances.«Vec (BitVec 256)».push");
+    assert!(push.contains("::inlean_runtime::codec::Via<"), "{push}");
+    let rust = "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct U256(pub u128, pub u128);\npub struct Wide;\n\
+                impl ::inlean_runtime::Primitive for Wide {\n    type Lean = [u64; 4];\n    type Rust = U256;\n    \
+                fn to_lean(x: &U256) -> [u64; 4] { [x.0 as u64, (x.0 >> 64) as u64, x.1 as u64, (x.1 >> 64) as u64] }\n    \
+                fn from_lean(l: [u64; 4]) -> U256 { U256(l[0] as u128 | (l[1] as u128) << 64, l[2] as u128 | (l[3] as u128) << 64) }\n}\n";
+    support::run(
+        &format!("{rust}{generated}"),
+        r#"
+        use std::collections::{HashMap, VecDeque};
+        let x = U256(u128::MAX, 1 << 100);
+        let round = || {
+            assert!(same(vec![U256(0, 0)], x) && same(Vec::<U256>::new(), &x));
+            assert_eq!(stored(HashMap::new(), "k", x), Some(U256(0, (1 << 100) + 1)));
+            let lots: VecDeque<Lot> = [Lot { id: 1, size: U256(7, 0) }, Lot { id: 2, size: x }].into_iter().collect();
+            assert_eq!(largest(&lots), x);
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
 }

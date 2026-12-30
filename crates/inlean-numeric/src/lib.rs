@@ -42,11 +42,13 @@
 //! number stays what inlean makes of it, and Lean's arithmetic runs inlean's own code: a
 //! library named here is never what Lean computes with.
 //!
-//! A proof about a Lean function covers every value of its Lean types, and says something
-//! about a Rust type only when the conversions are total and a value that goes to Lean and
-//! comes back is the same value. The markers of this crate keep to that: every `BigUint` is a
-//! `Nat` and the reverse, every `BigInt` is an `Int` and the reverse, and a `Uint` of `w` bits
-//! has exactly the values of a `BitVec w`. The crate has no `unsafe` code.
+//! [`inlean::Primitive`] asks that the two conversions undo each other. A proof about a Lean
+//! function covers every value of its Lean types, and says something about a Rust type only if
+//! every Rust value is one of them; and a collection of `import Inlean` gives Lean back the
+//! number it put in only if the way to Rust and back changes nothing. The markers of this crate
+//! convert exactly in both directions: every `BigUint` is a `Nat` and the reverse, every `BigInt`
+//! is an `Int` and the reverse, and a `Uint` of `w` bits has exactly the values of a `BitVec w`.
+//! The crate has no `unsafe` code.
 //!
 //! The types are for whole crates: with `"Nat"` named, every `Nat` of the crate's blocks is
 //! the library's type, and a parameter takes that type or a reference to it, not a machine

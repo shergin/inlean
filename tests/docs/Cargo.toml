@@ -27,6 +27,7 @@ publish = false
 "shout" = "crate::shout"
 "iterate" = "crate::iterate"
 "countWhere" = "crate::count_where"
+"insertAll" = "crate::insert_all"
 "Counter.zero" = "crate::Counter::zero"
 "Counter.incr" = "crate::Counter::incr"
 "Counter.value" = "crate::Counter::value"

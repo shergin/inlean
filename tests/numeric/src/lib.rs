@@ -5,3 +5,8 @@
 pub mod lean {
     inlean::lean_file!("lean/numeric.lean");
 }
+
+/// Collections of `import Inlean` over the libraries' types.
+pub mod collections {
+    inlean::lean_file!("lean/collections.lean");
+}

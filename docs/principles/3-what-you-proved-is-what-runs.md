@@ -73,11 +73,18 @@ to add a line. The right use is the one the building blocks above have: a functi
 behaviour is well understood and that is tested against its model.
 
 A crate's own conversions, written with `Primitive`, are its code as well, and nothing
-checks them either. They are a different thing: no conversion runs in place of Lean code.
-One decides which Lean value a Rust value is when it crosses, and whatever it decides is a
-value of the Lean type, so a function is called with an argument its proofs cover. A wrong
-conversion passes a value the caller did not mean to a function that is still what was
-proved.
+checks them either. At the call of an exported function one decides which Lean value an
+argument is. Whatever it decides is a value of the Lean type, so the function is called with
+an argument its proofs cover, and a wrong conversion passes a value the caller did not mean
+to a function that is still what was proved. Inside a collection of the `Inlean` module, and
+around a trusted function, a conversion stands in the middle of Lean's computation: a value
+goes to Rust and comes back, and Lean's code takes it for the value that left. A proof then
+rests on the conversions undoing each other, and on the value staying what it is while Rust
+holds it. The crate states both, when it names them in its `Cargo.toml`: a Lean value that
+Rust has no value for stops the program, and never comes back as another.
+
+inlean's own conversions are held to the same. One that may give back another Lean value has
+no place in the middle of a computation, and where it would stand there the build fails.
 
 ## Not this
 
@@ -107,8 +114,10 @@ functions and foreign types. The tests in `tests/collections/tests/` run each op
 collections of `import Inlean` against Rust's own collection and against Lean's,
 `crates/inlean-codegen/tests/collections.rs` holds every rejection around them, and
 `crates/inlean-runtime/tests/collections.rs` holds the properties of the standard library that the
-model of a hash map rests on. `tests/e2e/tests/sealing.rs` checks that Rust code cannot make or
-change a value that carries a proof.
+model of a hash map rests on. `tests/primitive/tests/collections.rs` and
+`tests/numeric/tests/collections.rs` read values of a crate's own types back out of a collection.
+`tests/e2e/tests/sealing.rs` checks that Rust code cannot make or change a value that carries a
+proof.
 
 ## Spelled today
 
@@ -135,18 +144,24 @@ every type, so it holds for the one the Rust caller chooses. A bound declaration
 function, which the Rust function calls through a closure that converts each argument and the
 result, and can be generic in a type: a value of that type is the Lean object, which the Rust
 function cannot look inside, keep past the call, or take as a value of another type parameter, since
-each type parameter is a Rust type of its own. What a crate trusts for itself is in its
-`Cargo.toml`: each entry under `[package.metadata.inlean.trusted]` names an `@[extern]` declaration
-and the Rust function that runs for it. An entry under `[package.metadata.inlean.foreign]` names a
-structure or inductive type of a block and the Rust type whose values stand for it; like an opaque
-type it adds no trust until a trusted function is bound to it. The generator refuses an `@[extern]`
-declaration that is not listed, a listed declaration that an export reaches and that is not
-`@[extern]`, and a Rust type for a type that compiled code builds or takes apart, which Lean's
-driver reports from the compiler's code before types are erased. Each export's documentation ends
-with a line `Trusted, not checked:` for every listed function it can reach. `bv_decide` and
-`native_decide` trust Lean's compiler, so they are rejected unless the using crate sets
-`trust-compiler = true` under `[package.metadata.inlean]` in its `Cargo.toml`, where a reviewer sees
-it.
+each type parameter is a Rust type of its own. A `Std.HashMap` or a `Std.HashSet` is rebuilt from
+its entries on each crossing and may come back as another Lean value, so the generator refuses one,
+at any depth, where Rust hands a value to Lean in the middle of a computation: as an element of a
+collection of the `Inlean` module, in what a bound declaration returns, and in what its Rust
+function gives to a Lean function. The conversions of a type the crate names under
+`[package.metadata.inlean.types]` are the crate's, and a theorem about a collection that holds one,
+or about a bound declaration over one, rests on their undoing each other. What a crate trusts for
+itself is in its `Cargo.toml`: each entry under `[package.metadata.inlean.trusted]` names an
+`@[extern]` declaration and the Rust function that runs for it. An entry under
+`[package.metadata.inlean.foreign]` names a structure or inductive type of a block and the Rust type
+whose values stand for it; like an opaque type it adds no trust until a trusted function is bound to
+it. The generator refuses an `@[extern]` declaration that is not listed, a listed declaration that
+an export reaches and that is not `@[extern]`, and a Rust type for a type that compiled code builds
+or takes apart, which Lean's driver reports from the compiler's code before types are erased. Each
+export's documentation ends with a line `Trusted, not checked:` for every listed function it can
+reach. `bv_decide` and `native_decide` trust Lean's compiler, so they are rejected unless the using
+crate sets `trust-compiler = true` under `[package.metadata.inlean]` in its `Cargo.toml`, where a
+reviewer sees it.
 
 ---
 

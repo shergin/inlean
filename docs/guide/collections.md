@@ -306,6 +306,28 @@ On the Rust side a key follows the rule for keys of `Std.HashMap`: its `Eq` and 
 be derived from its structure, so it holds no float, no map and no type the crate names in
 `Cargo.toml`.
 
+## Elements
+
+A collection holds Rust values. An element is converted when it is put in, and converted back each
+time it is read, in the middle of Lean's computation. The model says that what is read is what was
+put in, so an element has a type whose conversions give back the same Lean value.
+
+- The types of the table of [types at the boundary](types.md) do, but for `Std.HashMap` and
+  `Std.HashSet`. These cross as their entries and are rebuilt from them, in the order Rust's map
+  lists them, and two Lean maps with the same entries put in in another order list them
+  differently. So an element cannot be a `Std.HashMap` or a `Std.HashSet`, or hold one at any
+  depth: in an `Array`, an `Option`, a pair, a structure of the block or another collection. Hold
+  the entries as an array, `Vec (Array (Nat × String))`, or a map of `import Inlean`,
+  `Vec (HashMap Nat String)`. Both come back as they were.
+- An opaque or a foreign type is held as the Rust value it is, and nothing is converted.
+- A type whose Rust type the crate chose under `[package.metadata.inlean.types]` is converted by
+  the crate's own code. The model holds for such elements if that code keeps to [what the
+  conversions must keep to](primitive-types.md#what-the-conversions-must-keep-to), which nothing
+  checks. The markers of [`inlean-numeric`](numeric.md) do.
+
+A `Std.HashMap` can be a parameter or the result of an exported function whose block uses
+collections: it crosses once there, and is not read back.
+
 ## Build errors
 
 Each of these is a build error:
@@ -333,6 +355,10 @@ Each of these is a build error:
   `Eq` and `Hash`", and the same for a float, a map or a collection of `import Inlean`. Lean
   rejects most such keys first, for want of `LawfulBEq` or `Hashable`; a type named in
   `Cargo.toml` reaches this check.
+- An element that is or holds a `Std.HashMap` or a `Std.HashSet`: "a `Vec` cannot hold a
+  `Std.HashMap`, which is rebuilt from its entries each time it crosses and may come back as
+  another Lean value: what is read out of it would not be what was put in". The error is at the
+  export that has the collection in its signature, or that reaches an operation over it.
 - Compiled code that looks inside a collection, as `v.items.size` or `⟨a⟩ : Vec String` in an
   exported function. The Lean object holds the Rust collection, not the model:
 
@@ -373,6 +399,14 @@ Each of these is a build error:
 - The hasher is the standard one. A `HashMap<K, V, S>` with another `S` is another type and
   does not cross.
 - Each collection is instantiated by hand for each set of element types it is used at.
+- In a crate that names a type of its own for `Nat` under `[package.metadata.inlean.types]`, the
+  operations that take or return a `Nat` of their own do not compile, whatever the elements are:
+  `size` and `isEmpty` of all four collections, `get?` and `getD` of a `Vec` and a `VecDeque`, and
+  `v[i]`, `set` and `truncate` of a `Vec`. The error is rustc's, "mismatched types" at the macro.
+  The other operations work, on elements that are or hold a `Nat` too, and `v.toArray.size` is the
+  size. `Int` and `BitVec` named there break no operation. `Bool`, and an `Option`, an `Array` or a
+  pair named there as a whole, such as `Option String`, break the operations that return or take
+  exactly that type.
 
 ## What is trusted
 
@@ -381,6 +415,16 @@ trusted to compute what its model in Lean says, and is tested against the model 
 Lean's own collections (see [What "proved" means here](trust.md#what-proved-means-here)). A
 crate lists nothing for them, and an export's documentation has no `Trusted, not checked:` line
 for them.
+
+A crate's own [trusted function](rust-functions.md) can take and return a collection too. It is
+then the crate that is trusted, and for a `HashMap` or a `HashSet` it is trusted for the order of a
+listing as well: the function returns a map it was given, changed as its model says, and never one
+made in Rust (see [A function that returns an
+Inlean.HashMap](rust-functions.md#a-function-that-returns-an-inleanhashmap)).
+
+The model also rests on each element coming back as it went in. For the types whose Rust type
+inlean chose, that is part of inlean's trusted conversions. For a type of the crate's own it is the
+crate's claim, made in its `types` table (see [Elements](#elements)).
 
 ---
 

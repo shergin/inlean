@@ -79,12 +79,25 @@ allocates nothing but the result, and a larger one also uses one temporary buffe
 number is still inlean's own object, and Lean's arithmetic is still inlean's own code: a library
 named here is never what Lean computes with.
 
-A primitive type must have total conversions, and a value that goes to Lean and comes back must
-be the same value, or a proof about the Lean function says nothing about the Rust type. The
-markers keep to that with nothing that can fail: every `BigUint` is a `Nat` and every `Nat` a
-`BigUint`, every `BigInt` is an `Int` and every `Int` a `BigInt`, and a `Uint` of w bits has
-exactly the values of a `BitVec w`, which is checked when the crate is built (see above). The
-crate has no `unsafe` code.
+The conversions of a primitive type must undo each other in both directions (see [What the
+conversions must keep to](primitive-types.md#what-the-conversions-must-keep-to)). The markers
+convert exactly both ways, with nothing that can fail: every `BigUint` is a `Nat` and every `Nat`
+a `BigUint`, every `BigInt` is an `Int` and every `Int` a `BigInt`, and a `Uint` of w bits has
+exactly the values of a `BitVec w`, which is checked when the crate is built (see above). So a
+collection of `import Inlean` can hold these types, and what is read out of it is what was put
+in. The crate has no `unsafe` code.
+
+## In collections
+
+With `"Nat"` named, some operations of the collections of `import Inlean` do not compile, whatever
+the elements are: `size` and `isEmpty`, `get?` and `getD` of a `Vec` and a `VecDeque`, and `v[i]`,
+`set` and `truncate` of a `Vec`. They take or return a `Nat` of their own, which inlean's functions
+have as an `inlean::Nat` and the crate as a `BigUint`, and rustc reports "mismatched types" at the
+macro. The other operations work, and `v.toArray.size` is the size. `"Int"` and a `BitVec` named
+there break no operation.
+
+A type that the crate names cannot be a key of a map or an element of a set of `import Inlean` (see
+[Keys](collections.md#keys)). So with `"Nat"` named, a `HashMap Nat String` fails the build.
 
 ## Whole crates
 

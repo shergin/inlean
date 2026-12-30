@@ -10,7 +10,7 @@
 
 use inlean::{Int, Nat};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -736,4 +736,57 @@ instance : Inhabited Counter := ⟨Counter.origin⟩
 @[export constants_below_limit] def belowLimit (x : UInt64) : Bool := x < limit
 @[export constants_limit_plus] def limitPlus (x : UInt64) : UInt64 := limit + x
 "#);
+}
+
+// Maps and sets of Lean's library, which arrive as Rust's own and list their entries in an order
+// that differs from map to map. What each function returns does not depend on that order.
+
+pub fn text_length(m: &HashMap<Nat, String>) -> Nat {
+    Nat::from(m.values().map(|s| s.chars().count()).sum::<usize>() as u128)
+}
+
+pub fn sorted_keys(m: HashMap<Nat, String>) -> Vec<Nat> {
+    let mut keys: Vec<Nat> = m.into_keys().collect();
+    keys.sort();
+    keys
+}
+
+pub fn all_in(page: &maps::Page) -> bool {
+    page.wanted.iter().all(|k| page.entries.contains_key(k))
+}
+
+/// The entries of a map by key: an array has one order, so Lean can build a map from it.
+pub fn sorted_entries(m: HashMap<Nat, String>) -> Vec<(Nat, String)> {
+    let mut entries: Vec<(Nat, String)> = m.into_iter().collect();
+    entries.sort();
+    entries
+}
+
+/// Declarations bound to Rust functions that take a `Std.HashMap` or a `Std.HashSet`.
+pub mod maps {
+    inlean::lean_file!("lean/maps.lean");
+}
+
+// Rust's own maps and sets, which Lean holds as they are. The model of each function says what the
+// map holds and also what it was made from and by which changes, on which the order of a listing
+// depends. So each function changes the map it is given, by the insertions of its model, one by
+// one: `extend` would reserve room first, which can change the order.
+
+pub fn insert_all(mut m: HashMap<String, u64>, entries: &[(String, u64)]) -> HashMap<String, u64> {
+    for (key, value) in entries {
+        m.insert(key.clone(), *value);
+    }
+    m
+}
+
+pub fn add_all(mut s: HashSet<u64>, keys: &[u64]) -> HashSet<u64> {
+    for key in keys {
+        s.insert(*key);
+    }
+    s
+}
+
+/// Declarations bound to Rust functions that change an `Inlean.HashMap` or an `Inlean.HashSet`.
+pub mod tables {
+    inlean::lean_file!("lean/tables.lean");
 }

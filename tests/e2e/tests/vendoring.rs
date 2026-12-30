@@ -1,5 +1,5 @@
-//! Committed results (`.inlean/`, `INLEAN_VENDOR`), the `trust-compiler` option and a rejection
-//! that needs a table of `Cargo.toml`, which the programs of `tests/ui` cannot have, by
+//! Committed results (`.inlean/`, `INLEAN_VENDOR`), the `trust-compiler` option and two rejections
+//! that need a table of `Cargo.toml`, which the programs of `tests/ui` cannot have, by
 //! running `cargo` on scratch crates in a temporary directory.
 //!
 //! SLOW: every test runs nested `cargo build`s (and Lean for blocks that are not cached).
@@ -480,6 +480,50 @@ fn a_named_type_under_a_proof() {
                    Cargo.toml: nothing says that such a value stays as it was while Rust holds it";
     assert!(stderr.contains(message), "{stderr}");
     let line = COUNTERS.lines().position(|line| line.contains("def dup")).unwrap() + 1;
+    assert!(stderr.contains(&format!("src/main.rs:{line}:9")), "{stderr}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A trusted function that returns its argument, as its model does. `kept` is proved to be `true`,
+/// and would be `false` for a map whose entries share a bucket of Lean's table.
+const KEEPING: &str = r##"
+use std::collections::HashMap;
+
+pub fn keep(m: HashMap<inlean::Nat, String>) -> HashMap<inlean::Nat, String> {
+    m
+}
+
+inlean::lean! {
+    import Std.Data.HashMap
+
+    @[extern "keep"]
+    def keep (m : Std.HashMap Nat String) : Std.HashMap Nat String := m
+
+    @[export kept]
+    def kept (m : Std.HashMap Nat String) : Bool := (keep m).toList == m.toList
+
+    theorem kept_true (m : Std.HashMap Nat String) : kept m = true := by simp [kept, keep]
+}
+
+fn main() {}
+"##;
+
+/// SLOW. A trusted function cannot return a map of Lean's library.
+#[test]
+fn a_map_returned_by_a_trusted_function() {
+    let root = scratch("keeping");
+    let target = root.join("target");
+    let env = Env { cache: &root.join("cache"), vendor: None, no_lean: false, target: Some(&target) };
+    let table = "\n[package.metadata.inlean.trusted]\n\"keep\" = \"crate::keep\"\n";
+    let krate = root.join("keeping");
+    write_crate(&krate, "vend_keeping", KEEPING, table);
+    let stderr = failed(&cargo(&krate, &["build"], &env), "a map returned by a trusted function");
+    let message = "error: `kept` reaches `keep`, which returns `Std.HashMap Nat String`, but a Rust function cannot return \
+                   into Lean a value that is or holds a `Std.HashMap`, which is rebuilt from its entries each time it \
+                   crosses and may come back as another Lean value; return the entries as an array, in an order its \
+                   model states, such as sorted by key, and build it from them in Lean";
+    assert!(stderr.contains(message), "{stderr}");
+    let line = KEEPING.lines().position(|line| line.contains("def kept")).unwrap() + 1;
     assert!(stderr.contains(&format!("src/main.rs:{line}:9")), "{stderr}");
     let _ = std::fs::remove_dir_all(&root);
 }

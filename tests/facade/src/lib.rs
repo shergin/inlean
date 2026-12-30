@@ -149,7 +149,7 @@ impl Url {
 /// The crate's own point, in place of the `Point` the block declares: it crosses through
 /// [`PointPrimitive`], named under `[package.metadata.inlean.types]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pt(pub i64, pub i64);
+pub struct Pt(pub u32, pub u32);
 
 pub struct PointPrimitive;
 
@@ -158,11 +158,11 @@ impl lean::Primitive for PointPrimitive {
     type Rust = Pt;
 
     fn to_lean(p: &Pt) -> tables::Point {
-        tables::Point { x: p.0 as u32, y: p.1 as u32 }
+        tables::Point { x: p.0, y: p.1 }
     }
 
     fn from_lean(p: tables::Point) -> Pt {
-        Pt(p.x as i64, p.y as i64)
+        Pt(p.x, p.y)
     }
 }
 

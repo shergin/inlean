@@ -23,9 +23,37 @@
 
 - The error for a proof as a parameter of an export also says that the function can take a structure
   that holds the argument with its proof.
+- The contract of `inlean::Primitive` covers both directions: the two conversions undo each other. A
+  Lean value that goes to Rust and comes back is the same value, and `from_lean` panics at a Lean
+  value that the Rust type has no value for, where the contract used to ask for a total function. A
+  `from_lean` that saturates, wraps or cuts off has to panic instead: with such a type as an element
+  of a collection of `import Inlean`, a theorem could be false of the program. The contract also
+  says that a value of the Rust type stays what it is while Rust holds it: a clone is the same
+  value, and it does not change through a shared reference. Nothing checks the contract. The markers
+  of `inlean-numeric` keep to it. See [your own
+  types](docs/guide/primitive-types.md#what-the-conversions-must-keep-to).
+
+- The guide says what a trusted function that returns an `Inlean.HashMap` or an `Inlean.HashSet` is
+  trusted for: also the order of its listing. It changes a map it was given, by the operations its
+  model names, and makes none with `HashMap::new()` or `collect()`, or a theorem about a listing can
+  be false of the program. See [a function that returns an
+  Inlean.HashMap](docs/guide/rust-functions.md#a-function-that-returns-an-inleanhashmap).
 
 ### Fixed
 
+- A soundness bug, in 0.2.0 to 0.2.3: a function proved to return `true` could return `false`. A
+  `Std.HashMap` or a `Std.HashSet` is rebuilt from its entries each time it crosses, and may come
+  back as another Lean value, which lists its entries in another order. This happened in the middle
+  of a computation to one read out of a collection of `import Inlean`, returned by a trusted
+  function, or given by a trusted function to a Lean function. Blocks that do this used to build and
+  now fail: a collection of `import Inlean` with an element that is or holds a `Std.HashMap` or a
+  `Std.HashSet` at any depth, an `@[extern]` declaration that returns one, and one that takes a
+  function with such an argument. In a collection, hold the entries as an `Array (κ × α)`, or an
+  `Inlean.HashMap`. From a trusted function, return the entries as an array in an order that its
+  model states, and build the map in Lean. A `Std.HashMap` or a `Std.HashSet` as a parameter or the
+  result of an exported function, and as a parameter of a trusted function, works as before. See
+  [elements](docs/guide/collections.md#elements) and [maps and sets of Lean's
+  library](docs/guide/rust-functions.md#maps-and-sets-of-leans-library).
 - The README and crate documentation of `lean` no longer say that it is on crates.io or released
   with `inlean`, and it has no crates.io or docs.rs badge. It says to add the crate through git,
   with `cargo add lean --git https://github.com/shergin/inlean`, and that a crate published on

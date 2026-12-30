@@ -303,12 +303,12 @@ fn from_scalar_for_every_scalar_codec() {
     struct Negated;
     impl codec::Primitive for Negated {
         type Lean = i32;
-        type Rust = i64;
-        fn to_lean(value: &i64) -> i32 {
-            -*value as i32
+        type Rust = i32;
+        fn to_lean(value: &i32) -> i32 {
+            value.wrapping_neg()
         }
-        fn from_lean(value: i32) -> i64 {
-            -i64::from(value)
+        fn from_lean(value: i32) -> i32 {
+            value.wrapping_neg()
         }
     }
     assert_eq!(from_scalar::<codec::UInt8>(200), 200);

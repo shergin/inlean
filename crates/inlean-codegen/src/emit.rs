@@ -397,6 +397,15 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     if let Some(problem) = boundary::held_problem(&bound.ret, module, Signature::Bound) {
         return Err(format!("returns `{}`, but {problem}", bound.ret_pp));
     }
+    // What the function returns becomes a Lean value in the middle of a computation, and Lean's
+    // code takes it for the one value that the declaration is at these arguments.
+    if let Some(what) = boundary::rebuilt(&bound.ret, module) {
+        return Err(format!(
+            "returns `{}`, but a Rust function cannot return into Lean a value that is or holds {what}; return the \
+             entries as an array, in an order its model states, such as sorted by key, and build it from them in Lean",
+            bound.ret_pp
+        ));
+    }
     let result = surface(&bound.ret, runtime, module, module_name, Signature::Bound).ok_or_else(|| {
         format!("returns `{}`, a type that cannot cross into Rust yet (supported: {SUPPORTED_TYPES})", bound.ret_pp)
     })?;
@@ -483,6 +492,11 @@ fn callback(
     let mut arguments = Vec::new();
     for (j, ty) in takes.iter().enumerate() {
         if let Some(reason) = boundary::held_problem(ty, module, Signature::Bound) {
+            return Err(problem("whose argument cannot cross:", reason));
+        }
+        // As for what a function bound to Rust returns: it becomes a Lean value on the way.
+        if let Some(what) = boundary::rebuilt(ty, module) {
+            let reason = format!("Rust cannot give a Lean function a value that is or holds {what}");
             return Err(problem("whose argument cannot cross:", reason));
         }
         let surface = surface(ty, runtime, module, module_name, Signature::Bound).ok_or_else(|| problem("over", cannot_cross()))?;

@@ -4,7 +4,7 @@ A Rust type of the crate takes part in a block at one of three levels:
 
 | Level | What Lean code does with the value | What is not checked | Section |
 | --- | --- | --- | --- |
-| primitive | computes with it as the Lean type it is converted to at each crossing | that the conversions are total and a round trip returns the same value | [Your own types](primitive-types.md) |
+| primitive | computes with it as the Lean type it is converted to at each crossing | that the conversions undo each other, in both directions | [Your own types](primitive-types.md) |
 | opaque | carries it, unconverted, and passes it to trusted functions if any | nothing about the type; that each trusted function is a function | [Opaque types](opaque-types.md) |
 | foreign | carries it, unconverted; trusted functions operate on it, and proofs use its model | nothing about the type itself; that each trusted function matches its model | [Foreign types](foreign-types.md) |
 

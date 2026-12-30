@@ -443,3 +443,72 @@ fn several_type_parameters() {
     let errors = support::compile_errors(&format!("{wrong}{generated}"), "let _ = k_apply(1u8);");
     assert!(errors.contains("mismatched types"), "{errors}");
 }
+
+/// What a Rust function gives to a Lean function becomes a Lean value on the way, so it cannot be
+/// or hold a map or a set of Lean's library, which is rebuilt each time. What the Lean function
+/// returns goes to Rust only, and can.
+#[test]
+fn a_map_given_to_a_lean_function_is_rejected() {
+    let prefix = "import Std.Data.HashMap\nimport Std.Data.HashSet\nstructure Row where\n  entries : Std.HashMap Nat String\n  n : Nat\n";
+    let options = trusted(&[("f", "crate::f"), ("sizes", "crate::sizes")]);
+    for (ty, held) in [
+        ("Std.HashMap Nat String", "Std.HashMap"),
+        ("Std.HashSet Nat", "Std.HashSet"),
+        ("Row", "Std.HashMap"),
+        ("Array (Option (Std.HashSet Nat))", "Std.HashSet"),
+    ] {
+        let expected = |fun: &str| {
+            format!(
+                "`k` reaches `f`, which takes `g : {fun}`, a function whose argument cannot cross: Rust cannot give a Lean \
+                 function a value that is or holds a `{held}`, which is rebuilt from its entries each time it crosses and \
+                 may come back as another Lean value"
+            )
+        };
+        rejected_exactly(
+            &format!("{prefix}@[extern \"f\"] def f (g : {ty} → Nat) (x : {ty}) : Nat := g x\n@[export k] def k (x : {ty}) : Nat := f (fun _ => 1) x"),
+            &options,
+            7,
+            &expected(&format!("{ty} → Nat")),
+        );
+        // As the second argument, of a function Lean lends, beside a type parameter.
+        rejected_exactly(
+            &format!(
+                "{prefix}@[extern \"f\"] def f {{β : Type}} (g : @& (β → {ty} → β)) (b : β) (x : {ty}) : β := g b x\n\
+                 @[export k] def k (x : {ty}) (n : Nat) : Nat := f (fun n _ => n + 1) n x"
+            ),
+            &options,
+            7,
+            &expected(&format!("β → {ty} → β")),
+        );
+    }
+    // As the result, and as a value of a type the declaration is generic in, which passes through
+    // Rust as the Lean value it is.
+    let snippet = format!(
+        "{prefix}@[extern \"sizes\"] def sizes (g : Nat → Std.HashMap Nat String) (n : Nat) : Nat := (g n).size + (g (n + 1)).size\n\
+         @[extern \"f\"] def f {{α : Type}} (g : @& (α → α)) (a : α) : α := g a\n\
+         @[export k_sizes] def kSizes (m : Std.HashMap Nat String) (n : Nat) : Nat := sizes (fun i => m.insert i \"x\") n\n\
+         @[export k_kept] def kKept (m : Std.HashMap Nat String) : Bool :=\n  \
+         (f (fun m => m) m).toList.map (·.1) == m.toList.map (·.1)\n\
+         theorem kKept_true (m : Std.HashMap Nat String) : kKept m = true := by simp [kKept, f]"
+    );
+    let generated = code(&snippet, &options);
+    let rust = "use ::inlean_runtime::Nat;\nuse ::std::collections::HashMap;\n\
+                pub fn sizes(mut g: impl FnMut(&Nat) -> HashMap<Nat, String>, n: Nat) -> Nat {\n    \
+                let n = u64::try_from(&n).unwrap();\n    \
+                Nat::from((g(&Nat::from(n)).len() + g(&Nat::from(n + 1)).len()) as u64)\n}\n\
+                pub fn f<A>(mut g: impl FnMut(A) -> A, a: A) -> A { g(a) }\n";
+    support::run(
+        &format!("{rust}{generated}"),
+        r#"
+        let map = || [0u32, 8, 16].into_iter().map(|k| (Nat::from(k), k.to_string())).collect::<HashMap<_, _>>();
+        let round = || {
+            assert_eq!(k_sizes(map(), 8u8), Nat::from(7u8));
+            assert!((0..50).all(|_| k_kept(map())));
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}

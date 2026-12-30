@@ -649,3 +649,104 @@ fn a_parameterless_bound_declaration_is_kept() {
         assert!(!plain.contains("static VALUE") && !plain.contains("VALUE.get(init)"), "{plain}");
     }
 }
+
+const MAPS: &str = "import Std.Data.HashMap\nimport Std.Data.HashSet\n\
+                    structure Row where\n  entries : Std.HashMap Nat String\n  n : Nat\n";
+
+/// Why a Rust function cannot return a value that is or holds the map or set `held`.
+fn cannot_return(held: &str) -> String {
+    format!(
+        "a Rust function cannot return into Lean a value that is or holds a `{held}`, which is rebuilt from its entries \
+         each time it crosses and may come back as another Lean value; return the entries as an array, in an order its \
+         model states, such as sorted by key, and build it from them in Lean"
+    )
+}
+
+/// What a bound declaration returns becomes a Lean value in the middle of a computation, and
+/// Lean's code takes it for the one its model gives. A map or a set of Lean's library is rebuilt
+/// on the way, so it may be another one.
+#[test]
+fn a_bound_declaration_that_returns_a_map_is_rejected() {
+    let cases = [
+        ("Std.HashMap Nat String", "Std.HashMap"),
+        ("Std.HashSet Nat", "Std.HashSet"),
+        ("Row", "Std.HashMap"),
+        ("Array (Std.HashMap Nat String)", "Std.HashMap"),
+        ("Option (Std.HashSet Nat)", "Std.HashSet"),
+        ("Nat × Std.HashMap Nat String", "Std.HashMap"),
+        ("Except String Row", "Std.HashMap"),
+        ("Std.HashMap Nat (Std.HashSet Nat)", "Std.HashMap"),
+    ];
+    let options = options(&[], &[("keep", "crate::keep"), ("made", "crate::made")]);
+    for (ty, held) in cases {
+        let snippet = format!("{MAPS}@[extern \"keep\"] def keep (x : {ty}) : {ty} := x\n@[export k] def k (x : {ty}) : {ty} := keep x");
+        let messages = rejection(&snippet, &options);
+        let expected = format!("`k` reaches `keep`, which returns `{ty}`, but {}", cannot_return(held));
+        assert!(messages.contains(&expected), "expected {expected:?}\nin {messages:#?}");
+        // Without parameters: made once and kept, and as little the value the model gives.
+        let snippet = format!(
+            "{MAPS}instance : Inhabited Row := ⟨⟨{{}}, 0⟩⟩\n@[extern \"made\"] def made : {ty} := default\n\
+             @[export k] def k (_n : Nat) : {ty} := made"
+        );
+        let messages = rejection(&snippet, &options);
+        let expected = format!("`k` reaches `made`, which returns `{ty}`, but {}", cannot_return(held));
+        assert!(messages.contains(&expected), "expected {expected:?}\nin {messages:#?}");
+    }
+}
+
+/// A map or a set that a bound declaration takes, given up or lent, alone or in a structure, goes
+/// to Rust only. A foreign type is held as the Rust value, so one whose model holds a map can be
+/// returned.
+#[test]
+fn a_bound_declaration_can_take_a_map() {
+    let snippet = format!(
+        "{MAPS}structure Index where\n  entries : Std.HashMap Nat String\n\
+         @[extern \"index\"] def Index.of (m : @& Std.HashMap Nat String) : Index := ⟨m⟩\n\
+         @[extern \"get\"] def Index.get (i : @& Index) (k : @& Nat) : String := i.entries.getD k \"\"\n\
+         @[extern \"taken\"] def taken (m : Std.HashMap Nat String) : Nat := m.size\n\
+         @[extern \"lent\"] def lent (s : @& Std.HashSet Nat) : Nat := s.size\n\
+         @[extern \"row\"] def row (r : @& Row) : Nat := r.entries.size + r.n\n\
+         @[export k_taken] def kTaken (m : Std.HashMap Nat String) : Nat := taken (m.insert 1 \"one\")\n\
+         @[export k_lent] def kLent (s : Std.HashSet Nat) : Nat := lent s + lent (s.insert 7)\n\
+         @[export k_row] def kRow (r : Row) : Nat := row r\n\
+         @[export k_index] def kIndex (m : Std.HashMap Nat String) (k : Nat) : String := (Index.of m).get k"
+    );
+    let options = options(
+        &[("Index", "crate::Index")],
+        &[("Index.of", "crate::Index::of"), ("Index.get", "crate::Index::get"), ("taken", "crate::taken"), ("lent", "crate::lent"), ("row", "crate::row")],
+    );
+    let code = code(&snippet, &options);
+    let program = format!(
+        r#"
+use ::inlean_runtime::Nat;
+use ::std::collections::{{HashMap, HashSet}};
+#[derive(Clone)]
+pub struct Index(HashMap<Nat, String>);
+impl Index {{
+    pub fn of(m: &HashMap<Nat, String>) -> Index {{ Index(m.clone()) }}
+    pub fn get(&self, k: &Nat) -> String {{ self.0.get(k).cloned().unwrap_or_default() }}
+}}
+pub fn taken(m: HashMap<Nat, String>) -> Nat {{ Nat::from(m.len() as u64) }}
+pub fn lent(s: &HashSet<Nat>) -> Nat {{ Nat::from(s.len() as u64) }}
+pub fn row(r: &Row) -> Nat {{ Nat::from(r.entries.len() as u64 + u64::try_from(&r.n).unwrap()) }}
+{code}
+"#
+    );
+    support::run(
+        &program,
+        r#"
+        let map = || [0u32, 8, 16].into_iter().map(|k| (Nat::from(k), k.to_string())).collect::<HashMap<_, _>>();
+        let round = || {
+            assert_eq!(k_taken(map()), Nat::from(4u8));
+            assert_eq!(k_lent(map().into_keys().collect::<HashSet<_>>()), Nat::from(7u8));
+            assert_eq!(k_row(Row { entries: map(), n: Nat::from(5u8) }), Nat::from(8u8));
+            assert_eq!(k_index(&map(), 8u8), "8");
+            assert_eq!(k_index(&map(), 9u8), "");
+        };
+        round();
+        let live = ::inlean_runtime::live_objects();
+        round();
+        assert_eq!(::inlean_runtime::live_objects(), live);
+        "#,
+    );
+}

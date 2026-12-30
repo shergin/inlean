@@ -150,6 +150,9 @@ What the Rust function receives for a function:
   `'static`, so the Rust function cannot keep it past the call, and it is not `Send`, so the
   function cannot hand it to another thread.
 
+An argument of the Lean function cannot be or hold a `Std.HashMap` or a `Std.HashSet` (see [Maps
+and sets of Lean's library](#maps-and-sets-of-leans-library)); its result can.
+
 A type parameter of the declaration, `{β : Type}` above, has no parameter in Rust, as a proof
 has none. A value of that type reaches the Rust function as `inlean::Generic<'a, N>`, the Lean
 value itself, `N` being the place of the type among the declaration's type parameters. The
@@ -182,6 +185,24 @@ A fold over 4,096 numbers of a `Vec UInt64` by callback costs 20 ns per element,
 loop in Lean that reads `v[i]` (see
 [Collections](collections.md#operations-that-take-a-function)).
 
+## Maps and sets of Lean's library
+
+A trusted function can take a `Std.HashMap` or a `Std.HashSet`, given up or lent, alone or inside
+another type, and receives a `HashMap<K, V>` or a `HashSet<K>`. Rust's map lists its entries in an
+order of its own, another one in each call, so what the function returns must not depend on that
+order: a function that returns the keys sorts them, and its model does too.
+
+A trusted function cannot return a value that is or holds one, and cannot give one to a Lean
+function it takes. Both fail the build. Such a map goes into Lean in the middle of a computation,
+and is rebuilt there from its entries in the order Rust lists them. Two Lean maps with the same
+entries put in in another order are different values, whose `toList` differ. So the map that
+arrives may not be the one the model gives, not even for a function that returns its argument
+unchanged, and a theorem about the result could be false of the program.
+
+Return the entries as an array instead, `Array (κ × α)`, in an order the model states, such as
+sorted by key, and build the map from it in Lean with `Std.HashMap.ofList entries.toList`. An array
+comes into Lean as it is, and the map is then built by Lean's own code, which the proofs are about.
+
 ## Models and trust
 
 A declaration can be a `def`, as above, or an `opaque` without a body:
@@ -210,6 +231,73 @@ Lean itself never runs a bound declaration: `#eval` or `native_decide` over one 
 with Lean's "Could not find native implementation of external declaration". The kernel, in
 `rfl`, `decide` and `simp`, uses the model.
 
+### A function that returns an Inlean.HashMap
+
+What a function is trusted to return includes, for an `Inlean.HashMap` or an `Inlean.HashSet`, the
+order in which it lists its entries. The model says of a map what it holds and, in its `shape`,
+what that order depends on: the map it was made from, and each change since (see [What can be
+proved](collections.md#what-can-be-proved)). So a function that returns such a map or set, or gives
+one to a Lean function it takes, returns or gives one that it was given, changed by the operations
+its model names, in the model's order:
+
+- A map made in Rust, with `HashMap::new()` or `collect()`, has hash keys of its own and matches no
+  model. To make a new map, the declaration takes the empty map as an argument, and Lean passes
+  `{}`.
+- Each change is the Rust method that the operation runs: `insert` for `insert`, `remove` for
+  `erase`, `retain` for `filter`. Another way to the same entries can change the table's capacity
+  where the operation would not, or not change it where the operation would, and with it the order:
+  `reserve`, `shrink_to_fit`, `extend`, which reserves room first, and `entry` or `get_mut` in place
+  of an `insert` over a key that is there.
+
+```rust
+use std::collections::HashMap;
+
+/// Inserts the entries into `m`, one by one and in order, as the model does.
+pub fn insert_all(mut m: HashMap<String, u64>, entries: &[(String, u64)]) -> HashMap<String, u64> {
+    for (key, value) in entries {
+        m.insert(key.clone(), *value);
+    }
+    m
+}
+
+inlean::lean!(r#"
+import Inlean
+open Inlean
+
+instantiate HashMap String UInt64
+
+def insertAllSpec (m : HashMap String UInt64) (entries : Array (String × UInt64)) :
+    HashMap String UInt64 := entries.foldl (fun m e => m.insert e.1 e.2) m
+
+@[extern "insert_all"]
+def insertAll (m : HashMap String UInt64) (entries : @& Array (String × UInt64)) :
+    HashMap String UInt64 := insertAllSpec m entries
+
+@[export prices_of]
+def pricesOf (entries : Array (String × UInt64)) : HashMap String UInt64 := insertAll {} entries
+
+@[export prices_of_model]
+def pricesOfModel (entries : Array (String × UInt64)) : HashMap String UInt64 :=
+  insertAllSpec {} entries
+"#);
+
+fn main() {
+    let entries: Vec<(String, u64)> = (0..100).map(|i| (format!("item {i}"), i)).collect();
+    let (rust, model) = (prices_of(&entries), prices_of_model(&entries));
+    println!("{}", rust == model);                  // true
+    println!("{}", rust.keys().eq(model.keys()));   // true
+}
+```
+
+```toml
+[package.metadata.inlean.trusted]
+"insertAll" = "crate::insert_all"
+```
+
+If a function does not keep to this, a theorem about a listing (`toArray`, `keys`, `values`, a
+`fold` or a `for` loop) can be false of the program. A theorem about what the map holds (`get?`,
+`contains`, `size`) does not depend on it.
+
 ## Testing against the model
 
 A trusted function is tested against its model like any other code: write the model as a
@@ -229,6 +317,11 @@ fn mul_div_matches_its_model() {
     }
 }
 ```
+
+For a function that returns an `Inlean.HashMap` or an `Inlean.HashSet`, compare the listings as
+well, as `insert_all` is compared with its model above: `==` on two Rust maps does not look at the
+order. Try maps of several sizes, after removals, and with keys that are there already, since the
+order changes where the table grows.
 
 The model's export is compiled from Lean, so it computes what the proofs are about. This does
 not work for a function over a foreign type, whose model no compiled code may use; such a

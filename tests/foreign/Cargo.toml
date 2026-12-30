@@ -96,6 +96,12 @@ publish = false
 "both" = "crate::both"
 "tryAll" = "crate::try_all"
 "swap" = "crate::swap"
+"textLength" = "crate::text_length"
+"sortedKeys" = "crate::sorted_keys"
+"allIn" = "crate::all_in"
+"sortedEntries" = "crate::sorted_entries"
+"insertAll" = "crate::insert_all"
+"addAll" = "crate::add_all"
 # No block of this crate declares it: an entry that no export reaches is ignored.
 "unused" = "crate::does_not_exist"
 

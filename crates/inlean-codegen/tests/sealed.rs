@@ -460,13 +460,14 @@ fn a_type_of_the_crates_choice() {
         4,
         "`k` cannot be exported: the type `Pos` has a field `n : BitVec 256`, but it carries a proof (`h : 0 < n`) about one \
          Lean value, so it cannot hold `BitVec 256`, whose Rust type the crate chose under \
-         `[package.metadata.inlean.types]` in Cargo.toml: the conversion may give back another Lean value",
+         `[package.metadata.inlean.types]` in Cargo.toml: nothing checks its conversions, or that such a value stays as it \
+         was while Rust holds it",
     );
     code(pos);
 }
 
-/// A collection of `import Inlean` that Lean holds unconverted stays as it was, but for one whose
-/// elements are rebuilt on each read.
+/// A collection of `import Inlean` that Lean holds unconverted stays as it was. One whose elements
+/// are rebuilt on each read is rejected with a proof or without.
 #[test]
 fn collections_of_the_library() {
     let code = code(
@@ -481,10 +482,9 @@ fn collections_of_the_library() {
          structure Maps where\n  maps : Vec (Std.HashMap Nat Nat)\n  h : 0 < maps.size\n\
          @[export k] def k (p : Maps) : Nat := p.maps.size",
         8,
-        &format!(
-            "`k` cannot be exported: the type `Maps` has a field `maps : Inlean.Vec (Std.HashMap Nat Nat)`, but {}",
-            map_in("h : 0 < maps.size", "Std.HashMap")
-        ),
+        "`k` cannot be exported: the type `Maps` has a field `maps : Inlean.Vec (Std.HashMap Nat Nat)`, but a `Vec` cannot hold a \
+         `Std.HashMap`, which is rebuilt from its entries each time it crosses and may come back as another Lean value: what is \
+         read out of it would not be what was put in",
     );
 }
 

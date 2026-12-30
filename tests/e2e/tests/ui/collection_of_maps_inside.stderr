@@ -1,0 +1,5 @@
+error: `firstNumber` reaches `Inlean.Instances.«VecDeque Page».empty`, which returns `Inlean.VecDeque Page`, but a `VecDeque` cannot hold a `Std.HashSet`, which is rebuilt from its entries each time it crosses and may come back as another Lean value: what is read out of it would not be what was put in
+  --> tests/ui/collection_of_maps_inside.rs:15:9
+   |
+15 |     def firstNumber (words : Std.HashSet String) : Option Nat :=
+   |         ^^^^^^^^^^^

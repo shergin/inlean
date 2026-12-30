@@ -219,6 +219,11 @@ pub(crate) fn held_problem(ty: &LeanTy, module: &Module, signature: Signature) -
         if let Some(reason) = key.and_then(|key| unhashable(module, key, &mut Vec::new())) {
             return Some(format!("a key of a `{short}` cannot have a type that {reason}"));
         }
+        // What a collection gives back is converted from the Rust value it holds, so an element
+        // has to come back as the Lean value that went in.
+        if let Some(what) = rebuilt(ty, module) {
+            return Some(format!("a `{short}` cannot hold {what}: what is read out of it would not be what was put in"));
+        }
         return args.iter().find_map(|arg| held_problem(arg, module, signature));
     }
     let defined = module.types.iter().find(|t| t.name == *name);
@@ -280,47 +285,83 @@ fn is_proof(field: &FieldDef) -> bool {
     field.layout == Layout::Erased && field.ty == LeanTy::Proof
 }
 
-/// What a value of type `ty` can hold that may not stay the Lean value it is, if anything, with
-/// the reason. A proof outlives the call that made it, so what it is about has to come back from
-/// Rust as the same Lean value, and must not change while Rust holds it. That is known of the
-/// Rust types inlean chose, whose conversions give back the value that went out, but for those of
-/// the maps and sets of Lean's library. It is not known of a type the crate names.
+/// The first type that a value of type `ty` is or holds, at any depth, that `reason` has
+/// something against, with what it says. `reason` is asked about a type and its name. A value
+/// that a Rust type of the crate stands for holds nothing that is converted.
 ///
 /// `seen` stops at a type that is being looked at already. A type of the snippet is looked at
 /// with its arguments filled in, and that comes to an end: Lean has a type take itself at its own
 /// parameters only, so each type is met at finitely many arguments.
-fn unstable(ty: &LeanTy, module: &Module, seen: &mut Vec<LeanTy>) -> Option<String> {
+fn within(
+    ty: &LeanTy,
+    module: &Module,
+    seen: &mut Vec<LeanTy>,
+    reason: &dyn Fn(&LeanTy, &str) -> Option<String>,
+) -> Option<String> {
     let LeanTy::Const(name, args) = ty else { return None };
-    if primitive(ty, module).is_some() {
-        return Some(format!(
-            "`{}`, whose Rust type the crate chose under `[package.metadata.inlean.types]` in Cargo.toml: the \
-             conversion may give back another Lean value",
-            written(ty)
-        ));
+    if let Some(found) = reason(ty, name) {
+        return Some(found);
     }
-    if matches!(name.as_str(), "Std.HashMap" | "Std.HashSet") {
-        return Some(format!(
-            "a `{name}`, which is rebuilt from its entries each time it crosses and may come back as another Lean value"
-        ));
-    }
-    if held(name, module).is_some() {
-        return Some(format!(
-            "a `{name}`, whose Rust type the crate names in Cargo.toml: nothing says that such a value stays as it was \
-             while Rust holds it"
-        ));
-    }
-    if seen.contains(ty) {
+    if held(name, module).is_some() || seen.contains(ty) {
         return None;
     }
     seen.push(ty.clone());
     if let Some(def) = module.types.iter().find(|t| t.name == *name && t.params.len() == args.len()) {
         let mut fields = def.ctors.iter().flat_map(stored);
-        return fields.find_map(|field| unstable(&substitute(&field.ty, args), module, seen));
+        return fields.find_map(|field| within(&substitute(&field.ty, args), module, seen, reason));
     }
     // The elements of a collection of the library are Rust values, and each read converts one.
     // Its other arguments are instances.
     let elements = collection(name).map_or(args.len(), |(_, elements)| elements);
-    args.iter().take(elements).find_map(|arg| unstable(arg, module, seen))
+    args.iter().take(elements).find_map(|arg| within(arg, module, seen, reason))
+}
+
+/// What is wrong with a map or a set of Lean's library where its value has to stay one Lean
+/// value. It crosses as its entries and is rebuilt from them, into Lean in the order Rust's own
+/// map lists them, and two Lean maps with the same entries put in in another order are different
+/// values: they list their entries differently.
+fn rebuilt_map(name: &str) -> Option<String> {
+    let map = matches!(name, "Std.HashMap" | "Std.HashSet");
+    map.then(|| {
+        format!("a `{name}`, which is rebuilt from its entries each time it crosses and may come back as another Lean value")
+    })
+}
+
+/// The map or set of Lean's library that a value of type `ty` is or holds, if any, with what is
+/// wrong with it ([`rebuilt_map`]). This matters where Rust hands a value to Lean in the middle
+/// of a computation: what a collection of the library gives back, what a function bound to Rust
+/// returns, and what such a function gives to a Lean function it takes. Lean's code takes the
+/// value that comes in to be the one that went out, and the one that came in the time before.
+/// An argument of an exported function is another matter: it comes in once, and is whatever
+/// Lean value it then is.
+pub(crate) fn rebuilt(ty: &LeanTy, module: &Module) -> Option<String> {
+    within(ty, module, &mut Vec::new(), &|_, name| rebuilt_map(name))
+}
+
+/// What a value of type `ty` can hold that may not stay the Lean value it is, if anything, with
+/// the reason. A proof outlives the call that made it, so what it is about has to come back from
+/// Rust as the same Lean value, and must not change while Rust holds it. That is known of the
+/// Rust types inlean chose, whose conversions give back the value that went out, but for those of
+/// the maps and sets of Lean's library. It is not known of a type the crate names: the crate
+/// states that the conversions of a type of its own undo each other, and nothing checks that, nor
+/// says that a value of the type cannot change through a shared reference.
+fn unstable(ty: &LeanTy, module: &Module) -> Option<String> {
+    within(ty, module, &mut Vec::new(), &|ty, name| {
+        if primitive(ty, module).is_some() {
+            return Some(format!(
+                "`{}`, whose Rust type the crate chose under `[package.metadata.inlean.types]` in Cargo.toml: nothing \
+                 checks its conversions, or that such a value stays as it was while Rust holds it",
+                written(ty)
+            ));
+        }
+        if held(name, module).is_some() {
+            return Some(format!(
+                "a `{name}`, whose Rust type the crate names in Cargo.toml: nothing says that such a value stays as it \
+                 was while Rust holds it"
+            ));
+        }
+        rebuilt_map(name)
+    })
 }
 
 /// Whether a type that carries a proof crosses. The snippet's functions are then `unsafe`, also
@@ -926,7 +967,7 @@ fn fields<'a>(def: &TypeDef, ctor: &'a CtorDef, cx: Context) -> Result<Vec<Field
         let name = snake_case(&field.name);
         let name = if is_plain_identifier(&name) { name } else { format!("field{i}") };
         if let Some(proof) = proof(def) {
-            if let Some(what) = unstable(&field.ty, cx.module, &mut Vec::new()) {
+            if let Some(what) = unstable(&field.ty, cx.module) {
                 return Err(format!(
                     "the type `{}` has a field `{} : {}`, but it carries a proof (`{} : {}`) about one Lean value, so it \
                      cannot hold {what}",

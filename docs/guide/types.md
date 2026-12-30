@@ -242,7 +242,8 @@ the collections of `import Inlean` over these. Three kinds of type fail the buil
 - a `Std.HashMap` or a `Std.HashSet`, which is rebuilt on each crossing and may list its entries in
   another order;
 - a type whose Rust type the crate chose under `[package.metadata.inlean.types]` (see [Your own
-  types](primitive-types.md)), which is only required to come back the same when it starts in Rust;
+  types](primitive-types.md)), since nothing checks its conversions, or that such a value stays as
+  it was while Rust holds it;
 - an opaque or a foreign type, since the Rust type the crate names may change through a shared
   reference, or have a clone that is another value.
 

@@ -1064,9 +1064,22 @@ impl<W: Word> Codec for BitVec<W> {
 /// "BitVec 256" = "crate::U256Primitive"
 /// ```
 ///
-/// Both functions must be total, and a value that goes to Lean and comes back must be the
-/// same value: a function written in Lean is proved for every value of its Lean types, and
-/// that is only worth something if every Rust value is one of them.
+/// The two conversions undo each other. A Rust value that goes to Lean and comes back is the
+/// same value, and so is a Lean value that goes to Rust and comes back. [`to_lean`] and
+/// [`into_lean`] return for every Rust value. [`from_lean`] may stop with a panic at a Lean
+/// value that the Rust type has no value for; it never returns another value in its place.
+///
+/// A function written in Lean is proved for every value of its Lean types, and that is only
+/// worth something if every Rust value is one of them. And where a value leaves Lean and comes
+/// back within one computation, as an element of a collection of `import Inlean` does each
+/// time it is read, Lean's code takes it for the value that left. For the same reason a value
+/// of the Rust type stays what it is while Rust holds it: a clone of it is the same value, and
+/// it does not change through a shared reference. Nothing checks any of this: the crate states
+/// it by naming the marker in its `Cargo.toml`.
+///
+/// [`to_lean`]: Primitive::to_lean
+/// [`into_lean`]: Primitive::into_lean
+/// [`from_lean`]: Primitive::from_lean
 pub trait Primitive {
     /// The Rust type inlean gives the Lean type by default.
     type Lean;
@@ -1082,6 +1095,8 @@ pub trait Primitive {
         Self::to_lean(&value)
     }
 
+    /// The value whose [`to_lean`](Primitive::to_lean) is `value`. It may panic where there is
+    /// none, and never returns another.
     fn from_lean(value: Self::Lean) -> Self::Rust;
 }
 

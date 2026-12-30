@@ -413,9 +413,9 @@ unwinds through the generated code leaks the objects in its frames, lent ones in
 object is never read again. The block is written only for a parameter whose codec is
 `codec::Opaque`, the one that lends. Every other `impl Pass<T>` parameter goes through the safe
 `Pass::pass`, which converts, so a wrapper over numbers, strings and the block's own structures
-makes no such claim. A conversion of a primitive type of the crate may panic; it leaves no Lean
-object behind, since what was made so far is held by `Value`s or a guard and released as the panic
-unwinds.
+makes no such claim. A conversion of a primitive type of the crate may panic; at the call of an
+export it leaves no Lean object behind, since what was made so far is held by `Value`s or a guard
+and released as the panic unwinds.
 
 What is copied and what is moved:
 
@@ -698,10 +698,19 @@ The functions are `to_lean(&Rust) -> Lean` for a value that stays with the calle
 `from_lean(Lean) -> Rust`, and `into_lean(Rust) -> Lean` for a value that is given up. The last
 is optional: by default it calls `to_lean`, and a crate implements it when the value owns
 something that can move, such as a buffer. Either way the `Lean` value is the conversion's own
-and moves into Lean through `C::into_lean`, so it is not copied a second time. The trait's
-documentation states the contract: the functions are total, and a value that goes to Lean and
-comes back is the same value. A function written in Lean is proved for every value of its
-Lean types, and that is only worth something if every Rust value is one of them.
+and moves into Lean through `C::into_lean`, so it is not copied a second time.
+
+The trait's documentation states the contract, which nothing checks: the two conversions undo each
+other. `to_lean` and `into_lean` return for every Rust value, and a Rust value that goes to Lean and
+comes back is the same value: a function written in Lean is proved for every value of its Lean
+types, and that is only worth something if every Rust value is one of them. A Lean value that goes
+to Rust and comes back is the same value too. `from_lean` may stop with a panic at a Lean value that
+the Rust type has no value for, and never returns another in its place. This direction matters where
+a value leaves Lean and comes back within one computation, as an element of a collection of
+`import Inlean` does (see Collections). A panic there ends the computation without a result, so no
+theorem about its result is false. For the same reason a value of the Rust type stays what it is
+while Rust holds it: a clone of it is the same value, and it does not change through a shared
+reference.
 
 `Via` takes its representation from `C`. A primitive whose Lean type Lean passes as a scalar
 (a fixed-width integer, an enumeration, a structure Lean represents as a scalar field)
@@ -720,8 +729,8 @@ Why a trait on a marker type, named once in `Cargo.toml`, and not a conversion a
 
 The same works for any Lean type, not only bit vectors. `Nat` can be a fixed 512-bit integer
 with `type Lean = inlean::Nat`, `Nat::from_limbs` one way and `<[u64; 8]>::try_from(nat)` the
-other. For the types of big-integer libraries the markers are in `inlean-numeric` (see
-Big-integer libraries).
+other, with a panic where that fails. For the types of big-integer libraries the markers are in
+`inlean-numeric` (see Big-integer libraries).
 
 ### Cost of wide integers
 
@@ -784,17 +793,16 @@ The guide's [Big-integer libraries](docs/guide/numeric.md) shows the use.
   number in a heap buffer, before it allocates the object. Inside Lean a number is still
   inlean's own object, and its arithmetic is still inlean's in-tree code (see Open decisions,
   item 1): a library named here is never what Lean computes with.
-- **Exact.** `Primitive` asks for total conversions and for a value that goes to Lean and comes
-  back to be the same value. Every `BigUint` is a `Nat` and the reverse, and every `BigInt` an
-  `Int` and the reverse, so nothing can fail in either direction. `Uint<BITS, LIMBS>` is checked
-  to have `BITS == 64 * LIMBS`; any other `Uint` has bit patterns that are not values, and could
-  not stand for a `BitVec`. The check is a constant assertion evaluated when the conversions are
-  instantiated, so a wrong width fails `cargo build` and `cargo test` but not `cargo check` or
-  rust-analyzer; it concerns only an alias a crate defines for another width, since the aliases
-  of `ruint_1` are all exact. `BitVec 64` and `BitVec 128`, which inlean gives as `u64` and
-  `u128`, have the markers `U64` and `U128`. `alloy-primitives` re-exports the types of `ruint`,
-  so its `U256` is covered where it is built with `ruint` 1. The crate is
-  `#![forbid(unsafe_code)]`.
+- **Exact.** `Primitive` asks for conversions that undo each other. Every `BigUint` is a `Nat`
+  and the reverse, and every `BigInt` an `Int` and the reverse, so nothing can fail in either
+  direction. `Uint<BITS, LIMBS>` is checked to have `BITS == 64 * LIMBS`; any other `Uint` has
+  bit patterns that are not values, and could not stand for a `BitVec`. The check is a constant
+  assertion evaluated when the conversions are instantiated, so a wrong width fails `cargo
+  build` and `cargo test` but not `cargo check` or rust-analyzer; it concerns only an alias a
+  crate defines for another width, since the aliases of `ruint_1` are all exact. `BitVec 64` and
+  `BitVec 128`, which inlean gives as `u64` and `u128`, have the markers `U64` and `U128`.
+  `alloy-primitives` re-exports the types of `ruint`, so its `U256` is covered where it is built
+  with `ruint` 1. The crate is `#![forbid(unsafe_code)]`.
 - **Not included.** `crypto-bigint`: its guarantees of constant time and of zeroized memory
   would end at the boundary. Other libraries, such as `malachite`, `rug` and `dashu`, can be
   added as features on demand.
@@ -946,8 +954,8 @@ and in what those hold, with type arguments filled in:
 - `Std.HashMap` and `Std.HashSet`, which are rebuilt on each crossing from their entries, in the
   order Rust lists them. Two maps with the same entries can be different Lean values, whose `toList`
   differ.
-- A type under `[package.metadata.inlean.types]`. The contract of its conversion covers a value that
-  starts in Rust, not one that starts in Lean.
+- A type under `[package.metadata.inlean.types]`. Nothing checks that its conversions keep their
+  contract, or that such a value stays as it was while Rust holds it.
 - An opaque or a foreign type. The generator sees the path of the Rust type and not the type, which
   may change through a shared reference, share state with a clone the caller keeps, or have a
   `Clone` that is not a copy. The contract of a trusted function does not cover that: a function
@@ -1106,6 +1114,39 @@ The shim's documentation and each export's say what is trusted: every export who
 a bound declaration gets one line per declaration, `Trusted, not checked: <path> runs for
 <declaration>.` (`trusted_reached`). A Rust function of the wrong type is a type error that
 rustc reports at the macro.
+
+**What may come back into Lean.** What a trusted function returns becomes a Lean value in the middle
+of a computation, and Lean's code takes it for the value the declaration has at these arguments. So
+do the arguments that a trusted function gives to a Lean function it takes. A conversion there has
+to give the Lean value that the model gives. For a `Std.HashMap` or a `Std.HashSet` it may give
+another: the value is rebuilt from its entries, in the order Rust's map lists them (see
+Collections). Even a function that returns its argument, as its model does, would break a theorem
+about it. So `shim` rejects a result that is or holds one, and `callback` an argument of a Lean
+function, with the search that finds one in an element (`rebuilt` in `boundary.rs`). Accepted are a
+parameter of a bound declaration, lent or not, and the result of a Lean function: these go to Rust
+only. A parameter or the result of an export crosses once, and an argument is whatever Lean value it
+then is. A type that the declaration is generic in is the Lean object, unconverted, so it can stand
+for a map.
+
+What to do instead is to return the entries as an array and build the map in Lean. The function
+still has to return the array its model gives, so it fixes the order, as by sorting. The message says
+so.
+
+**A map or a set of the library, returned by a crate's function.** An `Inlean.HashMap` comes back
+into Lean unconverted, so nothing is rebuilt, and the generator accepts one as a result and as an
+argument of a Lean function. What the crate is trusted for is the model, and the model has a `shape`,
+which stands for all that the order of a listing depends on: the hash keys, the capacity and the
+history (see Collections). So the claim holds of a function that returns a map or a set it was given,
+changed by the operations its model names, in the model's order. A map made in Rust has hash keys of
+its own, which are never those of `Shape.initial`, and one whose capacity was changed by anything
+else has a history that the model does not: `reserve`, `shrink_to_fit`, `extend`, which reserves
+first, or an `entry` or a `get_mut` in place of an `insert`, which makes room before it looks for the
+key. For a new map the declaration takes an empty one, and Lean passes `{}`, which is the only way to
+the hash keys of the process. A theorem about `content` does not depend on any of this; one about a
+listing does. Rejecting such results would also reject the functions that keep to the rule, and the
+generator cannot tell them apart. So this is the crate's claim, like any other about a trusted
+function. `tests/foreign/tests/tables.rs` tests two such functions against their models, in what the
+maps hold and in their listings.
 
 **`Sync`.** Lean extracts a closed term, an expression with no free variables such as
 `Counter.zero.incr`, into a constant that is computed once and then read by every thread (see
@@ -1388,6 +1429,31 @@ structure, so it may not hold a float, a map, a type the crate names in `Cargo.t
 collection of the library, for which Lean has no equality. `held_problem` reports it for every
 signature, of an export or of a bound declaration, that mentions the collection.
 
+**Elements.** The models say that what is read out of a collection is what was put in:
+`(v.push x).back? = some x`. The collection holds the Rust value of `x`, made by `from_lean`, and
+the read gives Lean the `to_lean` of it. So the equation is true of the program exactly if Lean →
+Rust → Lean is the identity on the element type. A theorem about an argument of an export needs less
+than that: the argument comes in once.
+
+- The Rust types that inlean chose have it, at any depth, but for `Std.HashMap` and `Std.HashSet`.
+  Those cross as entries and are rebuilt through Lean's `ofArray`, in the order Rust's map lists
+  them. The order in which entries are put in is visible in Lean: in `toList`, where two keys share
+  a bucket. So the map that comes back has the same entries and may be another value. `rebuilt` in
+  `boundary.rs` finds one that a type is or holds, through type arguments, the block's own types at
+  their arguments and the elements of other collections, and `held_problem` rejects the collection.
+  Sorting the entries would not help: the map that went out was not built in sorted order.
+- An opaque or a foreign value is not converted, and the search stops at it: what its model holds
+  is not in the object.
+- A type the crate names under `types` has it if the crate keeps the contract of `Primitive`: the
+  conversions undo each other, a clone is the same value, and a value does not change through a
+  shared reference. The last two are needed because the collection clones the Rust value and lends
+  it. Such a type is accepted and trusted, as a trusted function is: the crate wrote the line in
+  `Cargo.toml`. A type with a proof may not hold one (see Structures that carry a proof).
+
+`held_problem` runs for every signature, of an export and of a bound declaration, and each operation
+of a collection is a bound declaration. So a collection that no export's signature mentions is
+rejected at the export that reaches an operation over it.
+
 **The generator.** `collection` in `boundary.rs` maps the four Lean type names to the Rust
 paths and says how many of their arguments are element types; the rest are instances. With it:
 
@@ -1396,8 +1462,8 @@ paths and says how many of their arguments are element types; the rest are insta
   as an object, by value or by reference (`impl Pass<T>`), and a reference is lent;
 - `crossing` visits the element types, so a structure inside a collection gets its Rust
   definition, and stops at the collection;
-- `held_problem` checks the key rule above, and then the element types as any type at the
-  boundary;
+- `held_problem` checks the key rule and the rule for elements above, and then the element types as
+  any type at the boundary;
 - `held_types` lists the whole Rust type of a collection, elements included, as a type the
   shim's result can hold, so `codec::returned_by_a_trusted_function::<HashMap<String, u64>>()`
   asserts that it is `Sync`. A collection that an operation returns can be in a constant every
@@ -1478,7 +1544,9 @@ signature made it version 6.
 be swapped for Rust's map from outside: Lean's compiler inlines and specializes it into its
 callers, so the IR has no `insert` or `get` left to redirect. At the boundary it is a
 `HashMap<K, V>`, and `Std.HashSet` a `HashSet<K>`; both cross through the two functions the
-driver adds for each map or set type in a signature (see the boundary above). Rust's map in
+driver adds for each map or set type in a signature (see the boundary above). One that goes to Rust
+and back may be another Lean value, so none is accepted where that would happen within a computation
+(see Collections, and Trusted functions and foreign types). Rust's map in
 Lean is `Inlean.HashMap` (see Collections).
 
 `Std.HashMap` at the boundary is still the right choice where Lean code does most of the work
@@ -1608,7 +1676,9 @@ a map listing in the order of the original (see Collections). Everything around 
 checked: a declaration is taken for an operation only if it is exactly the model function
 (`modelOf?`), compiled code cannot call a model function or look inside a model, and key and
 element types that would make the Rust collection disagree with the model are rejected. Each
-pair is tested against the model and against Lean's own `Array` and `Std.HashMap`.
+pair is tested against the model and against Lean's own `Array` and `Std.HashMap`. An element of a
+type of the crate's own is the one case where the claim needs the crate's word as well: that it keeps
+the contract of its `Primitive`.
 
 The runtime's `unsafe` code includes `unsafe impl Send` and `unsafe impl Sync` for
 `inlean::Nat` and `inlean::Int`. They rest on the rule above: what a `Nat` or an `Int` holds is
@@ -1701,7 +1771,7 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   the Rust stack. Lean's native code has the same limit but detects it.
 - Warnings from Lean are printed to stderr and are not attached to a span.
 - A panic in a trusted function leaks the Lean objects held by the generated code it unwinds
-  through.
+  through. So does a panic of a crate's `from_lean` in an operation of a collection.
 - A trusted function over a foreign type cannot be compared with its model by exporting the
   model, since no compiled code may use the model; it is tested in Rust alone.
 - Three errors are rustc's and point at the block, not at the Lean declaration: a Rust type
@@ -1740,6 +1810,16 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   `&Vec<(T0, u32)>`. Nothing over a type parameter is lent.
 - No `BTreeMap` or `BTreeSet`. Their order is defined, so the model is simple, but the order of
   keys in Rust has to be the order in Lean, which needs its own rule for keys.
+- An operation of a collection whose signature has a type of its own that the crate names under
+  `types` does not compile. The shim gives the Rust function the crate's type for every type in the
+  signature, the elements and the rest alike, and the functions of the runtime's `collections` module
+  are generic in the elements only: an index and a size are `inlean::Nat` there. With `Nat` named,
+  whatever the elements are, that is `size` (and `isEmpty`, which is Lean code over it) of all four
+  collections, `get?` and `getD` of `Vec` and `VecDeque`, and `v[i]`, `set` and `truncate` of `Vec`.
+  With `Bool` named it is the operations that return a `Bool` or take a test (`contains`, `any`,
+  `all`, `filter`, `find?`), and with `Option String`, `Array String` or `String × String` named,
+  over elements of `String`, those whose signature has that type. No operation has an `Int` or a
+  `BitVec` of its own. The error is rustc's, "mismatched types" at the macro.
 - The hasher is the standard one: `HashMap<K, V, S>` with another `S` is another type.
 - `instantiate` is written by hand, once per collection and element types. The driver could
   say which lines are missing where a type appears in an exported signature; a macro cannot
@@ -1935,6 +2015,31 @@ install Lean: with elan, or by pointing `INLEAN_LEAN_TOOLCHAIN` at a toolchain.
   parts are `h.1` and `h.2`.
 - `Std.HashMap.ofList [(0, "a"), (8, "b"), (16, "c")]` lists its keys as `[16, 0, 8]`, and the same
   entries in reverse order as `[0, 16, 8]`.
+- A `Std.HashMap Nat String` with the keys 0, 8 and 16, which share a bucket of Lean's table while it
+  is small, pushed onto an `Inlean.Vec` and read back listed its keys in another order than before in
+  114 of 200 calls, each with a Rust map made anew: a function that Lean proved to return `true`
+  returned `false`. With the keys 1, 2 and 3 it did in none of 200. This is why an element may not
+  hold one.
+- The same map given to a trusted function that returns its argument, as its model does, came back in
+  another order in 126 of 200 calls, against a theorem again. This is why a bound declaration may not
+  return one.
+- With `BitVec 128` as a `u64` whose `from_lean` saturates, `2 ^ 100 + 1` pushed onto an
+  `Inlean.Vec` and read back was another number, and a function proved to return `true` returned
+  `false`. A Rust value that goes to Lean and comes back is the same value under these conversions,
+  which is why the contract of `Primitive` has the other direction too. With a `from_lean` that
+  panics the call returns nothing, and one Lean object is leaked.
+- With such a `BitVec 128` whose conversions are exact and whose `clone` gives another number, a
+  function proved to return `true` returned `false`: it compares the first element of a `Vec` before
+  and after a `push` onto a copy.
+- A trusted function that returned `(0..8).map(|k| (k, k)).collect()` for a model that inserts the
+  same entries into `{}` listed its keys in another order in each of two calls, against a theorem
+  that they are the same: `false` in 200 of 200 calls. So did a function that gave such maps to a Lean
+  function that lists the keys.
+- Rust's `HashMap` over 1,000 maps with keys removed, 40 entries put in by a loop of `insert`, against
+  the same done to a clone in another way (`rustc` 1.100 nightly): the same loop listed the keys in
+  the same order in all of them. With `extend` the order differed in 164, with `reserve` first in all,
+  with `shrink_to_fit` first in 511, with `entry(k).or_insert(0)` or with `get_mut` where the key was
+  there in 2, and with `collect` in all.
 - A struct in a private module with private fields, exported again with `pub use`, cannot be built,
   changed or copied with struct-update syntax by the module around it: E0451 and E0616. `use
   super::*;` inside gives the other generated types, the private imports of the module around it,

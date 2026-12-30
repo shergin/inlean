@@ -241,7 +241,7 @@ A Rust type of the crate takes part in a block at one of three levels, each name
 
 | Level | What Lean code does with the value | What the crate trusts |
 | --- | --- | --- |
-| [primitive](https://github.com/shergin/inlean/blob/main/docs/guide/primitive-types.md) | computes with it as a Lean type, such as `ruint`'s `U256` as `BitVec 256`, converted at each crossing | that its conversions are total, and a round trip returns the same value |
+| [primitive](https://github.com/shergin/inlean/blob/main/docs/guide/primitive-types.md) | computes with it as a Lean type, such as `ruint`'s `U256` as `BitVec 256`, converted at each crossing | that its conversions undo each other, in both directions |
 | [opaque](https://github.com/shergin/inlean/blob/main/docs/guide/opaque-types.md) | carries it unconverted, and cannot look inside or make one | nothing about the type |
 | [foreign](https://github.com/shergin/inlean/blob/main/docs/guide/foreign-types.md) | carries it unconverted; Rust functions operate on it, and proofs use a Lean type of the block as its model | that each of those functions matches its model |
 
@@ -318,8 +318,9 @@ roughly 35,000 results and check that calls leave no live objects behind; the ru
 also run under Miri, which checks its `unsafe` code.
 
 A crate can trust more, for itself only: each entry under `[package.metadata.inlean.trusted]`
-has a Rust function run in place of a Lean declaration. Without such an entry, a crate trusts
-nothing beyond the above. [What is proved, and what is
+has a Rust function run in place of a Lean declaration, and each entry under
+`[package.metadata.inlean.types]` has the crate's own code convert a type. Without such an entry,
+a crate trusts nothing beyond the above. [What is proved, and what is
 trusted](https://github.com/shergin/inlean/blob/main/docs/guide/trust.md) lists [what fails the
 build](https://github.com/shergin/inlean/blob/main/docs/guide/trust.md#what-fails-the-build),
 and [principle 3](https://github.com/shergin/inlean/blob/main/docs/principles/3-what-you-proved-is-what-runs.md)

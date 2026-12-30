@@ -66,6 +66,7 @@ const DOCUMENTS: &[Document] = &[
         Whole(example!("rust_functions_quote")),
         Whole(example!("rust_functions_closures")),
         Part(example!("rust_functions_url_host")), // lean: `Url.host`
+        Whole(example!("rust_functions_insert_all")),
         Part(example!("rust_functions_model")),    // lean: `mulDivModel`
         Part(example!("rust_functions_model")),    // `#[test] fn mul_div_matches_its_model`
     ]),
