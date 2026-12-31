@@ -911,6 +911,26 @@ impl<T: Clone + 'static> Codec for Opaque<T> {
     }
 }
 
+impl<T: Clone + 'static> Opaque<T> {
+    /// The Lean value of what `change` makes of the Rust value of `value`: `into_lean` of
+    /// `change` of `from_lean`. Where nothing else refers to the object, the value is changed
+    /// in it, and no object is freed or made. This is how a Rust function that takes a value
+    /// and returns one of the same type is called.
+    #[doc(hidden)]
+    #[inline]
+    pub fn update(value: Value<Self>, change: impl FnOnce(T) -> T) -> Value<Self> {
+        unsafe {
+            // As in `from_lean`: a value that is only lent to the object is not its to give.
+            if o::is_exclusive(value.as_raw()) && !o::is_lent(value.as_raw()) {
+                let object = value.into_raw();
+                o::update_external(object, change);
+                return Value::from_raw(object);
+            }
+        }
+        Self::into_lean(change(Self::from_lean(value)))
+    }
+}
+
 /// A value of a type that an exported function is generic in: a type the Rust caller chooses.
 /// Lean's code is compiled for every type at once, so it cannot look inside a value of it, and
 /// nothing is converted. The object holds the Rust value itself, as for [`Opaque`]. The value

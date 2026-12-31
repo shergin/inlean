@@ -429,13 +429,20 @@ pub(crate) unsafe fn take_held<T: Hold>(o: Obj) -> T {
     check_held::<T>(o);
     let held = o.0.cast::<Held<T>>();
     let value = std::ptr::addr_of!((*held).value).read();
+    free_emptied::<T>(o);
+    value
+}
+
+/// Releases the memory of an object made to hold a `T`, whose value has been moved out.
+/// Always inlined, since every held value that leaves Lean comes through here.
+#[inline(always)]
+unsafe fn free_emptied<T: Hold>(o: Obj) {
     if fits_blocks::<T>() {
         deallocate(o.0, size_of::<Held<T>>());
     } else {
         count_object(-1);
         dealloc(o.0.cast(), Layout::new::<Held<T>>());
     }
-    value
 }
 
 /// The value of an object the caller owns, for changing in place: `o` itself if nothing
@@ -571,6 +578,31 @@ pub(crate) unsafe fn external<'a, T: Clone>(o: Obj) -> &'a T {
 /// reference to it.
 pub(crate) unsafe fn take_external<T: Clone>(o: Obj) -> T {
     take_held::<External<T>>(o).value
+}
+
+/// Replaces the external value of an object nothing else refers to with what `change` makes
+/// of it. The value moves out and back, and the object stays.
+///
+/// # Safety
+/// `o` was made by [`hold_external`] for a value of type `T`, and the caller owns the only
+/// reference to it. If `change` panics, the object is freed.
+#[inline]
+pub(crate) unsafe fn update_external<T: Clone>(o: Obj, change: impl FnOnce(T) -> T) {
+    /// An object whose value `change` has. Dropped only when `change` panics.
+    struct Emptied<T: Clone>(Obj, std::marker::PhantomData<T>);
+
+    impl<T: Clone> Drop for Emptied<T> {
+        #[cold]
+        fn drop(&mut self) {
+            unsafe { free_emptied::<External<T>>(self.0) }
+        }
+    }
+
+    check_held::<External<T>>(o);
+    let value = std::ptr::addr_of_mut!((*o.0.cast::<Held<External<T>>>()).value.value);
+    let emptied = Emptied::<T>(o, std::marker::PhantomData);
+    value.write(change(value.read()));
+    std::mem::forget(emptied);
 }
 
 /// Frees an object that holds an external value of whatever type.

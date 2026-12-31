@@ -169,6 +169,12 @@ impl Nat {
         Nat(nat::of_limb_iter(limbs.into_iter()))
     }
 
+    /// The number, if it is in the pointer bits.
+    #[inline]
+    pub(crate) fn small(&self) -> Option<usize> {
+        unsafe { nat::small(self.0) }
+    }
+
     /// The 64-bit limbs of the number, least significant first, without leading zeros.
     pub fn to_limbs(&self) -> Vec<u64> {
         unsafe { nat::with_limbs(self.0, <[u64]>::to_vec) }

@@ -37,47 +37,65 @@ pub trait Slot<T>: Sized {
 }
 
 impl<T> Slot<T> for T {
+    #[inline]
     fn of(collection: T) -> T {
         collection
     }
 
+    #[inline]
     fn inner(&self) -> &T {
         self
     }
 
+    #[inline]
     fn inner_mut(&mut self) -> &mut T {
         self
     }
 
+    #[inline]
     fn into_inner(self) -> T {
         self
     }
 }
 
 impl<T: Clone> Slot<T> for Arc<T> {
+    #[inline]
     fn of(collection: T) -> Arc<T> {
         Arc::new(collection)
     }
 
+    #[inline]
     fn inner(&self) -> &T {
         self
     }
 
+    #[inline]
     fn inner_mut(&mut self) -> &mut T {
         Arc::make_mut(self)
     }
 
+    #[inline]
     fn into_inner(self) -> T {
         Arc::unwrap_or_clone(self)
     }
 }
 
 /// The place that `index` names in a collection, if a collection can have one.
+#[inline]
 fn place(index: &Nat) -> Option<usize> {
+    index.small().or_else(|| large_place(index))
+}
+
+/// [`place`] of a number outside the pointer bits, which only a collection of elements
+/// without a size, such as `()`, can have a place for.
+#[cold]
+#[inline(never)]
+fn large_place(index: &Nat) -> Option<usize> {
     u64::try_from(index).ok().and_then(|index| usize::try_from(index).ok())
 }
 
 /// A number of elements as Lean counts it.
+#[inline]
 fn count(elements: usize) -> Nat {
     Nat::from(elements as u64)
 }
@@ -103,11 +121,13 @@ pub mod vec {
         S::of(Vec::new())
     }
 
+    #[inline]
     pub fn push<S: Slot<Vec<T>>, T>(mut vec: S, element: T) -> S {
         vec.inner_mut().push(element);
         vec
     }
 
+    #[inline]
     pub fn pop<S: Slot<Vec<T>>, T>(mut vec: S) -> S {
         if !vec.inner().is_empty() {
             vec.inner_mut().pop();
@@ -115,19 +135,23 @@ pub mod vec {
         vec
     }
 
+    #[inline]
     pub fn back<S: Slot<Vec<T>>, T: Clone>(vec: &S) -> Option<T> {
         vec.inner().last().cloned()
     }
 
+    #[inline]
     pub fn size<S: Slot<Vec<T>>, T>(vec: &S) -> Nat {
         count(vec.inner().len())
     }
 
+    #[inline]
     pub fn get<S: Slot<Vec<T>>, T: Clone>(vec: &S, index: &Nat) -> Option<T> {
         vec.inner().get(place(index)?).cloned()
     }
 
     /// The element at `index`, or `fallback`, which is copied only if it is the answer.
+    #[inline]
     pub fn get_or<S: Slot<Vec<T>>, T: Clone>(vec: &S, index: &Nat, fallback: impl Borrow<T>) -> T {
         match place(index).and_then(|index| vec.inner().get(index)) {
             Some(element) => element.clone(),
@@ -136,17 +160,17 @@ pub mod vec {
     }
 
     /// The element at `index`, which Lean has a proof is there.
+    #[inline]
     pub fn index<S: Slot<Vec<T>>, T: Clone>(vec: &S, index: &Nat) -> T {
         let element = place(index).and_then(|index| vec.inner().get(index));
         element.expect("inlean: an index Lean proved to be in range is not").clone()
     }
 
+    #[inline]
     pub fn set<S: Slot<Vec<T>>, T>(mut vec: S, index: &Nat, element: T) -> S {
         // A place that is not there is found before the collection is made this holder's own.
-        if place(index).is_some_and(|index| index < vec.inner().len()) {
-            if let Some(slot) = place(index).and_then(|index| vec.inner_mut().get_mut(index)) {
-                *slot = element;
-            }
+        if let Some(index) = place(index).filter(|&index| index < vec.inner().len()) {
+            vec.inner_mut()[index] = element;
         }
         vec
     }
@@ -219,16 +243,19 @@ pub mod vec_deque {
         S::of(VecDeque::new())
     }
 
+    #[inline]
     pub fn push_back<S: Slot<VecDeque<T>>, T>(mut deque: S, element: T) -> S {
         deque.inner_mut().push_back(element);
         deque
     }
 
+    #[inline]
     pub fn push_front<S: Slot<VecDeque<T>>, T>(mut deque: S, element: T) -> S {
         deque.inner_mut().push_front(element);
         deque
     }
 
+    #[inline]
     pub fn pop_back<S: Slot<VecDeque<T>>, T>(mut deque: S) -> S {
         if !deque.inner().is_empty() {
             deque.inner_mut().pop_back();
@@ -236,6 +263,7 @@ pub mod vec_deque {
         deque
     }
 
+    #[inline]
     pub fn pop_front<S: Slot<VecDeque<T>>, T>(mut deque: S) -> S {
         if !deque.inner().is_empty() {
             deque.inner_mut().pop_front();
@@ -243,22 +271,27 @@ pub mod vec_deque {
         deque
     }
 
+    #[inline]
     pub fn front<S: Slot<VecDeque<T>>, T: Clone>(deque: &S) -> Option<T> {
         deque.inner().front().cloned()
     }
 
+    #[inline]
     pub fn back<S: Slot<VecDeque<T>>, T: Clone>(deque: &S) -> Option<T> {
         deque.inner().back().cloned()
     }
 
+    #[inline]
     pub fn size<S: Slot<VecDeque<T>>, T>(deque: &S) -> Nat {
         count(deque.inner().len())
     }
 
+    #[inline]
     pub fn get<S: Slot<VecDeque<T>>, T: Clone>(deque: &S, index: &Nat) -> Option<T> {
         deque.inner().get(place(index)?).cloned()
     }
 
+    #[inline]
     pub fn get_or<S: Slot<VecDeque<T>>, T: Clone>(deque: &S, index: &Nat, fallback: impl Borrow<T>) -> T {
         match place(index).and_then(|index| deque.inner().get(index)) {
             Some(element) => element.clone(),

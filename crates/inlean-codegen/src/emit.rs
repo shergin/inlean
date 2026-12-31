@@ -323,10 +323,12 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
         None => format!("{runtime}::Obj"),
     };
     let mut params = Vec::new();
-    // What is made before the call: the Rust values of the arguments Lean gives up, and the
-    // Lean values of the ones it lends, which keep their references.
-    let mut before = Vec::new();
+    // The body. First what is made before the call: the Rust values of the arguments Lean gives
+    // up, and the Lean values of the ones it lends, which keep their references.
+    let mut body = Vec::new();
     let mut lent = Vec::new();
+    // The arguments Lean gives up, each with its codec and its place in `body`.
+    let mut given_up = Vec::new();
     let mut args = Vec::new();
     // Where Lean proved something of what it passes, the function is `unsafe` whatever it takes:
     // the claim that Lean passed the arguments is the caller's.
@@ -358,7 +360,7 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
             params.push(format!("x_{i}: {}", repr(ir.ty)));
             // A function Lean lends stays Lean's. One it gives up is released after the call.
             let function = format!("{runtime}::Function::from_raw(x_{i})");
-            before.push(match ir.borrow {
+            body.push(match ir.borrow {
                 true => format!("let f{i} = ::core::mem::ManuallyDrop::new({function});"),
                 false => format!("let f{i} = {function};"),
             });
@@ -390,12 +392,13 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
             args.push(format!("<{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::{from}(x_{i}))"));
         } else if ir.borrow {
             objects = true;
-            before.push(format!("let l{i} = ::core::mem::ManuallyDrop::new({runtime}::Value::<{codec}>::from_raw(x_{i}));"));
+            body.push(format!("let l{i} = ::core::mem::ManuallyDrop::new({runtime}::Value::<{codec}>::from_raw(x_{i}));"));
             lent.push((i, codec.clone()));
             args.push(format!("a{i}"));
         } else {
             objects = true;
-            before.push(format!("let a{i} = <{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::from_raw(x_{i}));"));
+            given_up.push((i, codec.clone(), body.len()));
+            body.push(format!("let a{i} = <{codec} as {runtime}::Codec>::from_lean({runtime}::Value::<{codec}>::from_raw(x_{i}));"));
             args.push(format!("a{i}"));
         }
     }
@@ -424,6 +427,17 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     for (i, codec) in lent.iter().rev() {
         call = format!("<{codec} as {runtime}::Codec>::lend(&l{i}, |a{i}| {call})");
     }
+    // A function that takes a value Lean holds as it is and returns one of the same type, as
+    // `Vec.set` does, usually returns the value it took, changed. The value then stays in its
+    // object, where taking it out would free the object for the result to need a new one.
+    let kept = codec.starts_with(&format!("{runtime}::codec::Opaque<"));
+    if let Some((i, _, at)) = given_up.iter().find(|(_, taken, _)| kept && taken == codec) {
+        body[*at] = format!("let v{i} = {runtime}::Value::<{codec}>::from_raw(x_{i});");
+        body.push(format!("<{codec}>::update(v{i}, |a{i}| {call}).into_raw()"));
+    } else {
+        body.push(format!("let result = {call};"));
+        body.push(format!("<{codec} as {runtime}::Codec>::into_lean(result).into_raw()"));
+    }
     // Lean keeps the value of a closed term for every thread. A value the function returns
     // can be part of one, so the Rust values it holds must be `Sync`.
     let mut held = Vec::new();
@@ -435,6 +449,8 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     };
     let _ = writeln!(out, "#[doc = {:?}]", format!(" `{}`, which runs `{path}`: {whose}.", decl.name));
     let _ = writeln!(out, "#[doc(hidden)]");
+    // The code that calls it is in another module, which rustc may compile apart from this one.
+    let _ = writeln!(out, "#[inline]");
     let _ = writeln!(out, "#[allow(dead_code, non_snake_case, unused_parens, unused_unsafe, unused_variables, clippy::all)]");
     let qualifier = if objects { "unsafe " } else { "" };
     // A declaration that is generic in a type has a lifetime for the values of that type.
@@ -458,11 +474,9 @@ fn shim(module: &Module, decl: &Decl, path: &str, trust: Trust, module_name: &st
     // What Lean passes is a value of the parameter's type; the claim is Lean's compiler's.
     let (open, close) = if objects { ("    unsafe {\n", "    }\n") } else { ("", "") };
     out.push_str(open);
-    for statement in &before {
+    for statement in &body {
         let _ = writeln!(out, "        {statement}");
     }
-    let _ = writeln!(out, "        let result = {call};");
-    let _ = writeln!(out, "        <{codec} as {runtime}::Codec>::into_lean(result).into_raw()");
     out.push_str(close);
     if constant {
         let _ = writeln!(out, "    }}");

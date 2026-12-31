@@ -155,7 +155,8 @@ unsafe fn compare_big(a: Obj, b: Obj) -> Ordering {
 }
 
 /// The value as a machine word, if it is small enough to be an amount of memory.
-unsafe fn small(o: Obj) -> Option<usize> {
+#[inline]
+pub(crate) unsafe fn small(o: Obj) -> Option<usize> {
     is_scalar(o).then(|| unbox(o))
 }
 
