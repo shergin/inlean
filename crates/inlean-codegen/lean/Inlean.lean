@@ -133,8 +133,17 @@ variable [Ops α]
 @[inline] def toArray (v : Vec α) : Array α := Ops.toArray v
 /-- A `Vec` of the elements of a Lean array. Each is converted. -/
 @[inline] def ofArray (a : Array α) : Vec α := Ops.ofArray a
+/--
+`foldl` over the `k` elements from `i` on. It is a loop in Lean, and not `Ops.foldl`, so that
+Lean compiles it for each `f`: Rust's loop calls `f` as a closure, which takes and returns
+every number as an object.
+-/
+@[specialize] def foldl.go {β : Type} (v : Vec α) (f : β → α → β) : (k i : Nat) → i + k = v.items.size → β → β
+  | 0, _, _, acc => acc
+  | k + 1, i, h, acc => go v f k (i + 1) (by omega) (f acc (Ops.get v i (by omega)))
 /-- `f` applied to what it gave for the elements before and to each element in turn, from `init`. -/
-@[inline] def foldl {β : Type} (v : Vec α) (f : β → α → β) (init : β) : β := Ops.foldl f init v
+@[inline] def foldl {β : Type} (v : Vec α) (f : β → α → β) (init : β) : β :=
+  foldl.go v f v.size 0 (by simp [size, Ops.size_eq, Model.size]) init
 /-- Whether `p` holds for some element. -/
 @[inline] def any (v : Vec α) (p : α → Bool) : Bool := Ops.any v p
 /-- Whether `p` holds for every element. -/
@@ -179,8 +188,15 @@ instance {m : Type u → Type v} [Monad m] : ForIn m (Vec α) α := ⟨fun v ini
   simp [reverse, Ops.reverse_eq, Model.reverse]
 @[simp] theorem toArray_eq (v : Vec α) : v.toArray = v.items := by simp [toArray, Ops.toArray_eq, Model.toArray]
 @[simp] theorem items_ofArray (a : Array α) : (ofArray a).items = a := by simp [ofArray, Ops.ofArray_eq, Model.ofArray]
+theorem foldl.go_eq {β : Type} (v : Vec α) (f : β → α → β) (k i : Nat) (h : i + k = v.items.size) (acc : β) :
+    foldl.go v f k i h acc = (v.items.toList.drop i).foldl f acc := by
+  induction k generalizing i acc with
+  | zero => simp [foldl.go, List.drop_eq_nil_of_le (show v.items.toList.length ≤ i by simp; omega)]
+  | succ k ih =>
+    rw [foldl.go, ih, List.drop_eq_getElem_cons (show i < v.items.toList.length by simp; omega)]
+    simp [Ops.get_eq, Model.get]
 @[simp] theorem foldl_eq {β : Type} (v : Vec α) (f : β → α → β) (init : β) : v.foldl f init = v.items.foldl f init := by
-  simp [foldl, Ops.foldl_eq, Model.foldl]
+  simp [foldl, foldl.go_eq]
 @[simp] theorem any_eq (v : Vec α) (p : α → Bool) : v.any p = v.items.any p := by simp [any, Ops.any_eq, Model.any]
 @[simp] theorem all_eq (v : Vec α) (p : α → Bool) : v.all p = v.items.all p := by simp [all, Ops.all_eq, Model.all]
 @[simp] theorem items_filter (v : Vec α) (p : α → Bool) : (v.filter p).items = v.items.filter p := by
