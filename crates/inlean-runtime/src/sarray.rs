@@ -29,6 +29,7 @@ impl Hold for Vec<f64> {
 
 /// The size in bytes of the elements of a scalar array, kept in its header so that the
 /// object can be freed without knowing its type.
+#[inline]
 unsafe fn element_size(o: Obj) -> u8 {
     (*o.header()).other()
 }
@@ -47,6 +48,7 @@ where
     hold(items)
 }
 
+#[inline]
 unsafe fn items<'a, T: 'a>(a: Obj) -> &'a Vec<T>
 where
     Vec<T>: Hold,
@@ -56,6 +58,7 @@ where
 
 /// The elements of an array the caller owns, for changing in place: `a` itself if nothing
 /// else refers to it, and otherwise a copy, with the reference to `a` given up.
+#[inline]
 unsafe fn exclusive<'a, T: 'a>(a: Obj) -> (Obj, &'a mut Vec<T>)
 where
     Vec<T>: Hold,
@@ -73,6 +76,7 @@ where
 }
 
 /// An index given as a `Nat`, if it is inside an array of `len` elements.
+#[inline]
 unsafe fn index(i: Obj, len: usize) -> Option<usize> {
     (is_scalar(i) && unbox(i) < len).then(|| unbox(i))
 }
@@ -149,6 +153,7 @@ pub unsafe fn byte_array_size(a: Obj) -> Obj {
     box_(bytes(a).len())
 }
 
+#[inline]
 pub unsafe fn sarray_size(a: Obj) -> usize {
     match element_size(a) {
         1 => items::<u8>(a).len(),
@@ -156,6 +161,7 @@ pub unsafe fn sarray_size(a: Obj) -> usize {
     }
 }
 
+#[inline]
 pub unsafe fn byte_array_uget(a: Obj, i: usize) -> u8 {
     bytes(a)[i]
 }
@@ -166,6 +172,7 @@ pub unsafe fn byte_array_fget(a: Obj, i: Obj) -> u8 {
 }
 
 /// Lean's `bytes[i]!`: an index outside the array is a panic.
+#[inline]
 pub unsafe fn byte_array_get(a: Obj, i: Obj) -> u8 {
     match index(i, bytes(a).len()) {
         Some(i) => bytes(a)[i],
@@ -173,23 +180,27 @@ pub unsafe fn byte_array_get(a: Obj, i: Obj) -> u8 {
     }
 }
 
+#[inline]
 pub unsafe fn byte_array_push(a: Obj, byte: u8) -> Obj {
     let (a, items) = exclusive::<u8>(a);
     items.push(byte);
     a
 }
 
+#[inline]
 pub unsafe fn byte_array_uset(a: Obj, i: usize, byte: u8) -> Obj {
     let (a, items) = exclusive::<u8>(a);
     items[i] = byte;
     a
 }
 
+#[inline]
 pub unsafe fn byte_array_fset(a: Obj, i: Obj, byte: u8) -> Obj {
     byte_array_uset(a, unbox(i), byte)
 }
 
 /// Lean's `bytes.set! i b`: an index outside the array is a panic.
+#[inline]
 pub unsafe fn byte_array_set(a: Obj, i: Obj, byte: u8) -> Obj {
     match index(i, bytes(a).len()) {
         Some(i) => byte_array_uset(a, i, byte),
@@ -273,19 +284,23 @@ pub unsafe fn float_array_data(a: Obj) -> Obj {
     crate::array::from_vec(boxed)
 }
 
+#[inline]
 pub unsafe fn float_array_size(a: Obj) -> Obj {
     box_(items::<f64>(a).len())
 }
 
+#[inline]
 pub unsafe fn float_array_uget(a: Obj, i: usize) -> f64 {
     items::<f64>(a)[i]
 }
 
+#[inline]
 pub unsafe fn float_array_fget(a: Obj, i: Obj) -> f64 {
     items::<f64>(a)[unbox(i)]
 }
 
 /// Lean's `values[i]!`: an index outside the array is a panic.
+#[inline]
 pub unsafe fn float_array_get(a: Obj, i: Obj) -> f64 {
     match index(i, items::<f64>(a).len()) {
         Some(i) => items::<f64>(a)[i],
@@ -293,22 +308,26 @@ pub unsafe fn float_array_get(a: Obj, i: Obj) -> f64 {
     }
 }
 
+#[inline]
 pub unsafe fn float_array_push(a: Obj, value: f64) -> Obj {
     let (a, items) = exclusive::<f64>(a);
     items.push(value);
     a
 }
 
+#[inline]
 pub unsafe fn float_array_uset(a: Obj, i: usize, value: f64) -> Obj {
     let (a, items) = exclusive::<f64>(a);
     items[i] = value;
     a
 }
 
+#[inline]
 pub unsafe fn float_array_fset(a: Obj, i: Obj, value: f64) -> Obj {
     float_array_uset(a, unbox(i), value)
 }
 
+#[inline]
 pub unsafe fn float_array_set(a: Obj, i: Obj, value: f64) -> Obj {
     match index(i, items::<f64>(a).len()) {
         Some(i) => float_array_uset(a, i, value),

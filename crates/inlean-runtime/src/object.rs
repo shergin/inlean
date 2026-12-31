@@ -442,15 +442,19 @@ pub(crate) unsafe fn take_held<T: Hold>(o: Obj) -> T {
 /// else refers to it, and otherwise a copy, with the reference to `o` given up.
 #[inline]
 pub(crate) unsafe fn held_mut<'a, T: Hold>(o: Obj) -> (Obj, &'a mut T) {
-    let o = if is_exclusive(o) {
-        o
-    } else {
-        let copy = hold(held::<T>(o).copy());
-        dec_ref(o);
-        copy
-    };
+    let o = if is_exclusive(o) { o } else { copied::<T>(o) };
     check_held::<T>(o);
     (o, &mut (*o.0.cast::<Held<T>>()).value)
+}
+
+/// A new object that holds a copy of the value of `o`, with the reference to `o` given up.
+/// Apart from [`held_mut`], which is inlined into loops that hardly ever copy.
+#[cold]
+#[inline(never)]
+unsafe fn copied<T: Hold>(o: Obj) -> Obj {
+    let copy = hold(held::<T>(o).copy());
+    dec_ref(o);
+    copy
 }
 
 /// The value an object holds, giving up one reference to the object: the value itself if
