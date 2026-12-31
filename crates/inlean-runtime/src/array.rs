@@ -141,6 +141,23 @@ pub unsafe fn array_get(default: Obj, a: Obj, i: Obj) -> Obj {
     item
 }
 
+/// `array_get_borrowed` at an index that is a machine integer, for which no `Nat` is made.
+#[inline]
+pub unsafe fn array_get_borrowed_at(a: Obj, i: u64) -> Obj {
+    match usize::try_from(i).ok().and_then(|i| elements(a).get(i)) {
+        Some(&item) => item,
+        None => out_of_bounds(),
+    }
+}
+
+/// `array_get` at an index that is a machine integer, for which no `Nat` is made.
+#[inline]
+pub unsafe fn array_get_at(a: Obj, i: u64) -> Obj {
+    let item = array_get_borrowed_at(a, i);
+    inc(item);
+    item
+}
+
 #[inline]
 pub unsafe fn array_uset(a: Obj, i: usize, value: Obj) -> Obj {
     let (a, items) = exclusive(a);

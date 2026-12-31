@@ -627,6 +627,26 @@ fn has_self_tail_call(block: &Block, sym: &str) -> bool {
     nested || here || in_alts
 }
 
+/// How often a function uses a variable, by what the use needs of it.
+#[derive(Default, Clone, Copy)]
+struct Uses {
+    /// As the index of an `arr[i]!`, which only needs its number.
+    index: u32,
+    /// As the default of an `arr[i]!`, which the runtime does not read.
+    default: u32,
+    /// To give up a reference to it.
+    dec: u32,
+    /// Anything else, which needs the value itself.
+    other: u32,
+}
+
+/// The parts of an `arr[i]!`: the default, the array and the index.
+struct ArrayRead<'a> {
+    /// Whether the element is only borrowed from the array.
+    borrowed: bool,
+    parts: [&'a Arg; 3],
+}
+
 struct FnEmitter<'a> {
     module: &'a Module,
     decl: &'a Decl,
@@ -637,6 +657,12 @@ struct FnEmitter<'a> {
     /// variable. They are not emitted; a call that only converts one to a machine integer is
     /// folded instead.
     nat_literals: HashMap<Var, String>,
+    /// With objects only: how the function uses each variable.
+    uses: HashMap<Var, Uses>,
+    /// With objects only: `Nat`s made of a machine integer that only serve as the index of an
+    /// `arr[i]!`, with the variable of the integer. They are not emitted; the array is read at
+    /// the integer.
+    indexes: HashMap<Var, Var>,
     /// Join points that a `jmp` at the current position may target, with their parameters.
     join_points: Vec<(JoinPoint, &'a [Param])>,
     /// The name of the snippet's module, which the functions beside it are named after.
@@ -664,6 +690,8 @@ impl<'a> FnEmitter<'a> {
             objects,
             out: String::new(),
             nat_literals: HashMap::new(),
+            uses: HashMap::new(),
+            indexes: HashMap::new(),
             join_points: Vec::new(),
             module_name,
         }
@@ -693,7 +721,112 @@ impl<'a> FnEmitter<'a> {
         ty.scalar().is_none()
     }
 
+    /// The parts of the call of `callee` with `args` if it is an `arr[i]!`.
+    fn array_read<'b>(&self, callee: &Decl, args: &'b [Arg]) -> Option<ArrayRead<'b>> {
+        let borrowed = match &callee.kind {
+            DeclKind::Extern(Some(symbol)) if symbol == "lean_array_get_borrowed" => true,
+            DeclKind::Extern(Some(symbol)) if symbol == "lean_array_get" => false,
+            _ => return None,
+        };
+        if self.is_bound(callee) || callee.params.len() != args.len() {
+            return None;
+        }
+        // Without the type of the elements, which is not passed.
+        let passed = callee.params.iter().zip(args).filter(|(p, _)| !matches!(p.ty, Ty::Erased | Ty::Void)).map(|(_, a)| a);
+        let parts = passed.collect::<Vec<_>>().try_into().ok()?;
+        Some(ArrayRead { borrowed, parts })
+    }
+
+    /// Adds up in `self.uses` how `block` uses each variable.
+    fn count_uses(&mut self, block: &Block) {
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let(_, _, Expr::Fap(sym, args)) => {
+                    let read = self.module.decl(sym).and_then(|callee| self.array_read(callee, args));
+                    if let Some(ArrayRead { parts: [default, array, index], .. }) = read {
+                        self.use_arg(default, |uses| &mut uses.default);
+                        self.use_arg(array, |uses| &mut uses.other);
+                        self.use_arg(index, |uses| &mut uses.index);
+                    } else {
+                        args.iter().for_each(|arg| self.use_arg(arg, |uses| &mut uses.other));
+                    }
+                }
+                Stmt::Let(_, _, expr) => match expr {
+                    Expr::Ctor(_, args) | Expr::Pap(_, args) | Expr::Fap(_, args) => {
+                        args.iter().for_each(|arg| self.use_arg(arg, |uses| &mut uses.other));
+                    }
+                    Expr::Reuse(x, _, _, args) | Expr::Ap(x, args) => {
+                        self.use_arg(&Arg::Var(*x), |uses| &mut uses.other);
+                        args.iter().for_each(|arg| self.use_arg(arg, |uses| &mut uses.other));
+                    }
+                    Expr::Reset(_, x)
+                    | Expr::Proj(_, x)
+                    | Expr::UProj(_, x)
+                    | Expr::SProj(_, _, x)
+                    | Expr::Box(_, x)
+                    | Expr::Unbox(x)
+                    | Expr::IsShared(x) => self.use_arg(&Arg::Var(*x), |uses| &mut uses.other),
+                    Expr::Num(_) | Expr::Str(_) => {}
+                },
+                Stmt::JoinPoint(_, _, body) => self.count_uses(body),
+                Stmt::Set(x, _, value) => {
+                    self.use_arg(&Arg::Var(*x), |uses| &mut uses.other);
+                    self.use_arg(value, |uses| &mut uses.other);
+                }
+                Stmt::USet(x, _, value) | Stmt::SSet(x, _, _, value, _) => {
+                    self.use_arg(&Arg::Var(*x), |uses| &mut uses.other);
+                    self.use_arg(&Arg::Var(*value), |uses| &mut uses.other);
+                }
+                Stmt::SetTag(x, _) | Stmt::Inc { var: x, .. } | Stmt::Del(x) => {
+                    self.use_arg(&Arg::Var(*x), |uses| &mut uses.other);
+                }
+                Stmt::Dec { var, .. } => self.use_arg(&Arg::Var(*var), |uses| &mut uses.dec),
+            }
+        }
+        match &block.term {
+            Terminator::Case { var, alts, .. } => {
+                self.use_arg(&Arg::Var(*var), |uses| &mut uses.other);
+                alts.iter().for_each(|(_, body)| self.count_uses(body));
+            }
+            Terminator::Ret(arg) => self.use_arg(arg, |uses| &mut uses.other),
+            Terminator::Jmp(_, args) => args.iter().for_each(|arg| self.use_arg(arg, |uses| &mut uses.other)),
+            Terminator::Unreachable => {}
+        }
+    }
+
+    fn use_arg(&mut self, arg: &Arg, kind: fn(&mut Uses) -> &mut u32) {
+        if let Arg::Var(x) = arg {
+            *kind(self.uses.entry(*x).or_default()) += 1;
+        }
+    }
+
+    /// Whether `x`, the result of the call of `callee` with `args`, is not needed: every use of
+    /// it is in an `arr[i]!` that does without. That is the `Nat` of a machine integer that is
+    /// only an index, and a constant that is only a default.
+    fn does_without(&mut self, x: Var, callee: &Decl, args: &[Arg]) -> bool {
+        let Some(uses) = self.uses.get(&x).copied().filter(|uses| uses.other == 0) else { return false };
+        match (&callee.kind, args) {
+            (DeclKind::Extern(Some(symbol)), [Arg::Var(integer)])
+                if uses.index > 0
+                    && uses.default == 0
+                    && !self.is_bound(callee)
+                    && matches!(
+                        symbol.as_str(),
+                        "lean_uint8_to_nat" | "lean_uint16_to_nat" | "lean_uint32_to_nat" | "lean_uint64_to_nat" | "lean_usize_to_nat"
+                    ) =>
+            {
+                self.indexes.insert(x, *integer);
+                true
+            }
+            (DeclKind::Fn(_), []) => uses.default > 0 && uses.index == 0 && uses.dec == 0,
+            _ => false,
+        }
+    }
+
     fn function(mut self, body: &'a Block) -> Result<String, String> {
+        if self.objects {
+            self.count_uses(body);
+        }
         let looped = has_self_tail_call(body, &self.decl.sym);
         let mut params = Vec::new();
         for p in self.decl.params.iter().filter(|p| p.ty != Ty::Void) {
@@ -772,6 +905,8 @@ impl<'a> FnEmitter<'a> {
                     let kind = field_kind(*ty).ok_or("stores a scalar field of an unexpected type")?;
                     let _ = writeln!(self.out, "{ind}rt::ctor_set_{kind}(x_{x}, {slots}, {offset}, x_{value});");
                 }
+                // The `Nat` was not made.
+                Stmt::Dec { var, .. } if self.indexes.contains_key(var) => {}
                 // A persistent object is not counted.
                 Stmt::Inc { persistent: true, .. } | Stmt::Dec { persistent: true, .. } => {}
                 Stmt::Inc { var, n, check, .. } => {
@@ -803,6 +938,9 @@ impl<'a> FnEmitter<'a> {
             }
             Expr::Fap(callee, args) => {
                 let callee = self.module.decl(callee).ok_or_else(|| format!("refers to `{callee}`, which Lean did not report"))?;
+                if self.objects && self.does_without(x, callee, args) {
+                    return Ok(());
+                }
                 self.call(callee, args)?
             }
             other if !self.objects => return Err(needs_objects(describe(other))),
@@ -914,6 +1052,9 @@ impl<'a> FnEmitter<'a> {
             // What the user wrote is `0.5`; Lean builds it from `Nat` values at run time.
             return Err(needs_objects("a float literal"));
         }
+        if let Some(read) = self.array_read(callee, args).filter(|_| self.objects) {
+            return self.read(&read);
+        }
         let pairs = callee.params.iter().zip(args);
         match &callee.kind {
             DeclKind::Extern(_) if self.is_bound(callee) => {
@@ -954,6 +1095,20 @@ impl<'a> FnEmitter<'a> {
                 Ok(format!("{}({})", callee.sym, rendered.join(", ")))
             }
         }
+    }
+
+    /// An `arr[i]!`. The runtime panics at an index outside the array and does not read the
+    /// default, so none is passed.
+    fn read(&self, read: &ArrayRead) -> Result<String, String> {
+        let [_, array, index] = read.parts;
+        let name = if read.borrowed { "array_get_borrowed" } else { "array_get" };
+        let array = self.arg(*array, Ty::TObj)?;
+        if let Arg::Var(integer) = index {
+            if let Some(integer) = self.indexes.get(integer) {
+                return Ok(format!("rt::array::{name}_at({array}, x_{integer} as u64)"));
+            }
+        }
+        Ok(format!("rt::array::{name}(rt::box_(0), {array}, {})", self.arg(*index, Ty::TObj)?))
     }
 
     /// Lean leaves `IntN.ofNat <literal>` and friends as a run-time conversion of a `Nat`.
