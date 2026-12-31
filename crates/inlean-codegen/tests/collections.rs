@@ -118,11 +118,16 @@ fn the_shims_of_operations() {
     assert!(get.contains("<::inlean_runtime::codec::String as ::inlean_runtime::Codec>::lend(&l1, |a1| ::inlean_runtime::collections::hash_map::get(a0, a1))"), "{get}");
     assert!(!get.contains("returned_by_a_trusted_function"), "{get}");
     assert!(!get.contains("trusted, not checked"), "{get}");
-    // An update takes the map and the key, and the map it returns may be kept for all threads.
+    // An update takes the key, and changes the map inside its object where nothing else refers to
+    // it. The map it returns may be kept for all threads.
     let insert = shim(&code, "Inlean.Instances.«HashMap String UInt64».insert");
     assert!(insert.contains(&format!("::inlean_runtime::codec::returned_by_a_trusted_function::<{MAP}>();")), "{insert}");
-    assert!(insert.contains(&format!("let a0 = <::inlean_runtime::codec::Opaque<{MAP}> as ::inlean_runtime::Codec>::from_lean(")), "{insert}");
-    assert!(insert.contains("let result = ::inlean_runtime::collections::hash_map::insert(a0, a1, "), "{insert}");
+    assert!(insert.contains(&format!("let v0 = ::inlean_runtime::Value::<::inlean_runtime::codec::Opaque<{MAP}>>::from_raw(x_0);")), "{insert}");
+    assert!(insert.contains("let a1 = <::inlean_runtime::codec::String as ::inlean_runtime::Codec>::from_lean("), "{insert}");
+    assert!(insert.contains(&format!(
+        "<::inlean_runtime::codec::Opaque<{MAP}>>::update(v0, |a0| ::inlean_runtime::collections::hash_map::insert(a0, a1, "
+    )), "{insert}");
+    assert!(insert.contains(")).into_raw()\n") && !insert.contains("let result"), "{insert}");
     // A number is passed as itself.
     let push = shim(&code, "Inlean.Instances.«Vec UInt64».push");
     assert!(push.contains("unsafe fn m_l_Inlean_Instances_Vec_x20UInt64_push(x_0: ::inlean_runtime::Obj, x_1: u64) -> ::inlean_runtime::Obj {"), "{push}");
@@ -131,7 +136,10 @@ fn the_shims_of_operations() {
     assert!(contains.contains("x_1: u32) -> u8 {"), "{contains}");
     assert!(contains.contains("::inlean_runtime::collections::hash_set::contains(a0, "), "{contains}");
     assert!(shim(&code, "Inlean.Instances.«VecDeque String».popFront").contains("::inlean_runtime::collections::vec_deque::pop_front(a0)"));
-    assert!(shim(&code, "Inlean.Instances.«HashMap String UInt64».toArray").contains("::inlean_runtime::collections::hash_map::to_array(a0)"));
+    // A listing takes the map and returns another type, so the map leaves its object.
+    let to_array = shim(&code, "Inlean.Instances.«HashMap String UInt64».toArray");
+    assert!(to_array.contains(&format!("let a0 = <::inlean_runtime::codec::Opaque<{MAP}> as ::inlean_runtime::Codec>::from_lean(")), "{to_array}");
+    assert!(to_array.contains("let result = ::inlean_runtime::collections::hash_map::to_array(a0);"), "{to_array}");
     // `getD` returns the value itself, a number here, and lends the map; the key and the
     // fallback are numbers and pass as themselves.
     let get_or = shim(&code, "Inlean.Instances.«HashMap UInt64 UInt64».getD");
@@ -623,7 +631,9 @@ fn an_arc_of_elements_that_are_not_sync_fails_in_rustc() {
     assert!(errors.contains("cannot be sent between threads safely") || errors.contains("cannot be shared between threads safely"), "{errors}");
 }
 
-/// The operations that take a function, over each collection.
+/// The operations that take a function, over each collection. `Vec.foldl` is a loop in Lean over the
+/// elements, and its operation runs only where it is named. A result committed by a release in
+/// which `Vec.foldl` ran it still calls it.
 const FUNCTIONS: &str = r#"import Inlean
 open Inlean
 instantiate Vec String
@@ -631,6 +641,8 @@ instantiate VecDeque UInt64
 instantiate HashMap String UInt64
 instantiate HashSet UInt64
 @[export lengths] def lengths (v : Vec String) (n : Nat) : Nat := v.foldl (fun acc s => acc + s.length + n) 0
+@[export lengths_by_callback] def lengthsByCallback (v : Vec String) (n : Nat) : Nat :=
+  Vec.Ops.foldl (fun acc s => acc + s.length + n) 0 v
 @[export loud] def loud (v : Vec String) : Vec String := (v.filter (·.length > 1)).map (· ++ "!")
 @[export first_long] def firstLong (v : Vec String) : Option String := v.find? (·.length > 1)
 @[export some_long] def someLong (v : Vec String) : Bool := v.any (·.length > 1) && !v.all (·.length > 1)
@@ -652,7 +664,9 @@ instantiate HashSet UInt64
 #[test]
 fn the_shims_of_operations_that_take_a_function() {
     let code = code(FUNCTIONS, &Options::default());
+    // By name, and not from `lengths`.
     let foldl = shim(&code, "Inlean.Instances.«Vec String».foldl");
+    assert_eq!(code.matches("super::m_l_Inlean_Instances_Vec_x20String_foldl(").count(), 1, "{code}");
     assert!(foldl.contains("which runs `::inlean_runtime::collections::vec::foldl`: an operation of inlean's library."), "{foldl}");
     assert!(foldl.contains("unsafe fn m_l_Inlean_Instances_Vec_x20String_foldl<'a>(x_1: ::inlean_runtime::Obj, x_2: ::inlean_runtime::Obj, x_3: ::inlean_runtime::Obj)"), "{foldl}");
     assert!(foldl.contains("let f1 = ::core::mem::ManuallyDrop::new(::inlean_runtime::Function::from_raw(x_1));"), "{foldl}");
@@ -702,6 +716,8 @@ fn the_operations_that_take_a_function_run() {
             let words = vec![s("a"), s("bb"), s(""), s("日本語")];
             assert_eq!(lengths(&words, 1u8), ::inlean_runtime::Nat::from(10u8));
             assert_eq!(lengths(Vec::<String>::new(), 1u8), ::inlean_runtime::Nat::from(0u8));
+            assert_eq!(lengths_by_callback(&words, 1u8), ::inlean_runtime::Nat::from(10u8));
+            assert_eq!(lengths_by_callback(Vec::<String>::new(), 1u8), ::inlean_runtime::Nat::from(0u8));
             assert_eq!(loud(words.clone()), vec![s("bb!"), s("日本語!")]);
             assert_eq!(first_long(&words), Some(s("bb")));
             assert_eq!(first_long(vec![s("a")]), None);
@@ -790,25 +806,73 @@ fn a_fold_written_by_hand_at_a_fixed_accumulator() {
     }
 }
 
+/// `Vec.foldl` is a loop that Lean compiles for its function: it reads the size once and each
+/// element with the operation behind `v[i]`, and no closure is made. A number reaches the step as
+/// itself. An element the step does not look at is not read.
+#[test]
+fn a_fold_over_a_vec_is_a_loop() {
+    let snippet = "import Inlean\nopen Inlean\ninstantiate Vec UInt64\n\
+                   @[export sum] def sum (v : Vec UInt64) (k : UInt64) : UInt64 := v.foldl (fun acc x => acc * k + x) 0\n\
+                   @[export count] def count (v : Vec UInt64) : UInt64 := v.foldl (fun n _ => n + 1) 0";
+    let code = code(snippet, &Options::default());
+    let module = &code[..code.find("#[doc = \" `Inlean.Instances").unwrap()];
+    assert!(module.contains("continue 'start"), "{module}");
+    assert_eq!(module.matches("super::m_l_Inlean_Instances_Vec_x20UInt64_get(").count(), 1, "{module}");
+    assert_eq!(module.matches("super::m_l_Inlean_Instances_Vec_x20UInt64_size(").count(), 2, "{module}");
+    for absent in ["alloc_closure", "rt::apply", "box_uint64", "_foldl("] {
+        assert!(!module.contains(absent), "{absent} in:\n{module}");
+    }
+    let get = shim(&code, "Inlean.Instances.«Vec UInt64».get");
+    assert!(get.contains("(x_0: ::inlean_runtime::Obj, x_1: ::inlean_runtime::Obj) -> u64 {"), "{get}");
+    support::run(
+        &code,
+        r#"
+        assert_eq!(sum(vec![1, 2, 3], 10), 123);
+        assert_eq!(sum(&vec![3, 2, 1], 10), 321);
+        assert_eq!(sum(Vec::<u64>::new(), 10), 0);
+        assert_eq!(count(vec![7; 1000]), 1000);
+        "#,
+    );
+}
+
 /// What a fold gives its function goes into Lean, so an element of a held type is asserted
 /// `Sync`, as a collection an operation returns is: a row of a `Vec (Vec UInt64)` and an
-/// opaque `Url`. A `String` element needs nothing.
+/// opaque `Url`. A `String` element needs nothing. `Vec.foldl` reads the elements with the
+/// operation behind `v[i]`, which returns them; the operation `foldl` gives them to a Lean function.
 #[test]
 fn a_fold_asserts_what_it_gives_is_sync() {
-    let snippet = "import Inlean\nopen Inlean\nopaque Url : Type\n\
-                   instantiate Vec UInt64\ninstantiate Vec (Vec UInt64)\ninstantiate Vec Url\ninstantiate Vec String\n\
-                   @[export rows] def rows (v : Vec (Vec UInt64)) : Nat := v.foldl (fun n r => n + r.size) 0\n\
-                   @[export urls] def urls (v : Vec Url) : Nat := v.foldl (fun n _ => n + 1) 0\n\
-                   @[export strings] def strings (v : Vec String) : Nat := v.foldl (fun n s => n + s.length) 0";
-    let options = Options { opaque: pairs(&[("Url", "crate::Url")]), ..Options::default() };
-    let code = code(snippet, &options);
-    let rows = shim(&code, "Inlean.Instances.«Vec (Vec UInt64)».foldl");
-    assert!(rows.contains("::inlean_runtime::codec::given_to_a_lean_function::<::std::vec::Vec<u64>>();"), "{rows}");
-    assert!(!rows.contains("returned_by_a_trusted_function"), "{rows}");
-    let urls = shim(&code, "Inlean.Instances.«Vec Url».foldl");
-    assert!(urls.contains("::inlean_runtime::codec::given_to_a_lean_function::<crate::Url>();"), "{urls}");
-    let strings = shim(&code, "Inlean.Instances.«Vec String».foldl");
-    assert!(!strings.contains("given_to_a_lean_function"), "{strings}");
+    let snippet = |fold: &str| {
+        format!(
+            "import Inlean\nopen Inlean\nopaque Url : Type\n@[extern \"weight\"] opaque Url.weight (u : @& Url) : Nat\n\
+             instantiate Vec UInt64\ninstantiate Vec (Vec UInt64)\ninstantiate Vec Url\ninstantiate Vec String\n\
+             @[export rows] def rows (v : Vec (Vec UInt64)) : Nat := {fold} (fun n r => n + r.size) 0 v\n\
+             @[export urls] def urls (v : Vec Url) : Nat := {fold} (fun n u => n + u.weight) 0 v\n\
+             @[export strings] def strings (v : Vec String) : Nat := {fold} (fun n s => n + s.length) 0 v"
+        )
+    };
+    let options = Options {
+        opaque: pairs(&[("Url", "crate::Url")]),
+        trusted: pairs(&[("Url.weight", "crate::weight")]),
+        ..Options::default()
+    };
+    // The assertion each fold has and the one it does not, by the operation that has it.
+    for (fold, operation, assertion, other) in [
+        ("(fun f init v => Vec.foldl v f init)", "get", "returned_by_a_trusted_function", "given_to_a_lean_function"),
+        ("Vec.Ops.foldl", "foldl", "given_to_a_lean_function", "returned_by_a_trusted_function"),
+    ] {
+        let code = code(&snippet(fold), &options);
+        for (ty, held) in [("Vec (Vec UInt64)", "::std::vec::Vec<u64>"), ("Vec Url", "crate::Url")] {
+            let shim = shim(&code, &format!("Inlean.Instances.«{ty}».{operation}"));
+            assert!(shim.contains(&format!("::inlean_runtime::codec::{assertion}::<{held}>();")), "{shim}");
+            assert!(!shim.contains(other), "{shim}");
+        }
+        let strings = shim(&code, &format!("Inlean.Instances.«Vec String».{operation}"));
+        assert!(!strings.contains(assertion) && !strings.contains(other), "{strings}");
+        // And rustc rejects an element that is not `Sync`.
+        let program = format!("#[derive(Clone)]\npub struct Url(std::rc::Rc<()>);\npub fn weight(_: &Url) -> inlean_runtime::Nat {{ 1u8.into() }}\n{code}");
+        let errors = support::compile_errors(&program, "let _ = urls(Vec::<Url>::new());");
+        assert!(errors.contains("KeptByLeanForAllThreads") && errors.contains(assertion), "{errors}");
+    }
 }
 
 /// The order in which a fold over a map or a set sees the entries is the order of `toArray`,

@@ -1,10 +1,12 @@
 //! `codec::Opaque<T>`: a Rust value in a Lean object. It moves in and out, is cloned when the
 //! caller keeps it or when the object is shared, and is dropped exactly once, when the last
-//! reference to the object goes, through `dec` or by dropping a `Value`.
+//! reference to the object goes, through `dec` or by dropping a `Value`. `Opaque::update` changes
+//! the value inside its object, or on a copy when the object is shared or only lent.
 
 use inlean_runtime::codec::{Array, Opaque};
 use inlean_runtime::{dec, inc, is_exclusive, live_objects, Codec, Value};
 use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Counts {
@@ -261,5 +263,182 @@ fn different_types_are_freed_by_their_own_class() {
             dec(d);
         });
         assert_eq!(counted, Counts { clones: 0, drops: 3 });
+    });
+}
+
+// `Opaque::update`: what a function that takes a value and returns one of the same type is called
+// through.
+
+/// Nothing else refers to the object: it stays, its value is moved into the change and back, and
+/// what the change returns is in it.
+#[test]
+fn an_update_keeps_an_exclusive_object() {
+    balanced(|| {
+        let t = text('u');
+        let p = t.0.as_ptr();
+        let value = Opaque::<Text>::into_lean(t);
+        let object = value.as_raw();
+        let start = live_objects();
+        let (value, c) = counting(|| {
+            Opaque::<Text>::update(value, |mut t| {
+                assert_eq!(t.0.as_ptr(), p, "the value itself, not a clone");
+                assert_eq!(live_objects(), start, "the object is not freed for the change");
+                t.0.replace_range(..1, "v");
+                t
+            })
+        });
+        assert_eq!(c, Counts::default());
+        assert_eq!(value.as_raw(), object, "the same object");
+        assert!(unsafe { is_exclusive(object) });
+        // The change may return another value than the one it took, which it then drops.
+        let (value, c) = counting(|| Opaque::<Text>::update(value, |t| Text(format!("{}!", &t.0[..3]))));
+        assert_eq!(c, Counts { clones: 0, drops: 1 });
+        assert_eq!((value.as_raw(), live_objects()), (object, start));
+        let (back, c) = counting(|| Opaque::<Text>::from_lean(value));
+        assert_eq!((back.0.as_str(), c), ("vuu!", Counts::default()));
+    });
+}
+
+/// Something else refers to the object: the change gets a clone, and its result an object of its
+/// own.
+#[test]
+fn an_update_copies_a_shared_value() {
+    balanced(|| {
+        let value = Opaque::<Text>::into_lean(text('s'));
+        let other = value.retain();
+        let (changed, c) = counting(|| {
+            Opaque::<Text>::update(value, |mut t| {
+                t.0.push('!');
+                t
+            })
+        });
+        assert_eq!(c, Counts { clones: 1, drops: 0 });
+        assert_ne!(changed.as_raw(), other.as_raw());
+        assert!(unsafe { is_exclusive(other.as_raw()) }, "the reference was given up");
+        assert_eq!(Opaque::<Text>::lend(&other, |t| t.0.clone()), "s".repeat(32), "the other holder's value");
+        assert_eq!(Opaque::<Text>::lend(&changed, |t| t.0.clone()), "s".repeat(32) + "!");
+        let ((), c) = counting(|| drop((other, changed)));
+        assert_eq!(c, Counts { clones: 0, drops: 2 });
+    });
+}
+
+/// A lent object stands for the caller's value, which is not changed even where nothing else
+/// refers to the object. The result is in an object that holds it.
+#[test]
+fn an_update_clones_a_lent_value() {
+    balanced(|| {
+        let t = text('l');
+        let p = t.0.as_ptr();
+        for shared in [false, true] {
+            let value = unsafe { Opaque::<Text>::lent(&t) };
+            let other = shared.then(|| value.retain());
+            assert_eq!(unsafe { is_exclusive(value.as_raw()) }, !shared);
+            let (changed, c) = counting(|| {
+                Opaque::<Text>::update(value, |mut t| {
+                    assert_ne!(t.0.as_ptr(), p, "a clone");
+                    t.0.clear();
+                    t
+                })
+            });
+            assert_eq!(c, Counts { clones: 1, drops: 0 }, "shared: {shared}");
+            assert_eq!((t.0.as_ptr(), t.0.as_str()), (p, "l".repeat(32).as_str()), "the caller's value");
+            drop(other);
+            // Not lent: the value moves out.
+            let (back, c) = counting(|| Opaque::<Text>::from_lean(changed));
+            assert_eq!((back.0.as_str(), c), ("", Counts::default()));
+        }
+    });
+}
+
+/// Updates `value` with a change that panics while it holds the value, and checks that it did.
+fn update_that_panics<T: Clone + 'static>(value: Value<Opaque<T>>) {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        Opaque::<T>::update(value, |held| {
+            let _held = held;
+            panic!("no change")
+        })
+    }));
+    let payload = result.err().expect("the panic goes on to the caller");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"no change"));
+}
+
+/// A change that panics has the value, and drops it. The object it came from is freed, without a
+/// second drop of what it no longer holds. A shared or a lent object loses one reference, and its
+/// value is as it was.
+#[test]
+fn an_update_that_panics_frees_the_object() {
+    balanced(|| {
+        let value = Opaque::<Text>::into_lean(text('p'));
+        let ((), c) = counting(|| update_that_panics(value));
+        assert_eq!(c, Counts { clones: 0, drops: 1 });
+
+        let value = Opaque::<Wide>::into_lean(Wide { n: 1, text: "w".repeat(20) });
+        let ((), c) = counting(|| update_that_panics(value));
+        assert_eq!(c, Counts { clones: 0, drops: 1 });
+
+        let value = Opaque::<Zst>::into_lean(Zst);
+        let ((), c) = counting(|| update_that_panics(value));
+        assert_eq!(c, Counts { clones: 0, drops: 1 });
+
+        let value = Opaque::<Text>::into_lean(text('q'));
+        let other = value.retain();
+        let ((), c) = counting(|| update_that_panics(value));
+        assert_eq!(c, Counts { clones: 1, drops: 1 }, "the clone");
+        assert!(unsafe { is_exclusive(other.as_raw()) });
+        assert_eq!(Opaque::<Text>::from_lean(other).0, "q".repeat(32));
+
+        let t = text('r');
+        let value = unsafe { Opaque::<Text>::lent(&t) };
+        let ((), c) = counting(|| update_that_panics(value));
+        assert_eq!(c, Counts { clones: 1, drops: 1 }, "the clone");
+        assert_eq!(t.0, "r".repeat(32));
+    });
+}
+
+/// A value aligned to more than the runtime's blocks, whose object is a block of its own, and one
+/// without a size.
+#[test]
+fn an_update_of_a_wide_and_of_a_zero_sized_value() {
+    balanced(|| {
+        let w = Wide { n: u128::MAX - 1, text: "w".repeat(20) };
+        let p = w.text.as_ptr();
+        let value = Opaque::<Wide>::into_lean(w);
+        let object = value.as_raw();
+        let (value, c) = counting(|| {
+            Opaque::<Wide>::update(value, |mut w| {
+                assert_eq!(std::ptr::from_ref(&w).align_offset(16), 0);
+                w.n += 1;
+                w
+            })
+        });
+        assert_eq!((value.as_raw(), c), (object, Counts::default()));
+        let shared = value.retain();
+        let changed = Opaque::<Wide>::update(value, |w| Wide { n: 7, text: w.text.clone() });
+        assert_ne!(changed.as_raw(), object);
+        let (kept, changed) = (Opaque::<Wide>::from_lean(shared), Opaque::<Wide>::from_lean(changed));
+        assert_eq!((kept.n, kept.text.as_ptr()), (u128::MAX, p));
+        assert_eq!((changed.n, changed.text.as_str()), (7, "w".repeat(20).as_str()));
+
+        let value = Opaque::<Zst>::into_lean(Zst);
+        let object = value.as_raw();
+        let (value, c) = counting(|| Opaque::<Zst>::update(value, |z| z));
+        assert_eq!((value.as_raw(), c), (object, Counts::default()));
+        let ((), c) = counting(|| drop(value));
+        assert_eq!(c, Counts { clones: 0, drops: 1 });
+    });
+}
+
+/// An object that was updated is freed by the class of its type, inside another object too.
+#[test]
+fn an_updated_value_inside_an_array() {
+    balanced(|| {
+        let items = ['a', 'b'].map(|c| {
+            let value = Opaque::<Text>::into_lean(text(c));
+            Opaque::<Text>::update(value, |t| Text(t.0.to_uppercase())).into_raw()
+        });
+        let array = inlean_runtime::array::from_vec(items.to_vec());
+        let (back, c) = counting(|| Array::<Opaque<Text>>::from_lean(unsafe { Value::from_raw(array) }));
+        assert_eq!(c, Counts::default());
+        assert_eq!(back.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["A".repeat(32), "B".repeat(32)]);
     });
 }

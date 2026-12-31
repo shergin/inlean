@@ -2,8 +2,9 @@
 //! doing the same and against Lean's: `*_run` does them over the collection of `import Inlean`
 //! and `*_model` over Lean's `Array`, `Std.HashMap` or `Std.HashSet` (see `lean/functions.lean`).
 //! Elements are numbers, strings, big `Nat`s, a structure, collections, and collections held in
-//! an `Arc`. Then what a function costs in copies, a function that panics, a collection Lean
-//! keeps as a constant read by many threads, and that no call leaves a Lean object behind.
+//! an `Arc`. Then `Vec.foldl` with accumulators of many types, what a function costs in copies, a
+//! function that panics, a collection Lean keeps as a constant read by many threads, and that no
+//! call leaves a Lean object behind.
 
 use inlean::Nat;
 use inlean_collections::functions::*;
@@ -125,6 +126,90 @@ fn a_vec_held_in_an_arc() {
             let flat = |(f, (m, (find, rest))): VecResult<u32>| (Arc::new(f), (Arc::new(m), (find, rest)));
             assert_eq!(run, flat(model));
             assert_eq!(run, flat(vec_reference(|x| *x as u64, |x| x.wrapping_add(r as u32), &v, r)));
+        }
+    }
+}
+
+/// What `foldRun` gives, computed over the keys of the elements.
+fn fold_reference(keys: &[u64], r: u64) -> (Nat, (String, (Seen, (VecDeque<u64>, (HashMap<u64, u64>, u64))))) {
+    let mut big = vec![r];
+    for &k in keys {
+        let mut carry = k as u128;
+        for limb in &mut big {
+            carry += *limb as u128 * 1_000_003;
+            *limb = carry as u64;
+            carry >>= 64;
+        }
+        big.push(carry as u64);
+    }
+    let text = keys.iter().fold(r.to_string(), |acc, k| format!("{acc}{k};"));
+    let bumped: Vec<u64> = keys.iter().map(|k| k.wrapping_add(r)).collect();
+    let seen = Seen {
+        count: Nat::from(keys.len() as u64),
+        text: bumped.iter().rev().map(|k| format!("{k},")).collect(),
+        last: bumped.last().copied(),
+    };
+    let mut ends = VecDeque::new();
+    for &k in keys {
+        if k % 2 == 0 {
+            ends.push_back(k);
+        } else {
+            ends.push_front(k);
+        }
+    }
+    let last_of_class = keys.iter().map(|k| (k % 7, *k)).collect();
+    // The function that the fold makes applies the last element first.
+    let applied = keys.iter().rev().fold(r, |x, k| x.wrapping_mul(31).wrapping_add(*k));
+    (Nat::from_limbs(&big), (text, (seen, (ends, (last_of_class, applied)))))
+}
+
+/// `Vec.foldl` with accumulators of many types, over a `Vec` that is lent and one that is given up,
+/// against Lean's `Array.foldl` and Rust's own loop.
+#[test]
+fn folds_over_a_vec_with_many_accumulators() {
+    for size in SIZES.into_iter().filter(|&size| size < 1000).chain([64]) {
+        for r in [0u64, 1, 5, u64::MAX] {
+            let v = numbers(size);
+            let run = balanced(|| fold_u64_run(&v, r));
+            assert_eq!(run, fold_u64_model(&v, r), "{size} {r}");
+            assert_eq!(run, fold_reference(&v, r), "{size} {r}");
+            assert_eq!(balanced(|| fold_u64_run(v.clone(), r)), run);
+
+            let v = texts(size);
+            let run = balanced(|| fold_string_run(&v, r));
+            assert_eq!(run, fold_string_model(&v, r), "{size} {r}");
+            assert_eq!(run, fold_reference(&v.iter().map(|s| s.chars().count() as u64).collect::<Vec<_>>(), r));
+            assert_eq!(balanced(|| fold_string_run(v.clone(), r)), run);
+
+            let v: Vec<Pt> = numbers(size).into_iter().zip(texts(size)).map(|(x, label)| Pt { x, label }).collect();
+            let run = balanced(|| fold_pt_run(&v, r));
+            assert_eq!(run, fold_pt_model(&v, r), "{size} {r}");
+            assert_eq!(run, fold_reference(&numbers(size), r));
+
+            // Held in an `Arc`, lent or given up: only read, and no clone of the `Arc` is left.
+            let v = Arc::new(numbers(size).into_iter().map(|x| x as u32).collect::<Vec<_>>());
+            let run = balanced(|| fold_arc_run(&v, r));
+            assert_eq!(run, balanced(|| fold_arc_run(Arc::clone(&v), r)));
+            assert_eq!(run, fold_arc_model(&*v, r), "{size} {r}");
+            assert_eq!(run, fold_reference(&v.iter().map(|x| *x as u64).collect::<Vec<_>>(), r));
+            assert_eq!(Arc::strong_count(&v), 1);
+
+            let rows: Vec<Vec<u64>> = (0..size).map(|i| numbers(i % 5)).collect();
+            let expected = rows.iter().fold(r, |acc, row| row.iter().fold(acc.wrapping_add(r), |acc, x| acc.wrapping_mul(31).wrapping_add(*x)));
+            assert_eq!(balanced(|| fold_rows(&rows, r)), expected, "{size} {r}");
+        }
+    }
+}
+
+/// The operation `foldl`, whose loop is Rust's, which a block reaches only by its name.
+#[test]
+fn the_operation_foldl_by_name() {
+    for size in SIZES {
+        for r in 0..3u64 {
+            let v = numbers(size);
+            let expected = (v.clone(), v.iter().fold(r, |acc, x| acc.wrapping_mul(31).wrapping_add(*x)));
+            assert_eq!(balanced(|| fold_by_callback(&v, r)), expected, "{size} {r}");
+            assert_eq!(balanced(|| fold_by_callback(v.clone(), r)), expected, "{size} {r}");
         }
     }
 }
@@ -275,9 +360,11 @@ fn urls(n: usize) -> Vec<Url> {
 }
 
 /// Each call of a function gets values of its own, so an element of a collection that is not a
-/// number is copied for every call: a fold over a lent `Vec<Url>` clones each `Url` once, and
+/// number is copied for every call: `any` over a lent `Vec<Url>` clones each `Url` once, and
 /// does not clone the `Vec`. `filter` takes the collection, so a lent one is cloned first, and
-/// then each element once more for its call.
+/// then each element once more for its call. `Vec.foldl` is a loop in Lean and not a call for each
+/// element: it copies an element where it reads it, which it does not do for one that its function
+/// ignores.
 #[test]
 fn what_a_function_costs_in_copies() {
     let v = urls(10);
@@ -290,6 +377,11 @@ fn what_a_function_costs_in_copies() {
         since(start)
     };
     let fold = counted(&|| assert_eq!(urls_count(&v), Nat::from(10u8)));
+    assert_eq!((fold.clones, fold.drops), (0, 0));
+    let fold = counted(&|| assert_eq!(urls_count_by_callback(&v), Nat::from(10u8)));
+    assert_eq!((fold.clones, fold.drops), (10, 10));
+    // Each element is read once, and goes from the `Vec` to the result without another copy.
+    let fold = counted(&|| assert!(urls_reversed(&v).iter().rev().eq(&v)));
     assert_eq!((fold.clones, fold.drops), (10, 10));
     let any = counted(&|| assert!(!urls_none(&v)));
     assert_eq!((any.clones, any.drops), (10, 10));
@@ -340,10 +432,10 @@ fn a_function_that_panics() {
         lost(|| drop(boom_map(&m))),
         lost(|| drop(boom_deque(Arc::clone(&d)))),
     ];
-    // The fold's step held the accumulator, a `UInt64` that a closure takes as an object, and
-    // the map's step held the key it was given and did not use: each is one object that the
-    // unwinding skipped. The other steps had given everything they held to `boom`. Objects are
-    // only counted in debug builds.
+    // The fold, which does not take the `Vec`, had its object to release after the loop, and the
+    // map's step held the key it was given and did not use: each is one object that the unwinding
+    // skipped. The other operations have taken the collection, and their steps had given everything
+    // they held to `boom`. Objects are only counted in debug builds.
     if cfg!(debug_assertions) {
         assert_eq!(lost, [0, 0, 1, 1, 0]);
     }

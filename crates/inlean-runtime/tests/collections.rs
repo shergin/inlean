@@ -51,13 +51,18 @@ fn n(value: u64) -> Nat {
     Nat::from(value)
 }
 
-/// Indexes worth trying on a collection of `len` elements: inside, at the end, past it, at the
-/// largest `usize`, and above it.
+/// Half the numbers a `usize` holds: the first that a `Nat` does not keep in the pointer bits.
+const HALF: usize = isize::MAX as usize + 1;
+
+/// Indexes worth trying on a collection of `len` elements: inside, at the end, past it, on both
+/// sides of what the pointer bits hold, at the largest `usize`, and above it, where the low limb
+/// alone would be a place in the collection.
 fn indexes(len: usize) -> Vec<Nat> {
     let mut out: Vec<Nat> = (0..len as u64 + 2).map(n).collect();
-    out.push(n(usize::MAX as u64));
+    out.extend([HALF - 1, HALF, HALF + 1, usize::MAX].map(|i| n(i as u64)));
     out.push(n(u64::MAX));
     out.push(Nat::from_limbs(&[0, 1]));
+    out.push(Nat::from_limbs(&[1, 1]));
     out.push(Nat::from_limbs(&[3, 7, 1]));
     out
 }
@@ -120,6 +125,37 @@ fn vec_against_the_standard_vec() {
 #[test]
 fn vec_in_an_arc_against_the_standard_vec() {
     vec_checks(Arc::new);
+}
+
+/// A `Vec` of elements without a size can have a place for every index below `usize::MAX`, also for
+/// those that a `Nat` holds in an object of its own.
+fn vec_of_units_checks<S: Slot<Vec<()>>>(wrap: impl Fn(Vec<()>) -> S) {
+    for len in [HALF - 1, HALF, HALF + 1, usize::MAX] {
+        let held = wrap(vec![(); len]);
+        assert_eq!(vec::size(&held), n(len as u64));
+        for i in [0, 1, HALF - 2, HALF - 1, HALF, HALF + 1, usize::MAX - 1, usize::MAX] {
+            let there = i < len;
+            let i = n(i as u64);
+            assert_eq!(vec::get(&held, &i), there.then_some(()), "get {i} of {len}");
+            assert_eq!(vec::set(wrap(vec![(); len]), &i, ()).into_inner().len(), len, "set {i} of {len}");
+            let kept = vec::truncate(wrap(vec![(); len]), &i).into_inner().len();
+            assert_eq!(n(kept as u64), if there { i.clone() } else { n(len as u64) }, "truncate {i} of {len}");
+            if there {
+                vec::index(&held, &i);
+            }
+        }
+        // One more than a `usize` holds: 2^64 on a 64-bit machine, whose low limb is 0.
+        let above = Nat::from(usize::MAX as u128 + 1);
+        assert_eq!(vec::get(&held, &above), None);
+        assert_eq!(vec::set(wrap(vec![(); len]), &above, ()).into_inner().len(), len);
+        assert_eq!(vec::truncate(wrap(vec![(); len]), &above).into_inner().len(), len);
+    }
+}
+
+#[test]
+fn a_vec_of_units_with_more_elements_than_pointer_bits() {
+    vec_of_units_checks(|v| v);
+    vec_of_units_checks(Arc::new);
 }
 
 /// The functions that take a `Vec` by value change it in place: the buffer is the same.
@@ -580,8 +616,10 @@ fn a_change_of_nothing_does_not_copy_a_shared_arc() {
     let kept = Arc::new(vec![1u64, 2, 3]);
     for unchanged in [
         vec::set(kept.clone(), &n(3), 9),
+        vec::set(kept.clone(), &n(HALF as u64), 9),
         vec::set(kept.clone(), &Nat::from_limbs(&[0, 1]), 9),
         vec::truncate(kept.clone(), &n(3)),
+        vec::truncate(kept.clone(), &n(HALF as u64)),
         vec::truncate(kept.clone(), &n(u64::MAX)),
         vec::truncate(kept.clone(), &Nat::from_limbs(&[0, 1])),
         vec::append(kept.clone(), &Arc::new(vec![])),

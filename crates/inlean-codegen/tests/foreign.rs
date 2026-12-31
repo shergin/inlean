@@ -221,7 +221,132 @@ fn the_shims_for_a_few_shapes() {
     let value = shim(&code, "Counter.value");
     assert!(value.contains("<::inlean_runtime::codec::Opaque<crate::Counter> as ::inlean_runtime::Codec>::lend(&l0, |a0| crate::Counter::value(a0))"), "{value}");
     assert!(!value.contains("returned_by_a_trusted_function"), "{value}");
-    assert!(shim(&code, "Counter.incr").contains("returned_by_a_trusted_function::<crate::Counter>()"));
+    // A held value taken and one returned: changed inside its object.
+    let incr = shim(&code, "Counter.incr");
+    assert!(incr.contains("returned_by_a_trusted_function::<crate::Counter>()"), "{incr}");
+    assert!(incr.contains("<::inlean_runtime::codec::Opaque<crate::Counter>>::update(v0, |a0| crate::Counter::incr(a0)).into_raw()"), "{incr}");
+    // The code that calls a shim is in another module than the shim.
+    for decl in ["addw", "shout", "Counter.zero", "Counter.incr"] {
+        assert!(shim(&code, decl).contains("\n#[inline]\n"), "{decl}");
+    }
+}
+
+/// Which argument a shim changes inside its object: the first one that Lean gives up and that has
+/// the type of the result, where that is a type a Rust value stands for. Every other argument is
+/// taken or lent as before, and a result without such an argument gets a new object.
+#[test]
+fn a_held_value_taken_and_returned_stays_in_its_object() {
+    let snippet = r#"
+structure Bag where
+  n : Nat
+@[extern "a"] def Bag.bump (b : Bag) (k : UInt64) : Bag := ⟨b.n + k.toNat⟩
+@[extern "b"] def Bag.join (a b : Bag) : Bag := ⟨a.n + b.n⟩
+@[extern "c"] def Bag.label (s : String) (b : Bag) : Bag := ⟨b.n + s.length⟩
+@[extern "d"] def Bag.plus (a : @& Bag) (b : Bag) : Bag := ⟨a.n + b.n⟩
+@[extern "e"] def Bag.copy (a : @& Bag) : Bag := a
+@[extern "f"] def Bag.total (b : Bag) : Nat := b.n
+@[extern "g"] def Bag.opt (b : Bag) : Option Bag := some b
+@[export k_bump] def kBump (b : Bag) (k : UInt64) : Bag := (b.bump k).bump k
+@[export k_kept] def kKept (b : Bag) (k : UInt64) : Bag × Bag := (b, b.bump k)
+@[export k_join] def kJoin (a b : Bag) : Bag := a.join b
+@[export k_twice] def kTwice (a : Bag) : Bag := a.join a
+@[export k_label] def kLabel (s : String) (b : Bag) : Bag := Bag.label s b
+@[export k_plus] def kPlus (a b : Bag) : Bag := a.plus b
+@[export k_self] def kSelf (a : Bag) : Bag := a.plus a
+@[export k_copy] def kCopy (a : Bag) : Bag := a.copy
+@[export k_total] def kTotal (b : Bag) : Nat := b.total
+@[export k_opt] def kOpt (b : Bag) : Option Bag := b.opt
+"#;
+    let trusted = [
+        ("Bag.bump", "crate::bump"),
+        ("Bag.join", "crate::join"),
+        ("Bag.label", "crate::label"),
+        ("Bag.plus", "crate::plus"),
+        ("Bag.copy", "crate::copy"),
+        ("Bag.total", "crate::total"),
+        ("Bag.opt", "crate::opt"),
+    ];
+    let code = code(snippet, &options(&[("Bag", "crate::Bag")], &trusted));
+    const TAKE: &str = "<::inlean_runtime::codec::Opaque<crate::Bag> as ::inlean_runtime::Codec>::from_lean(";
+    const UPDATE: &str = "<::inlean_runtime::codec::Opaque<crate::Bag>>::update(";
+    assert!(shim(&code, "Bag.bump").contains(&format!("{UPDATE}v0, |a0| crate::bump(a0, ")));
+    // The first of two, whether or not it is the first argument. The other one is taken.
+    let join = shim(&code, "Bag.join");
+    assert!(join.contains(&format!("{UPDATE}v0, |a0| crate::join(a0, a1)).into_raw()")) && join.contains(&format!("let a1 = {TAKE}")), "{join}");
+    let label = shim(&code, "Bag.label");
+    assert!(label.contains(&format!("{UPDATE}v1, |a1| crate::label(a0, a1)).into_raw()")), "{label}");
+    // One that is lent is not the function's to change.
+    let plus = shim(&code, "Bag.plus");
+    assert!(plus.contains(&format!("{UPDATE}v1, |a1| <::inlean_runtime::codec::Opaque<crate::Bag> as ::inlean_runtime::Codec>::lend(&l0, ")), "{plus}");
+    for decl in ["Bag.copy", "Bag.total", "Bag.opt"] {
+        let other = shim(&code, decl);
+        assert!(!other.contains("update(") && other.contains("let result = "), "{other}");
+    }
+    let program = format!(
+        r#"
+        use std::cell::Cell;
+        use std::sync::atomic::{{AtomicBool, Ordering}};
+        thread_local! {{ static COUNTS: Cell<(usize, usize)> = const {{ Cell::new((0, 0)) }}; }}
+        /// A number that counts the clones and drops.
+        #[derive(Debug, PartialEq)]
+        pub struct Bag(pub u64);
+        impl Clone for Bag {{
+            fn clone(&self) -> Bag {{
+                COUNTS.with(|c| c.set((c.get().0 + 1, c.get().1)));
+                Bag(self.0)
+            }}
+        }}
+        impl Drop for Bag {{
+            fn drop(&mut self) {{
+                COUNTS.with(|c| c.set((c.get().0, c.get().1 + 1)));
+            }}
+        }}
+        static BOOM: AtomicBool = AtomicBool::new(false);
+        pub fn bump(mut b: Bag, k: u64) -> Bag {{ assert!(!BOOM.load(Ordering::Relaxed), "boom"); b.0 += k; b }}
+        pub fn join(mut a: Bag, b: Bag) -> Bag {{ a.0 += b.0; a }}
+        pub fn label(s: String, mut b: Bag) -> Bag {{ b.0 += s.len() as u64; b }}
+        pub fn plus(a: &Bag, mut b: Bag) -> Bag {{ b.0 += a.0; b }}
+        pub fn copy(a: &Bag) -> Bag {{ a.clone() }}
+        pub fn total(b: Bag) -> inlean_runtime::Nat {{ b.0.into() }}
+        pub fn opt(b: Bag) -> Option<Bag> {{ Some(b) }}
+        /// What `f` gives, with the clones and drops it made, after checking that it leaves no Lean object.
+        fn counted<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {{
+            let (live, before) = (inlean_runtime::live_objects(), COUNTS.with(Cell::get));
+            let out = f();
+            assert_eq!(inlean_runtime::live_objects(), live);
+            let after = COUNTS.with(Cell::get);
+            (out, (after.0 - before.0, after.1 - before.1))
+        }}
+        {code}"#
+    );
+    support::run(
+        &program,
+        r#"
+        let bag = Bag(5);
+        // Given up, a value goes through every change without a clone.
+        assert_eq!(counted(|| k_bump(Bag(5), 2)), (Bag(9), (0, 0)));
+        assert_eq!(counted(|| k_join(Bag(5), Bag(7))), (Bag(12), (0, 1)));
+        assert_eq!(counted(|| k_label("abc", Bag(5))), (Bag(8), (0, 0)));
+        assert_eq!(counted(|| k_plus(Bag(5), Bag(7))), (Bag(12), (0, 1)));
+        assert_eq!(counted(|| k_total(Bag(5))), (5u8.into(), (0, 1)));
+        assert_eq!(counted(|| k_opt(Bag(5))), (Some(Bag(5)), (0, 0)));
+        // Lent, it is cloned for the first change only, and the caller's is as it was.
+        assert_eq!(counted(|| k_bump(&bag, 2)), (Bag(9), (1, 0)));
+        assert_eq!(counted(|| k_copy(&bag)), (Bag(5), (1, 0)));
+        assert_eq!(bag, Bag(5));
+        // Lean keeps the old value, or passes one value as both arguments: the change is on a copy.
+        assert_eq!(counted(|| k_kept(Bag(5), 2)), ((Bag(5), Bag(7)), (1, 0)));
+        assert_eq!(counted(|| k_twice(Bag(5))), (Bag(10), (1, 1)));
+        assert_eq!(counted(|| k_self(Bag(5))), (Bag(10), (1, 1)));
+        // A function that panics has dropped the value, and its object is freed.
+        BOOM.store(true, Ordering::Relaxed);
+        let ((), counts) = counted(|| {
+            let payload = std::panic::catch_unwind(|| k_bump(Bag(5), 2)).expect_err("no panic");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"boom"));
+        });
+        assert_eq!(counts, (0, 1));
+        "#,
+    );
 }
 
 #[test]

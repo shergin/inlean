@@ -27,6 +27,7 @@ structure Point where
 instantiate Vec UInt64
 instantiate Vec String
 instantiate Vec Bool
+instantiate Vec Unit
 instantiate Vec UInt8
 instantiate Vec Int32
 instantiate Vec (Option String)
@@ -327,6 +328,18 @@ def stdSetRun [BEq K] [Hashable K] [LawfulBEq K] [ToString K] [Ord K] (mk : UInt
 
 @[export vec_string_get_or] def vecStringGetOr (v : Vec String) (i : UInt64) (fallback : String) : String :=
   v.getD (index i) fallback
+/-- Every operation that takes an index, at `i`: `get?`, `getD`, `v[i]`, `set` and `truncate`. -/
+def atIndex [Vec.Ops α] (v : Vec α) (i : Nat) (x : α) : Option α × α × Option α × Vec α × Vec α :=
+  (v.get? i, v.getD i x, if h : i < v.size then some v[i] else none, v.set i x, v.truncate i)
+def atIndexModel (v : Array α) (i : Nat) (x : α) : Option α × α × Option α × Array α × Array α :=
+  (v[i]?, (v[i]?).getD x, v[i]?, v.setIfInBounds i x, v.extract 0 i)
+@[export vec_u64_at] def vecU64At (v : Vec UInt64) (i : Nat) (x : UInt64) := atIndex v i x
+@[export vec_u64_at_model] def vecU64AtModel (v : Array UInt64) (i : Nat) (x : UInt64) := atIndexModel v i x
+@[export vec_string_at] def vecStringAt (v : Vec String) (i : Nat) (x : String) := atIndex v i x
+@[export vec_string_at_model] def vecStringAtModel (v : Array String) (i : Nat) (x : String) := atIndexModel v i x
+/-- What there is at `i`, by `get?` and by `v[i]`, and the sizes of `v`, `v.set i ()` and `v.truncate i`. -/
+@[export vec_unit_at] def vecUnitAt (v : Vec Unit) (i : Nat) : Option Unit × Option Unit × Nat × Nat × Nat :=
+  (v.get? i, if h : i < v.size then some v[i] else none, v.size, (v.set i ()).size, (v.truncate i).size)
 @[export deque_string_get_or] def dequeStringGetOr (d : VecDeque String) (i : UInt64) (fallback : String) : String :=
   d.getD (index i) fallback
 @[export map_string_get_or] def mapStringGetOr (m : HashMap String UInt64) (k : String) (fallback : UInt64) : UInt64 :=
@@ -467,6 +480,11 @@ theorem vecPushU64_size (v : Vec UInt64) (x : UInt64) : (vecPushU64 v x).size = 
 theorem vecStringGetOr_eq (v : Vec String) (i : UInt64) (fallback : String) :
     vecStringGetOr v i fallback = (v.items[index i]?).getD fallback := by
   simp [vecStringGetOr]
+
+theorem atIndex_eq_atIndexModel [Vec.Ops α] (v : Vec α) (i : Nat) (x : α) :
+    let (get, getD, index, set, truncate) := atIndex v i x
+    (get, getD, index, set.items, truncate.items) = atIndexModel v.items i x := by
+  simp [atIndex, atIndexModel, getElem?_def]
 
 theorem mapStringGetOr_insert (m : HashMap String UInt64) (k : String) (x fallback : UInt64) :
     mapStringGetOr (m.insert k x) k fallback = x := by

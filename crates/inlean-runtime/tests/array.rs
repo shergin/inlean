@@ -2,7 +2,7 @@
 //! reference counting of the elements.
 
 use inlean_runtime::array::*;
-use inlean_runtime::{box_, dec, inc, is_scalar, live_objects, unbox, Nat, Obj};
+use inlean_runtime::{box_, dec, inc, is_exclusive, is_scalar, live_objects, unbox, Nat, Obj};
 
 fn big(text: &str) -> Obj {
     text.parse::<Nat>().unwrap().into_raw()
@@ -68,7 +68,41 @@ fn reads() {
         let y = array_fget(a, box_(1));
         dec(y);
         assert_eq!(unbox(array_uget_borrowed(a, 0)), 5);
+        // At a machine integer: the borrowed read counts no reference, the owned one its own.
+        assert_eq!(unbox(array_get_borrowed_at(a, 0)), 5);
+        let lent = array_get_borrowed_at(a, 1);
+        assert!(is_exclusive(lent));
+        let x = array_get_at(a, 1);
+        assert_eq!(x, lent);
+        assert!(!is_exclusive(lent));
         dec(a);
+        assert!(is_exclusive(x), "the element outlives the array");
+        assert_eq!(Nat::from_raw(x).to_string(), "100000000000000000000");
+    });
+}
+
+/// Every machine integer outside the array is a panic, as a `Nat` outside it is: the end, past it,
+/// past what a `Nat` in the pointer bits holds (from 2^63 on), and the largest.
+#[test]
+fn a_read_at_a_machine_integer_out_of_range_panics() {
+    balanced(|| {
+        for items in [vec![], vec![box_(5)], vec![box_(5), big("100000000000000000000")]] {
+            let len = items.len() as u64;
+            let a = from_vec(items);
+            for i in [len, len + 1, 1 << 32, (1 << 61) + 1, (1 << 63) - 1, 1 << 63, (1 << 63) + 1, u64::MAX] {
+                for borrowed in [true, false] {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                        match borrowed {
+                            true => array_get_borrowed_at(a, i),
+                            false => array_get_at(a, i),
+                        }
+                    }));
+                    let payload = result.expect_err("no panic");
+                    assert_eq!(payload.downcast_ref::<&str>(), Some(&"inlean: index out of bounds"), "{i}");
+                }
+            }
+            unsafe { dec(a) };
+        }
     });
 }
 

@@ -12,8 +12,8 @@ for the tables. The functions passed capture `r`, an argument of the export. The
 both with Rust's own collection doing the same, and compare a table's listing and the order of
 its fold with what the Rust table lists.
 
-Then a function that panics, a collection Lean keeps as a constant, lending, and theorems that
-use the operations' lemmas.
+Then `Vec.foldl` with accumulators of many types, a function that panics, a collection Lean keeps
+as a constant, lending, and theorems that use the operations' lemmas.
 -/
 
 opaque Url : Type
@@ -31,6 +31,7 @@ instantiate Vec (Vec UInt64)
 instantiate Vec Url
 instantiate VecDeque UInt64
 instantiate VecDeque String
+instantiate VecDeque Url
 instantiate HashMap String UInt64
 instantiate HashMap UInt64 String
 instantiate HashMap Nat Nat
@@ -103,6 +104,58 @@ def ptChange (r : UInt64) (p : Pt) : Pt := { x := p.x * 2 + r, label := p.label 
 @[export deque_arc_run] def dequeArcRun (d : VecDeque UInt32) (r : UInt64) := dequeRun (·.toUInt64) (· + r.toUInt32) d r
 @[export deque_arc_model] def dequeArcModel (v : Array UInt32) (r : UInt64) := dequeModel (·.toUInt64) (· + r.toUInt32) v r
 
+/-! `Vec.foldl` is a loop in Lean, compiled for each function and each accumulator, where the other
+folds call their function from Rust. Here it gathers a big `Nat`, a string, a structure, two other
+collections and a function, each by a step that gives something else in another order, and the same
+is done by `Array.foldl`. The operation `foldl` is run by name as well: `Vec.foldl` does not use it,
+and results that older releases committed do. -/
+
+/-- What a fold has seen: how much, the elements from last to first, and the last of them. -/
+structure Seen where
+  count : Nat
+  text : String
+  last : Option UInt64
+
+def Seen.add (s : Seen) (key : UInt64) : Seen := ⟨s.count + 1, toString key ++ "," ++ s.text, some key⟩
+
+/-- `x` at the back of `d` if it is even, and at the front if not. -/
+def bothEnds (d : VecDeque UInt64) (x : UInt64) : VecDeque UInt64 := if x % 2 == 0 then d.pushBack x else d.pushFront x
+
+def foldRun [Vec.Ops α] (key : α → UInt64) (v : Vec α) (r : UInt64) :
+    Nat × String × Seen × VecDeque UInt64 × HashMap UInt64 UInt64 × UInt64 :=
+  (v.foldl (fun acc a => acc * 1000003 + (key a).toNat) r.toNat,
+   v.foldl (fun acc a => acc ++ toString (key a) ++ ";") (toString r),
+   v.foldl (fun acc a => acc.add (key a + r)) ⟨0, "", none⟩,
+   v.foldl (fun acc a => bothEnds acc (key a)) {},
+   v.foldl (fun acc a => acc.insert (key a % 7) (key a)) {},
+   (v.foldl (fun (k : UInt64 → UInt64) a => fun x => k (x * 31 + key a)) id) r)
+
+def foldModel (key : α → UInt64) (v : Array α) (r : UInt64) :
+    Nat × String × Seen × VecDeque UInt64 × HashMap UInt64 UInt64 × UInt64 :=
+  (v.foldl (fun acc a => acc * 1000003 + (key a).toNat) r.toNat,
+   v.foldl (fun acc a => acc ++ toString (key a) ++ ";") (toString r),
+   v.foldl (fun acc a => acc.add (key a + r)) ⟨0, "", none⟩,
+   v.foldl (fun acc a => bothEnds acc (key a)) {},
+   v.foldl (fun acc a => acc.insert (key a % 7) (key a)) {},
+   (v.foldl (fun (k : UInt64 → UInt64) a => fun x => k (x * 31 + key a)) id) r)
+
+@[export fold_u64_run] def foldU64Run (v : Vec UInt64) (r : UInt64) := foldRun id v r
+@[export fold_u64_model] def foldU64Model (v : Array UInt64) (r : UInt64) := foldModel id v r
+@[export fold_string_run] def foldStringRun (v : Vec String) (r : UInt64) := foldRun (·.length.toUInt64) v r
+@[export fold_string_model] def foldStringModel (v : Array String) (r : UInt64) := foldModel (·.length.toUInt64) v r
+@[export fold_pt_run] def foldPtRun (v : Vec Pt) (r : UInt64) := foldRun ptKey v r
+@[export fold_pt_model] def foldPtModel (v : Array Pt) (r : UInt64) := foldModel ptKey v r
+@[export fold_arc_run] def foldArcRun (v : Vec UInt32) (r : UInt64) := foldRun (·.toUInt64) v r
+@[export fold_arc_model] def foldArcModel (v : Array UInt32) (r : UInt64) := foldModel (·.toUInt64) v r
+
+/-- A fold in a fold, over the numbers of all rows in turn. -/
+@[export fold_rows] def foldRows (v : Vec (Vec UInt64)) (r : UInt64) : UInt64 :=
+  v.foldl (fun acc row => row.foldl (fun acc x => acc * 31 + x) (acc + r)) r
+
+/-- The keys in the order the operation `foldl` gives them to its function, and a number. -/
+@[export fold_by_callback] def foldByCallback (v : Vec UInt64) (r : UInt64) : Array UInt64 × UInt64 :=
+  (Vec.Ops.foldl (fun acc a => acc.push a) #[] v, Vec.Ops.foldl (fun acc a => acc * 31 + a) r v)
+
 /-! A `HashMap` and a `HashSet`: each operation, over the Rust table and over Lean's own. The
 fold that lists the keys shows the order the fold saw them in, which the test compares with
 the Rust table's own listing; `toArray` is compared with the fold in Lean too. -/
@@ -151,9 +204,11 @@ def strKey (s : String) : UInt64 := s.length.toUInt64
 @[export set_arc_model] def setArcModel (s : Std.HashSet UInt32) (r : UInt64) := setModel (·.toUInt64) s r
 
 /-! An opaque type of the crate: what a function costs in copies, since each call gets a value
-of its own. -/
+of its own. `Vec.foldl` reads an element where its function looks at it. -/
 
 @[export urls_count] def urlsCount (v : Vec Url) : Nat := v.foldl (fun n _ => n + 1) 0
+@[export urls_count_by_callback] def urlsCountByCallback (v : Vec Url) : Nat := Vec.Ops.foldl (fun n _ => n + 1) 0 v
+@[export urls_reversed] def urlsReversed (v : Vec Url) : VecDeque Url := v.foldl VecDeque.pushFront {}
 @[export urls_kept] def urlsKept (v : Vec Url) (keep : Bool) : Vec Url := v.filter (fun _ => keep)
 @[export urls_none] def urlsNone (v : Vec Url) : Bool := v.any (fun _ => false)
 
@@ -195,7 +250,29 @@ theorem filter_all (v : Vec α) (p : α → Bool) : (v.filter p).all p = true :=
 theorem foldl_push (v : Vec α) (a : α) {β : Type} (f : β → α → β) (init : β) :
     (v.push a).foldl f init = f (v.foldl f init) a := by
   simp
+
+theorem foldl_append (v w : Vec α) {β : Type} (f : β → α → β) (init : β) :
+    (v ++ w).foldl f init = w.foldl f (v.foldl f init) := by
+  simp
+
+/-- `Vec.foldl` and the operation it does not use are one function. -/
+theorem foldl_is_operation (v : Vec α) {β : Type} (f : β → α → β) (init : β) :
+    v.foldl f init = Vec.Ops.foldl f init v := by
+  rw [Vec.foldl_eq, Vec.Ops.foldl_eq, Vec.Model.foldl]
+
+/-- What the exports above compute is what they compute over the array of the elements. -/
+theorem foldRun_eq_foldModel (key : α → UInt64) (v : Vec α) (r : UInt64) : foldRun key v r = foldModel key v.items r := by
+  simp only [foldRun, foldModel, Vec.foldl_eq]
 end
+
+theorem foldRows_nil (r : UInt64) : foldRows {} r = r := by simp [foldRows]
+
+theorem foldRows_push (v : Vec (Vec UInt64)) (row : Vec UInt64) (r : UInt64) :
+    foldRows (v.push row) r = row.items.foldl (fun acc x => acc * 31 + x) (foldRows v r + r) := by
+  simp [foldRows]
+
+/-- A fold over a `Vec` that is known is computed. -/
+theorem fold_digits : ((((({} : Vec UInt64).push 1).push 2).push 3).foldl (fun acc x => acc * 10 + x) 0) = 123 := by decide
 
 theorem deque_find?_isSome {α : Type} [VecDeque.Ops α] (d : VecDeque α) (p : α → Bool) :
     (d.find? p).isSome ↔ ∃ a, a ∈ d.items ∧ p a := by

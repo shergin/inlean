@@ -20,6 +20,7 @@ fn lean_ty(name: &str) -> String {
         "PROOF" => r#"{"kind": "proof"}"#.to_owned(),
         "SORT" => r#"{"kind": "sort"}"#.to_owned(),
         "PARAM0" => r#"{"kind": "param", "index": 0}"#.to_owned(),
+        "Array String" => format!(r#"{{"kind": "const", "name": "Array", "args": [{}]}}"#, lean_ty("String")),
         _ => format!(r#"{{"kind": "const", "name": "{name}", "args": []}}"#),
     }
 }
@@ -1319,5 +1320,211 @@ fn constructors_reset_and_reuse() {
         drop(big);
         assert_eq!(live_objects(), start);
         "#,
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Reading an array at a machine integer
+// ---------------------------------------------------------------------------------------
+
+/// The declarations that the blocks below share: both reads of an array, `String.length`,
+/// `Nat.add` and the constant `dflt`, which is `"none"`.
+fn array_decls() -> Vec<String> {
+    let read = r#"[[1, "erased", false], [2, "tobj", true], [3, "obj", true], [4, "tobj", true]]"#;
+    vec![
+        ext("Array.get!Internal", "l_get", read, "tobj", Some("lean_array_get")),
+        ext("Array.get!InternalBorrowed", "l_getb", read, "tobj", Some("lean_array_get_borrowed")),
+        ext("String.length", "l_String_length", r#"[[1, "obj", true]]"#, "tagged", Some("lean_string_length")),
+        nat_add(),
+        fun("dflt", "l_dflt", "[]", "obj", r#"[["let", 1, "obj", ["str", "none"]], ["ret", 1]]"#),
+    ]
+}
+
+/// The machine integers: the Lean type, its IR type and the name in Lean's runtime.
+const INTEGERS: [(&str, &str, &str); 5] =
+    [("UInt8", "u8", "uint8"), ("UInt16", "u16", "uint16"), ("UInt32", "u32", "uint32"), ("UInt64", "u64", "uint64"), ("USize", "usize", "usize")];
+
+fn to_nat(lean: &str, ir: &str, c: &str) -> String {
+    ext(&format!("{lean}.toNat"), &format!("l_{lean}_toNat"), &format!(r#"[[1, "{ir}", false]]"#), "tobj", Some(&format!("lean_{c}_to_nat")))
+}
+
+/// What the programs below check a panic with, and the array they read.
+const READS: &str = r#"
+    use inlean_runtime::{live_objects, Nat};
+    /// The message of the panic of `f`, which must panic.
+    fn panics<T>(f: impl FnOnce() -> T) -> String {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).err().expect("no panic");
+        payload.downcast_ref::<&str>().expect("a message").to_string()
+    }
+    const OUT: &str = "inlean: index out of bounds";
+    let words: Vec<String> = ["a", "bb", "ccc"].map(String::from).to_vec();
+"#;
+
+/// `xs[i.toNat]!` for an `i` of each machine integer type, owned and borrowed: the array is read
+/// at the integer, and neither the `Nat` nor the default is made or passed.
+#[test]
+fn an_array_is_read_at_a_machine_integer() {
+    let mut exports = Vec::new();
+    let mut decls = array_decls();
+    for (lean, ir, c) in INTEGERS {
+        let params = [("xs", "Array String"), ("i", lean)];
+        exports.push(export(&format!("own_{c}"), &format!("l_own_{c}"), &format!("own_{c}"), &params, "String"));
+        exports.push(export(&format!("len_{c}"), &format!("l_len_{c}"), &format!("len_{c}"), &params, "Nat"));
+        // The element goes out of the function, so the read takes a reference to it.
+        decls.push(fun(&format!("own_{c}"), &format!("l_own_{c}"), &format!(r#"[[1, "obj", false], [2, "{ir}", false]]"#), "obj",
+            &format!(r#"[["let", 3, "obj", ["fap", "l_dflt", []]], ["let", 4, "tobj", ["fap", "l_{lean}_toNat", [2]]],
+                         ["let", 5, "obj", ["fap", "l_get", [null, 3, 1, 4]]], ["dec", 4, 1, true, false],
+                         ["dec", 1, 1, false, false], ["ret", 5]]"#)));
+        // The element is only looked at, in an array that is only lent.
+        decls.push(fun(&format!("len_{c}"), &format!("l_len_{c}"), &format!(r#"[[1, "obj", true], [2, "{ir}", false]]"#), "tobj",
+            &format!(r#"[["let", 3, "obj", ["fap", "l_dflt", []]], ["let", 4, "tobj", ["fap", "l_{lean}_toNat", [2]]],
+                         ["let", 5, "obj", ["fap", "l_getb", [null, 3, 1, 4]]], ["dec", 4, 1, true, false],
+                         ["let", 6, "tagged", ["fap", "l_String_length", [5]]], ["ret", 6]]"#)));
+        decls.push(to_nat(lean, ir, c));
+    }
+    let code = emit_ok(&module(&exports, &decls));
+    assert_eq!(code.matches("rt::array::array_get_at(x_1, x_2 as u64)").count(), 5, "{code}");
+    assert_eq!(code.matches("rt::array::array_get_borrowed_at(x_1, x_2 as u64)").count(), 5, "{code}");
+    assert!(!code.contains("_to_nat("), "a `Nat` is made:\n{code}");
+    assert!(!code.contains("rt::dec(x_4)"), "a `Nat` that was not made is released:\n{code}");
+    assert!(!code.contains("= l_dflt()"), "the default is loaded:\n{code}");
+    let mut body = READS.to_owned();
+    for (lean, ir, c) in INTEGERS {
+        // From 2^63 on a `Nat` would be an object of its own.
+        let far = if matches!(ir, "u64" | "usize") { ", 1 << 32, (1 << 63) - 1, 1 << 63, (1 << 63) + 1" } else { "" };
+        body += &format!(
+            r#"
+            let start = live_objects();
+            for (i, word) in words.iter().enumerate() {{
+                assert_eq!(own_{c}(&words, i as _), *word);
+                assert_eq!(own_{c}(words.clone(), i as _), *word);
+                assert_eq!(len_{c}(&words, i as _), Nat::from(i as u64 + 1));
+            }}
+            assert_eq!(live_objects(), start, "{lean}");
+            for i in [3, 4, {ir}::MAX{far}] {{
+                // The wrapper lends the array and releases it as the panic unwinds.
+                let start = live_objects();
+                assert_eq!(panics(|| len_{c}(&words, i)), OUT, "{lean} {{i}}");
+                assert_eq!(live_objects(), start);
+                // Given up, the array and its three strings are lost, and nothing else.
+                assert_eq!(panics(|| own_{c}(&words, i)), OUT, "{lean} {{i}}");
+                assert_eq!(live_objects(), start + 4);
+            }}
+            assert_eq!(panics(|| len_{c}(Vec::<String>::new(), 0)), OUT, "{lean}");
+            "#
+        );
+    }
+    run(&code, &body);
+}
+
+/// One `Nat` that is the index of two reads is not made; one that something else uses as well is
+/// made once, and the array is read at it.
+#[test]
+fn a_nat_that_is_more_than_an_index_is_made() {
+    let params = [("xs", "Array String"), ("i", "UInt64")];
+    let ir = r#"[[1, "obj", true], [2, "u64", false]]"#;
+    let nat = r#"["let", 3, "obj", ["fap", "l_dflt", []]], ["let", 4, "tobj", ["fap", "l_UInt64_toNat", [2]]],
+                 ["let", 5, "obj", ["fap", "l_getb", [null, 3, 1, 4]]], ["let", 6, "tagged", ["fap", "l_String_length", [5]]]"#;
+    let length = |name: &str| export(name, &format!("l_{name}"), name, &params, "Nat");
+    let mut decls = array_decls();
+    decls.extend([
+        to_nat("UInt64", "u64", "uint64"),
+        // xs[i.toNat]!.length + xs[i.toNat]!.length, with one `Nat`.
+        fun("twice", "l_twice", ir, "tobj",
+            &format!(r#"[{nat}, ["let", 7, "obj", ["fap", "l_getb", [null, 3, 1, 4]]], ["dec", 4, 1, true, false],
+                         ["let", 8, "tagged", ["fap", "l_String_length", [7]]], ["let", 9, "tobj", ["fap", "l_Nat_add", [6, 8]]], ["ret", 9]]"#)),
+        // xs[i.toNat]!.length + i.toNat
+        fun("sum", "l_sum", ir, "tobj",
+            &format!(r#"[{nat}, ["let", 7, "tobj", ["fap", "l_Nat_add", [6, 4]]], ["dec", 4, 1, true, false], ["ret", 7]]"#)),
+        // The `Nat` is an index in one branch and the result in the other.
+        fun("either", "l_either", r#"[[1, "obj", true], [2, "u64", false], [7, "u8", false]]"#, "tobj",
+            r#"[["let", 4, "tobj", ["fap", "l_UInt64_toNat", [2]]],
+                ["case", 7, "u8", "Bool", [
+                  [0, [["ret", 4]]],
+                  [1, [["let", 3, "obj", ["fap", "l_dflt", []]], ["let", 5, "obj", ["fap", "l_getb", [null, 3, 1, 4]]],
+                       ["dec", 4, 1, true, false], ["let", 6, "tagged", ["fap", "l_String_length", [5]]], ["ret", 6]]]]]]"#),
+    ]);
+    let either = export("either", "l_either", "either", &[params[0], params[1], ("b", "Bool")], "Nat");
+    let code = emit_ok(&module(&[length("twice"), length("sum"), either], &decls));
+    let body = |name: &str| {
+        let start = code.find(&format!("pub unsafe fn l_{name}(")).unwrap_or_else(|| panic!("no {name} in:\n{code}"));
+        &code[start..start + code[start..].find("\n    }\n").unwrap()]
+    };
+    let twice = body("twice");
+    assert_eq!(twice.matches("array_get_borrowed_at(x_1, x_2 as u64)").count(), 2, "{twice}");
+    assert!(!twice.contains("uint64_to_nat") && !twice.contains("dec(x_4)"), "{twice}");
+    for name in ["sum", "either"] {
+        let made = body(name);
+        assert_eq!(made.matches("let x_4: rt::Obj = rt::nat::uint64_to_nat(x_2);").count(), 1, "{made}");
+        assert!(made.contains("rt::array::array_get_borrowed(rt::box_(0), x_1, x_4)"), "{made}");
+        assert_eq!(made.matches("rt::dec(x_4);").count(), 1, "{made}");
+        assert!(!made.contains("l_dflt()"), "{made}");
+    }
+    run(
+        &code,
+        &format!(
+            r#"{READS}
+            let start = live_objects();
+            assert_eq!(twice(&words, 2), Nat::from(6u8));
+            assert_eq!(sum(&words, 2), Nat::from(5u8));
+            assert_eq!(either(&words, 1, true), Nat::from(2u8));
+            // The `Nat` itself, on both sides of what a pointer's bits hold.
+            for i in [0, 7, (1 << 63) - 1, 1 << 63, u64::MAX] {{
+                assert_eq!(either(&words, i, false), Nat::from(i));
+            }}
+            assert_eq!(live_objects(), start);
+            for i in [3, (1 << 63) - 1, 1 << 63, (1 << 63) + 1, u64::MAX] {{
+                for f in [|w: &Vec<String>, i| twice(w, i), |w: &Vec<String>, i| sum(w, i), |w: &Vec<String>, i| either(w, i, true)] {{
+                    assert_eq!(panics(|| f(&words, i)), OUT, "{{i}}");
+                }}
+            }}
+            "#
+        ),
+    );
+}
+
+/// A constant that is the default of a read and something else as well is loaded for the other
+/// use. A default that is no constant is released by who holds it, though no read takes it.
+#[test]
+fn a_default_that_is_used_elsewhere_is_loaded() {
+    let mut decls = array_decls();
+    decls.extend([
+        to_nat("UInt64", "u64", "uint64"),
+        // if b then xs[i.toNat]! else dflt
+        fun("pick", "l_pick", r#"[[1, "obj", false], [2, "u64", false], [6, "u8", false]]"#, "obj",
+            r#"[["let", 3, "obj", ["fap", "l_dflt", []]],
+                ["case", 6, "u8", "Bool", [
+                  [0, [["dec", 1, 1, false, false], ["inc", 3, 1, false, true], ["ret", 3]]],
+                  [1, [["let", 4, "tobj", ["fap", "l_UInt64_toNat", [2]]], ["let", 5, "obj", ["fap", "l_get", [null, 3, 1, 4]]],
+                       ["dec", 4, 1, true, false], ["dec", 1, 1, false, false], ["ret", 5]]]]]]"#),
+        // The default is an argument.
+        fun("given", "l_given", r#"[[1, "obj", false], [2, "u64", false], [3, "obj", false]]"#, "obj",
+            r#"[["let", 4, "tobj", ["fap", "l_UInt64_toNat", [2]]], ["let", 5, "obj", ["fap", "l_get", [null, 3, 1, 4]]],
+                ["dec", 4, 1, true, false], ["dec", 3, 1, false, false], ["dec", 1, 1, false, false], ["ret", 5]]"#),
+    ]);
+    let (xs, i) = (("xs", "Array String"), ("i", "UInt64"));
+    let exports = [
+        export("pick", "l_pick", "pick", &[xs, i, ("b", "Bool")], "String"),
+        export("given", "l_given", "given", &[xs, i, ("d", "String")], "String"),
+    ];
+    let code = emit_ok(&module(&exports, &decls));
+    assert_eq!(code.matches("let x_3: rt::Obj = l_dflt();").count(), 1, "{code}");
+    assert_eq!(code.matches("rt::array::array_get_at(x_1, x_2 as u64)").count(), 2, "{code}");
+    assert_eq!(code.matches("rt::dec_ref(x_3);").count(), 1, "{code}");
+    run(
+        &code,
+        &format!(
+            r#"{READS}
+            assert_eq!(pick(&words, 0, false), "none");
+            let start = live_objects();
+            assert_eq!(pick(&words, 1, true), "bb");
+            assert_eq!(pick(&words, u64::MAX, false), "none");
+            assert_eq!(given(&words, 2, "other"), "ccc");
+            assert_eq!(live_objects(), start);
+            // An index outside the array is a panic, not the default.
+            assert_eq!(panics(|| pick(&words, 3, true)), OUT);
+            assert_eq!(panics(|| given(&words, 1 << 63, "other")), OUT);
+            "#
+        ),
     );
 }

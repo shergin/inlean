@@ -1,9 +1,11 @@
 //! Collections at many element types: fixed-width integers, `Bool`, `Option String`, pairs, a
 //! structure of the block (also as a key), nested collections, a structure that holds
-//! collections, and keys that are pairs and options. Each export is checked against the same
-//! thing done with Rust's collection directly, and the theorems of the block are checked on the
-//! Rust values.
+//! collections, and keys that are pairs and options. Then the operations of a `Vec` that take an
+//! index, at indexes that no `usize`, or no pointer's bits, hold. Each export is checked against the
+//! same thing done with Rust's collection directly, and the theorems of the block are checked on
+//! the Rust values.
 
+use inlean::Nat;
 use inlean_collections::lean::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -205,5 +207,65 @@ fn get_or_a_fallback() {
         assert_eq!(map_string_get_or(&m, "a", 9), 1);
         assert_eq!(map_string_get_or(&m, "b", 9), 9);
         assert_eq!(map_string_get_or(HashMap::<String, u64>::new(), "a", u64::MAX), u64::MAX);
+    });
+}
+
+/// `get?`, `getD`, `v[i]`, `set` and `truncate` at one index: inside, at the end and past it, at the
+/// last number that Lean keeps in the pointer bits and those above it (from 2^63 on), and from 2^64
+/// on, at numbers whose low 64 bits would be a place in the `Vec`. Against Lean's array and Rust's
+/// `Vec`, lent and given up.
+#[test]
+fn an_index_that_is_past_every_vec() {
+    let far = [1u128 << 32, (1 << 63) - 1, 1 << 63, (1 << 63) + 1, u64::MAX as u128, 1 << 64, (1 << 64) + 1, (1 << 65) + 2, u128::MAX];
+    balanced("at an index", || {
+        for len in [0usize, 1, 3] {
+            let numbers: Vec<u64> = (0..len as u64).map(|i| i + 10).collect();
+            let words: Vec<String> = numbers.iter().map(|x| format!("w{x}")).collect();
+            for i in (0..=len as u128 + 1).chain(far) {
+                let place = usize::try_from(i).ok();
+                let at = Nat::from(i);
+
+                let found = place.and_then(|i| numbers.get(i)).copied();
+                let (mut set, mut truncated) = (numbers.clone(), numbers.clone());
+                if let Some(slot) = place.and_then(|i| set.get_mut(i)) {
+                    *slot = 7;
+                }
+                truncated.truncate(place.unwrap_or(usize::MAX));
+                let expected = (found, (found.unwrap_or(7), (found, (set, truncated))));
+                assert_eq!(vec_u64_at(&numbers, &at, 7), expected, "{i} of {len}");
+                assert_eq!(vec_u64_at(numbers.clone(), &at, 7), expected, "{i} of {len}");
+                assert_eq!(vec_u64_at_model(&numbers, &at, 7), expected, "{i} of {len}");
+
+                let found = place.and_then(|i| words.get(i)).cloned();
+                let (mut set, mut truncated) = (words.clone(), words.clone());
+                if let Some(slot) = place.and_then(|i| set.get_mut(i)) {
+                    *slot = "x".to_owned();
+                }
+                truncated.truncate(place.unwrap_or(usize::MAX));
+                let expected = (found.clone(), (found.clone().unwrap_or("x".to_owned()), (found, (set, truncated))));
+                assert_eq!(vec_string_at(&words, &at, "x"), expected, "{i} of {len}");
+                assert_eq!(vec_string_at(words.clone(), &at, "x"), expected, "{i} of {len}");
+                assert_eq!(vec_string_at_model(&words, &at, "x"), expected, "{i} of {len}");
+            }
+        }
+    });
+}
+
+/// A `Vec Unit` takes no memory for its elements, so it can have more of them than the pointer bits
+/// count, up to the largest `usize`. An index is then a place in it also from 2^63 on.
+#[test]
+fn a_vec_of_units_has_places_past_the_pointer_bits() {
+    balanced("units", || {
+        for len in [0usize, 3, (1 << 63) - 1, 1 << 63, (1 << 63) + 1, usize::MAX] {
+            let v = vec![(); len];
+            for i in [0u128, 2, 3, (1 << 63) - 2, (1 << 63) - 1, 1 << 63, (1 << 63) + 1, u64::MAX as u128 - 1, u64::MAX as u128, 1 << 64, (1 << 64) + 1] {
+                let there = (i < len as u128).then_some(());
+                let size = Nat::from(len as u64);
+                let truncated = Nat::from(i.min(len as u128));
+                let expected = (there, (there, (size.clone(), (size, truncated))));
+                assert_eq!(vec_unit_at(&v, Nat::from(i)), expected, "{i} of {len}");
+                assert_eq!(vec_unit_at(vec![(); len], Nat::from(i)), expected, "{i} of {len}");
+            }
+        }
     });
 }
