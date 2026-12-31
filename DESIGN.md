@@ -74,7 +74,8 @@ Works today, end to end:
   trust is inlean's, and the crate names nothing.
 - Functions as arguments: a bound declaration can take a Lean function, which the Rust function
   receives as a closure, and can be generic in a type. The collections have a fold, `any`,
-  `all`, `filter`, `map` and `find?` on top of that.
+  `all`, `filter`, `map` and `find?`, all on top of that but the `foldl` of a `Vec`, which is a loop
+  in Lean.
 - Generic exports: an exported function with type parameters is a generic Rust function, and
   Lean carries values of the types its caller chooses, unconverted.
 - Structures and inductive types declared in a block cross the boundary as generated Rust
@@ -239,6 +240,12 @@ one `pub fn` wrapper per export beside it.
   (`lean_obj_once`), so lazy initialization is equivalent.
 - **`IntN.ofNat <literal>`** is folded in safe Rust, because Lean leaves it as a run-time `Nat`
   conversion.
+- **`arr[i.toNat]!`**, for an `i` of `UInt8` to `UInt64` or `USize`, reads the array at the
+  integer (`array_get_at` and `array_get_borrowed_at` in `array.rs`) in a block that uses the
+  object runtime. The `Nat` that Lean makes of `i` is not made when nothing but such reads uses
+  it (`count_uses` and `does_without` in `emit.rs`). An index outside the array is a panic, as at
+  a `Nat`. Lean also passes the default of the element's type, which the runtime does not return,
+  since it panics: the default is not passed, and a constant that is nothing else is not loaded.
 - **Float literals** make a block need the object runtime: `0.5` compiles to
   `Float.ofScientific 5 true 1`, which is Lean code over `Nat`.
 - **Unsupported code** is reported once per exported function, at its name, with the first
@@ -401,7 +408,9 @@ exclusive and not lent; from a lent object it clones. So a clone is made exactly
 needs a value of its own: where an operation takes the value without `@&` (`insert`, `push`,
 a trusted function), and where the lent value comes back out in the result. Code that only
 reads it, through `@&`, reads the caller's value. The caller's value is never changed or moved
-out of.
+out of. `Opaque::update`, hidden as well, is `into_lean` of a change made to what `from_lean`
+gives, and keeps the object where `from_lean` would take the value out (see Trusted functions and
+foreign types, *The shim*).
 
 `Value<C>` is a Lean value together with its type and the one reference its holder owns. Dropping it
 releases the reference. That is what makes the conversions safe functions. A wrapper makes two
@@ -485,31 +494,31 @@ What is copied and what is moved:
 its argument, so one call is one crossing in and one crossing out, dropping the result
 included. Apple M1 Pro, rustc 1.100 nightly, release build, median nanoseconds per call.
 "Before" is commit c01499e, before parameters took `impl Pass<T>` and values moved at any
-depth. "Now", the tables after it and those of *Functions as arguments* are of 2026-12-29, the
+depth. "Now", the tables after it and those of *Functions as arguments* are of 2026-12-31, the
 median of three runs.
 
 | Value | Before | Now |
 | --- | --- | --- |
 | `UInt64` | 0.4 | 0.4 |
 | a crate's own type over a structure of one `UInt64` | 14.4 | 0.4 |
-| `String`, 64 bytes, by value | 36.5 | 16.4 |
-| `String`, 64 bytes, as `&str` | 53.1 | 34.6 |
-| `Array String`, 16 strings of 32 bytes, as `&[String]` | 1615 | 648 |
-| the same, as a `Vec<String>` by value | not possible | 407 |
-| a structure of two `String`s and a `UInt32`, by reference | 209 | 81 |
-| the same, by value | not possible | 41 |
+| `String`, 64 bytes, by value | 36.5 | 15.8 |
+| `String`, 64 bytes, as `&str` | 53.1 | 32.8 |
+| `Array String`, 16 strings of 32 bytes, as `&[String]` | 1615 | 621 |
+| the same, as a `Vec<String>` by value | not possible | 388 |
+| a structure of two `String`s and a `UInt32`, by reference | 209 | 77 |
+| the same, by value | not possible | 39 |
 | `Option String`, 64 bytes, by value | 75 | 22 |
 | `ByteArray`, 1024 bytes, by value | 52 | 35 |
-| `ByteArray`, 1024 bytes, as `&[u8]` | 76 | 55 |
-| `BitVec 256` as `[u64; 4]`, above 2^200 | 13 | 14 |
-| a crate's own string type (`Arc<str>`, 64 bytes) | 117 | 80 |
-| `Nat`, 2^100, by reference | 4.2 | 8.2 |
-| `List Nat`, 64 small numbers | 982 | 653 |
-| `Std.HashMap String Nat`, 16 entries | 3900 | 2290 |
+| `ByteArray`, 1024 bytes, as `&[u8]` | 76 | 53 |
+| `BitVec 256` as `[u64; 4]`, above 2^200 | 13 | 13 |
+| a crate's own string type (`Arc<str>`, 64 bytes) | 117 | 63 |
+| `Nat`, 2^100, by reference | 4.2 | 7.2 |
+| `List Nat`, 64 small numbers | 982 | 605 |
+| `Std.HashMap String Nat`, 16 entries | 3900 | 2140 |
 | an opaque type holding a `String`, 64 bytes, by value | not possible | 13 |
-| the same, by reference | not possible | 36 |
-| an opaque `Rc<String>`, by value | not possible | 2.9 |
-| an opaque `[u8; 1024]`, by value | not possible | 144 |
+| the same, by reference | not possible | 37 |
+| an opaque `Rc<String>`, by value | not possible | 2.7 |
+| an opaque `[u8; 1024]`, by value | not possible | 127 |
 
 Three costs did not change, for reasons outside the conversions:
 
@@ -520,40 +529,40 @@ Three costs did not change, for reasons outside the conversions:
 
 An opaque value costs one object each way and no conversion. What the object holds is the value
 itself, so a large value kept inline is copied into the object and out again: 1024 bytes cost
-144 ns where an `Rc` of the same data costs 3 ns. A large opaque value belongs behind a pointer.
+127 ns where an `Rc` of the same data costs 3 ns. A large opaque value belongs behind a pointer.
 
 The same benchmark times calls from Lean into trusted functions: a `Nat.fold` of 10,000 steps
 inside one exported call, median nanoseconds per step.
 
 | Step | |
 | --- | --- |
-| the loop alone | 1.7 |
-| a trusted function over `UInt64` | 1.7 |
-| the same function, translated from Lean | 1.7 |
-| `mulDiv` over `BitVec 64`, trusted, in a `u128` | 82 |
-| the same, its model over `Nat`, translated from Lean | 150 |
-| the size of a `String` of 64 bytes, lent with `@&` | 1.7 |
-| the same, owned | 33 |
-| the size of a `String` of 4 KiB, lent | 1.7 |
-| the same, owned | 91 |
-| the low bits of a `Nat`, 2^100, lent | 3.0 |
-| the same, owned | 11.5 |
-| `incr` of a foreign counter held as a `u64` | 4.9 |
-| the same on a Lean structure over `Nat` | 1.7 |
-| an update of a foreign `Vec<u64>` of 16 elements | 5.4 |
-| the same, of 65,536 elements | 5.4 |
+| the loop alone | 1.6 |
+| a trusted function over `UInt64` | 1.6 |
+| the same function, translated from Lean | 1.6 |
+| `mulDiv` over `BitVec 64`, trusted, in a `u128` | 78 |
+| the same, its model over `Nat`, translated from Lean | 142 |
+| the size of a `String` of 64 bytes, lent with `@&` | 1.6 |
+| the same, owned | 27 |
+| the size of a `String` of 4 KiB, lent | 1.6 |
+| the same, owned | 84 |
+| the low bits of a `Nat`, 2^100, lent | 1.9 |
+| the same, owned | 10.3 |
+| `incr` of a foreign counter held as a `u64` | 2.0 |
+| the same on a Lean structure over `Nat` | 1.6 |
+| an update of a foreign `Vec<u64>` of 16 elements | 2.1 |
+| the same, of 65,536 elements | 2.1 |
 
 A call of a trusted function over scalars costs nothing that can be measured: the function
 between Lean's code and the Rust function is inlined. It wins where Rust has the better
-representation: `mulDiv` multiplies in a `u128` where its model goes through `Nat`; 52 ns of
+representation: `mulDiv` multiplies in a `u128` where its model goes through `Nat`; 47 ns of
 both rows is an addition on the `BitVec 64` around the call, which Lean keeps as a `Nat`. Where
-Lean's own representation is as good it does not: the counter is an object of its own, which
-each step takes apart and makes again, and a small `Nat` is a number in the pointer bits. A
+Lean's own representation is as good it does not: the counter is an object of its own, whose
+value each step reads and writes, and a small `Nat` is a number in the pointer bits. A
 lent string costs the same at any length. An owned one is copied here, because the loop still
 holds it; one that Lean holds the only reference to is moved. A foreign value that a function
-takes and returns stays unique, so the function changes it in place: an update costs the same
-at 16 and at 65,536 elements. A foreign value crossing an export costs what an opaque value
-costs, 2 ns for the counter.
+takes and returns stays unique and in its object, so the function changes it in place: an update
+costs the same at 16 and at 65,536 elements. A foreign value crossing an export costs what an
+opaque value costs, 2 ns for the counter.
 
 The collections of `import Inlean` are measured next to Lean's own, which are converted at the
 boundary. First a round trip where the result is passed back in as the next argument, so that
@@ -561,11 +570,11 @@ nothing is made or freed between calls; median nanoseconds.
 
 | Value | Rust's collection | Lean's own, converted |
 | --- | --- | --- |
-| `HashMap<String, u64>`, 16 entries | 13 | 2,100 |
-| the same, 4,096 entries | 13 | 583,000 |
-| `Vec<String>`, 16 strings of 32 bytes | 12 | 180 |
-| the same, 4,096 strings | 12 | 49,400 |
-| `Vec<u64>`, 4,096 numbers | 7 | 29,000 |
+| `HashMap<String, u64>`, 16 entries | 12 | 2,000 |
+| the same, 4,096 entries | 12 | 538,000 |
+| `Vec<String>`, 16 strings of 32 bytes | 12 | 170 |
+| the same, 4,096 strings | 12 | 45,400 |
+| `Vec<u64>`, 4,096 numbers | 6 | 29,400 |
 
 A collection of the library crosses in about 12 ns at any size: the object that holds it is
 made and freed, and nothing in it is touched. A collection passed by reference is lent, which
@@ -575,22 +584,22 @@ Then the work inside Lean, per step of a loop in one exported call:
 
 | Step | Rust's collection | Lean's own |
 | --- | --- | --- |
-| `push`, then a sum by `v[i]`, over `UInt64` | 9.2 | 12 |
-| a lookup with `getD`, string keys, 1,024 entries | 29 | 23 |
-| the same, integer keys | 17 | 11 |
-| an insertion into an empty map, string keys | 123 | 106 |
-| the same, integer keys | 70 | 72 |
-| an insertion into an empty set of integers | 70 | 68 |
-| a membership test in a set of integers | 16 | 7.5 |
-| a queue: pop at the front, push at the back | 18 | 22 |
-| a read of a 32-byte string from a `Vec` | 42 | 2.6 |
-| a count: `getD`, then `insert`, string keys | 87 | 58 |
-| a listing of a map and a sum over it, per entry | 58 | 3.5 |
+| `push`, then a sum by `v[i]`, over `UInt64` | 5.7 | 11 |
+| a lookup with `getD`, string keys, 1,024 entries | 27 | 20 |
+| the same, integer keys | 14 | 9.1 |
+| an insertion into an empty map, string keys | 108 | 100 |
+| the same, integer keys | 54 | 67 |
+| an insertion into an empty set of integers | 55 | 65 |
+| a membership test in a set of integers | 15 | 5.5 |
+| a queue: pop at the front, push at the back | 11 | 21 |
+| a read of a 32-byte string from a `Vec` | 42 | 2.5 |
+| a count: `getD`, then `insert`, string keys | 79 | 53 |
+| a listing of a map and a sum over it, per entry | 55 | 3.3 |
 
 The queue on Lean's side is an array with an index of its front, which is what Lean code
-without a deque does. Inside Lean the Rust collection is ahead only where a push or a pop is
-most of the work, and level in insertions of integers. A lookup costs 6 to 9 ns more than in
-Lean's own map or set. The last three rows are where it loses most, and each is a consequence
+without a deque does. Inside Lean the Rust collection is ahead where a push or a pop is most of
+the work, and in insertions of integers. A lookup costs 5 to 9 ns more than in Lean's own map or
+set. The last three rows are where it loses most, and each is a consequence
 of holding Rust values:
 
 - A read hands out a Rust value, so a string is copied, where Lean's array shares the one it
@@ -598,13 +607,13 @@ of holding Rust values:
 - `insert` takes its key, as Rust's does. A key that Lean still holds, here in the array of
   keys, is copied for it, also when the key is in the map already.
 - `toArray` builds a Lean array of pairs, an object for each entry and for each part of it, and
-  clones the map first when the map is used afterwards; at a map's last use it costs 38.
-  `values` costs 11. A fold by callback makes no listing but converts each entry for its call,
+  clones the map first when the map is used afterwards; at a map's last use it costs 37.
+  `values` costs 10. A fold by callback makes no listing but converts each entry for its call,
   and costs 62 (see *Functions as arguments*).
 
-A map that a function takes and returns is changed in place: a count costs 70 ns in a map of 16
-entries and 72 in one of 65,536. When the code keeps the old map, each step clones it, 576 ns
-at 16 entries against 198 for Lean's map, which copies its table and shares its keys, and 1.95
+A map that a function takes and returns is changed in place: a count costs 66 ns in a map of 16
+entries and 70 in one of 65,536. When the code keeps the old map, each step clones it, 553 ns
+at 16 entries against 191 for Lean's map, which copies its table and shares its keys, and 1.86
 ms at 65,536.
 
 With a reference lent, a call that only reads costs what the reading costs, at any size; median
@@ -612,29 +621,30 @@ nanoseconds per call:
 
 | Call | Lent | By value | Lean's own, by reference |
 | --- | --- | --- | --- |
-| one `getD` in a `HashMap<String, u64>` of 16 entries | 60 | 262 | 1,760 |
-| the same, 4,096 entries | 61 | 48,100 | 472,000 |
-| `size` of a `Vec<String>` of 4,096 strings | 7.9 | 52,200 | 149,000 |
-| a sum by index over a `Vec<u64>` of 4,096, per element | 2.0 | 2.3 | 11.5 |
+| one `getD` in a `HashMap<String, u64>` of 16 entries | 60 | 259 | 1,670 |
+| the same, 4,096 entries | 59 | 45,700 | 455,000 |
+| `size` of a `Vec<String>` of 4,096 strings | 8.1 | 49,100 | 142,000 |
+| a sum by index over a `Vec<u64>` of 4,096, per element | 2.1 | 2.1 | 11.2 |
 | a trusted function reading an opaque `String` holder | 7 | 18 | |
 
 By value, the call here ends with Lean freeing the collection it was given, which is what the
 middle column measures; a collection that is passed back does not pay it. Lean's own collection
 is converted from the reference, entry by entry. A function that changes a lent map clones it
-once, 0.6 µs at 16 entries and 120 µs at 4,096, where the same change to a map passed by value
-and passed back costs 59 ns. A function that returns a lent value clones it on the way out.
+once, 0.6 µs at 16 entries and 115 µs at 4,096, where the same change to a map passed by value
+and passed back costs 53 ns. A function that returns a lent value clones it on the way out.
 
-Held `as Arc`, a collection saves the copy where something is shared. A change costs more,
-since each goes through `Arc::make_mut`; a read costs the same. Median nanoseconds, the plain
-collection first:
+Held `as Arc`, a collection saves the copy where something is shared. On a map neither a read nor
+a change costs more. A change goes through `Arc::make_mut`, which shows where the change itself
+is small: a `push`, then a sum by `v[i]`, costs 9.5 ns per step against 5.9. Median nanoseconds,
+the plain collection first:
 
 | | Held as itself | Held `as Arc` |
 | --- | --- | --- |
-| a lookup, an insertion, a count in place, per step | 29, 122, 70 | 29, 140, 102 |
-| a function that returns its argument, a map of 4,096 entries by reference | 121,000 | 11 |
-| a read of a row of 1,024 numbers out of a `Vec (Vec UInt64)` | 196 | 28 |
-| `(m, m.insert k v)` over a map of 4,096 entries by reference | 241,000 | 120,000 |
-| the old map kept while it is changed, 65,536 entries | 1,950,000 | 1,930,000 |
+| a lookup, an insertion, a count in place, per step | 27, 109, 66 | 28, 110, 66 |
+| a function that returns its argument, a map of 4,096 entries by reference | 115,000 | 11 |
+| a read of a row of 1,024 numbers out of a `Vec (Vec UInt64)` | 180 | 12 |
+| `(m, m.insert k v)` over a map of 4,096 entries by reference | 227,000 | 114,000 |
+| the old map kept while it is changed, 65,536 entries | 1,820,000 | 1,820,000 |
 
 A lent map that comes back out is cloned when it is held as itself and is a pointer when it
 is held in an `Arc`. The pair copies the map twice as itself, once for the insertion and
@@ -649,18 +659,18 @@ nanoseconds, with the number shared, as measured before the change of 2026-12-05
 | | Shared | Now |
 | --- | --- | --- |
 | `Nat` 42, by reference | 1.6 | 1.6 |
-| `List Nat`, 64 small numbers | 660 | 653 |
-| `Nat` 2^100, by reference | 4.0 | 8.2 |
-| `Nat` 2^100, `clone` and drop in Rust | 4.3 | 7.7 |
-| `Nat` 2^4000 (63 limbs), `clone` and drop in Rust | 4.0 | 49 |
-| a trusted function that takes a `Nat` of 2^100 that Lean still holds | 10 | 12 |
-| a membership test in a `HashSet<Nat>`, small numbers | 91 | 14 |
-| the same, numbers of two limbs | 190 | 18 |
+| `List Nat`, 64 small numbers | 660 | 605 |
+| `Nat` 2^100, by reference | 4.0 | 7.2 |
+| `Nat` 2^100, `clone` and drop in Rust | 4.3 | 7.4 |
+| `Nat` 2^4000 (63 limbs), `clone` and drop in Rust | 4.0 | 47 |
+| a trusted function that takes a `Nat` of 2^100 that Lean still holds | 10 | 10 |
+| a membership test in a `HashSet<Nat>`, small numbers | 91 | 13 |
+| the same, numbers of two limbs | 190 | 17 |
 
-The copy grows with the number: 2^4000 by reference costs 49 ns. The hash is that of the limbs,
+The copy grows with the number: 2^4000 by reference costs 47 ns. The hash is that of the limbs,
 where before it was that of a decimal string. In a collection of the library a small `Nat`
-costs more than a `UInt64`, 17 ns against 9 for a push and a sum, and 30 against 17 for a
-lookup by key, and one of two limbs what Lean's arithmetic on a big number costs, 53 ns for the
+costs more than a `UInt64`, 6.5 ns against 5.7 for a push and a sum, and 26 against 14 for a
+lookup by key, and one of two limbs what Lean's arithmetic on a big number costs, 44 ns for the
 push and sum.
 
 ### Wide integers
@@ -1107,6 +1117,16 @@ direction, with the same codecs:
 - an erased argument, a proof or a type, is not passed;
 - the result goes back through `Codec::into_lean` and `Value::into_raw`.
 
+A function that takes a value of a held type (codec `Opaque<T>`) and returns one of the same type,
+as `Vec.set` and `Counter.incr` do, usually returns the value it took, changed. The shim calls it
+through `Opaque::update`, with the first argument of the result's type that Lean gives up. Where
+nothing else refers to the object and it is not a lent one, the value moves out of the object for
+the call and what the function returns moves in, so no object is freed or made. Otherwise the
+function gets a clone and its result a new object, as through `from_lean` and `into_lean`.
+
+A shim is `#[inline]`: the code that calls it is in another module, which rustc may compile apart
+from it.
+
 The shim is an `unsafe fn` only when an argument or the result is an object, so a block over
 scalars that calls a bound declaration over scalars stays safe Rust. A bound declaration is
 never the function of a closure: where code passes one as a function, Lean makes the closure
@@ -1179,8 +1199,10 @@ may hold them.
 **Panics.** A trusted function that panics unwinds through the shim and the generated code as
 any Rust panic does. The generated code holds Lean objects as raw pointers with no destructor,
 so the objects alive in the frames the panic passes are leaked: never freed, never freed twice,
-and never left half-updated, since the runtime changes no object while Rust code runs. A
-`catch_unwind` around the export leaves the program usable.
+and never left half-updated, since the runtime changes no object while Rust code runs but the one
+that `Opaque::update` took the value out of. Nothing else refers to that one, and it is freed as
+the panic unwinds; the value was the function's, which drops it. A `catch_unwind` around the export
+leaves the program usable.
 
 **Lean's own evaluation.** A bound declaration has no native symbol in Lean's process, so
 `#eval` and `native_decide` over code that calls one fail with Lean's "Could not find native
@@ -1189,8 +1211,9 @@ and `simp` unfold the model.
 
 ### Functions as arguments
 
-A bound declaration can take a Lean function, and be generic in a type. The collections' fold
-and `filter` rest on both, and a crate's own trusted functions can use them as well ([the guide](docs/guide/rust-functions.md#functions-as-arguments)).
+A bound declaration can take a Lean function, and be generic in a type. The folds and the `filter`
+of the collections rest on both, but for `Vec.foldl` (see Collections), and a crate's own trusted
+functions can use them as well ([the guide](docs/guide/rust-functions.md#functions-as-arguments)).
 
 **What the driver reports.** `typeJson` describes a function type as
 `{"kind":"fun","params":[..],"ret":..}`, and leaves the two out when a type in it depends on an
@@ -1228,30 +1251,38 @@ the library has no Rust type, since the collection's is that of its elements, an
 **Panics.** A panic in Rust code that the Lean function reaches unwinds through it, the closure,
 the Rust function and the shim, as a panic in a trusted function does. The closure gave up its
 reference before the Lean code ran, so what is lost is what the Lean code in flight held: in
-the tests, none at all for a step that had passed everything on, and one object for a fold
-step that held its accumulator.
+the tests, none at all for a step that had passed everything on, and one object for a step of a
+map's `filter` that held the key it was given.
 
 **Cost.** Each call boxes a number and copies a string, a structure or a collection held as
 itself; median nanoseconds per element over 4,096 elements, lent unless said:
 
 | Work | By callback | Without |
 | --- | --- | --- |
-| sum of a `Vec UInt64`: `foldl`, against a loop over `v[i]` | 18.8 | 2.0 |
-| the same over 16 elements | 20.6 | 3.7 |
-| lengths of 32-byte strings of a `Vec String`: `foldl`, against `v[i]` | 54.3 | 47.2 |
-| sum of a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 61.9 | 57.1 |
-| the same over 16 entries | 63.0 | 66.2 |
-| the even numbers of a `Vec UInt64`, by value: `filter`, against `toArray`, `filter`, `ofArray` | 16.7 | 12.0 |
-| the same over 16 elements | 18.4 | 21.9 |
-| the even values of a `HashMap String UInt64`, by value: `filter`, against a rebuild by `toArray`, `filter`, `ofArray` | 70.3 | 118 |
-| the same over 16 entries | 71.8 | 135 |
+| sum of a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 62.4 | 53.8 |
+| the same over 16 entries | 63.9 | 63.4 |
+| the even numbers of a `Vec UInt64`, by value: `filter`, against `toArray`, `filter`, `ofArray` | 16.7 | 11.4 |
+| the same over 16 elements | 17.7 | 21.3 |
+| the even values of a `HashMap String UInt64`, by value: `filter`, against a rebuild by `toArray`, `filter`, `ofArray` | 71.4 | 81.3 |
+| the same over 16 entries | 72.1 | 97.7 |
 
-`Array.foldl` over a Lean `Array UInt64` of 4,096 costs 10.3, and `Std.HashMap.filter` over a
-map converted from the same Rust map 163 per entry with the conversion. Over 4,096 elements a
-callback is no faster than a listing, except in `filter` on a map, and loses to `v[i]` over
-numbers: the cost of a step is the conversion of what the closure takes, a boxed number and a
-new Lean string, which a listing pays too. What the operations save is the rebuilt collection
-in `filter`, and the code: `filter` and `map` keep the Rust collection and change it in place.
+`Array.foldl` over a Lean `Array UInt64` of 4,096 costs 9.4, and `Std.HashMap.filter` over a
+map converted from the same Rust map 151 per entry with the conversion. Over 4,096 elements a
+callback is no faster than a listing, except in `filter` on a map: the cost of a step is the
+conversion of what the closure takes, a boxed number and a new Lean string, which a listing pays
+too. What the operations save is the rebuilt collection in `filter`, and the code: `filter` and
+`map` keep the Rust collection and change it in place.
+
+Over numbers a callback loses to a loop in Lean, which boxes none. So `Vec.foldl` is such a loop
+(see Collections), and costs what a loop over `v[i]` does, per element:
+
+| Work | `foldl` | `v[i]` | `foldl` by callback, before |
+| --- | --- | --- | --- |
+| sum of a `Vec UInt64` | 1.6 | 2.1 | 17.7 |
+| the same over 16 elements | 2.1 | 2.7 | 19.4 |
+| lengths of 32-byte strings of a `Vec String` | 45.3 | 45.3 | 51.1 |
+
+"Before" is commit 802c811, measured on the same day.
 
 ### Collections
 
@@ -1274,8 +1305,8 @@ is.
 place that says which Rust function computes which model, and each of its lines is a claim of
 the trusted part. A declaration that is exactly a function of the library with no line there
 fails with "is `<name>` of inlean's library, which this version of inlean has no Rust function
-for". `isEmpty`, `HashMap.ofArray`, `HashSet.ofArray`, `for` and `m[k]?` are Lean code over
-the operations and are translated like any other code. A map's or a set's `ofArray` is a
+for". `isEmpty`, `Vec.foldl`, `HashMap.ofArray`, `HashSet.ofArray`, `for` and `m[k]?` are Lean
+code over the operations and are translated like any other code. A map's or a set's `ofArray` is a
 fold of `insert`, so that it is the model by construction; a `Vec`'s is an operation, since a
 Lean array already crosses as a `Vec`.
 
@@ -1287,9 +1318,18 @@ new shape, and a fold is a fold over `toArray`, so it goes in the listing's orde
 runtime's `iter()` keeps. A map's `retain` removes in place, so the listing of the result is
 that of the map less what was removed; the model does not say so.
 
+`Vec.foldl` is not its operation. It is a loop in Lean over the size and the operation behind
+`v[i]`, marked `@[specialize]` (`Vec.foldl.go`), and `foldl_eq` proves it equal to the model. Lean
+compiles the loop for the function it is given, so a number reaches the step as itself, where
+Rust's loop calls the step as a closure, with every argument and the result an object. An element
+is converted where the step reads it, and one that the step ignores is not read. The operation
+`Vec.Ops.foldl` and the Rust function `vec::foldl` stay: a result that a crate committed when
+`Vec.foldl` was the operation calls them (see *Stored results*).
+
 The Rust functions name no element type: the shim calls each with the Rust values of its
 arguments, and rustc finds `K` and `V` from the collection. An argument that Lean gives up
-arrives by value, so `insert` changes the map in place when Lean held the only reference. A
+arrives by value, so `insert` changes the map in place when Lean held the only reference, and the
+map stays in its Lean object (`Opaque::update`, see Trusted functions and foreign types). A
 collection or an index that Lean lends (`@&` in the declarations `instantiate` writes) arrives
 as a reference. A lent key arrives as `impl Borrow<K>`: a reference where the key is an object,
 the value where it is a number, which Lean never lends. An index is a `&Nat`; one that is not a
@@ -1562,6 +1602,12 @@ that of 0.2.0 to 0.2.3: the `stated` signature of an operation, and the violatio
 `@[export]` that Lean compiles no code for. An older result lacks both, and would bring back
 rustc's error for the first and drop the export without a word for the second.
 
+Another way to compute what the same model says needs no new version. `Vec.foldl` became a loop in
+Lean within format 7. A result from before that calls the operation `foldl`, which computes the
+same model and is still there, so the result is used and works. Lean now says something else of
+the block, and `INLEAN_VENDOR=check`, which compares the two texts, fails until the result is
+written again.
+
 ### Maps
 
 `Std.HashMap` is Lean's own verified implementation, translated like any other code. It cannot
@@ -1624,8 +1670,9 @@ counts (see the boundary), and the rest are converted.
 
 ## Committed results
 
-What Lean says about a block depends only on the block's text and the Lean release. A crate
-can keep those results in `.inlean/` next to its `Cargo.toml` and commit them:
+What Lean says about a block depends only on the block's text, the Lean release and, with `import
+Inlean`, inlean's own Lean library. A crate can keep those results in `.inlean/` next to its
+`Cargo.toml` and commit them:
 
 | | |
 | --- | --- |
@@ -1651,7 +1698,9 @@ This makes a release rule. A change of the pinned Lean release (`LEAN_VERSION` i
 committed result, so the `.inlean/` of every crate downstream stops matching and its users
 need Lean again. Such a change ships only in a semver-breaking release (0.x to 0.(x+1)), never
 in a patch release. A change to the driver or the Lean library that leaves the format alone
-does not invalidate committed results. Which changes need a new format version is under
+does not invalidate committed results: builds go on using them. `INLEAN_VENDOR=check` can fail
+after one, where Lean's result for a block is another, and passes again once
+`INLEAN_VENDOR=1 cargo build` has written it. Which changes need a new format version is under
 Collections, *Stored results*.
 
 The intended routine: the author runs `INLEAN_VENDOR=1 cargo build` before committing, and CI

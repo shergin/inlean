@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- An operation of a collection of `import Inlean` that takes the collection and returns it, such as
+  `push`, `set` or `insert`, changes it inside its Lean object when nothing else refers to it. It
+  used to free the object and make a new one for the result. The same goes for a trusted function
+  that takes an opaque or a foreign value and returns one of the same type. The operations on one
+  element of a `Vec` or a `VecDeque` are inlined into generated code. On an Apple M1 Pro, a sieve to
+  10,000,000 over a `Vec UInt8` went from 332 to 113 ms, and 3,000,000 binary searches in a `Vec
+  UInt64` of 1,000,000 numbers from 545 to 335 ms.
+- `Vec.foldl` is a loop in Lean, compiled for the function it is given. It used to be Rust's loop,
+  which calls the function for each element and takes and returns every number as an object. A sum
+  over a `Vec UInt64` of 4,096 numbers went from 17.7 to 1.6 ns per element. An element that the
+  function ignores is no longer read, so it is not copied. The other operations that take a
+  function, `VecDeque.foldl` among them, call it from Rust's loop as before. A proof that unfolded
+  `Vec.foldl` to its model by `rfl` now needs the simp lemma `foldl_eq`, which is not new. See
+  [operations that take a function](docs/guide/collections.md#operations-that-take-a-function).
+- `arr[i.toNat]!` at an `i` of `UInt8`, `UInt16`, `UInt32`, `UInt64` or `USize` reads the array at
+  the integer. It used to make a `Nat` of `i` first, and still does where the code uses that `Nat`
+  for something else too. An `arr[i]!` at any index no longer loads the default of the element's
+  type, which it never returned: an index outside the array is a panic, as before. 3,000,000 binary
+  searches in an `Array UInt64` of 1,000,000 numbers went from 999 to 723 ms.
+- The operations of `ByteArray` and `FloatArray` are inlined into generated code. A sieve to
+  10,000,000 over a `ByteArray` went from 85 to 57 ms.
+- Stored results are still format 7, and results committed to `.inlean/` by 0.3.0 and 0.3.1 are used
+  and work as before. Lean now gives another result for a block that uses `Vec.foldl`, so
+  `INLEAN_VENDOR=check` reports its committed result as different until `INLEAN_VENDOR=1 cargo
+  build` writes it again, which needs Lean 4.36.0. See [committed
+  results](docs/guide/building.md#committed-results).
+
 ## 0.3.1 - 2026-12-30
 
 ### Fixed

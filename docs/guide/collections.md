@@ -81,8 +81,9 @@ turn, so a later entry for a key replaces an earlier one.
 
 ## Operations that take a function
 
-`foldl`, `fold`, `any`, `all`, `filter`, `map` and `find?` take a Lean function and run Rust's
-own loop over the collection, which calls the function for each element:
+`foldl`, `fold`, `any`, `all`, `filter`, `map` and `find?` take a Lean function. All but the
+`foldl` of a `Vec`, which is a loop in Lean, run Rust's own loop over the collection, which calls
+the function for each element:
 
 ```rust
 use std::collections::HashMap;
@@ -125,24 +126,28 @@ the key and the value as two arguments. `map` keeps the element type: `f : Î± â†
 collection, so they change one given up by value and held nowhere else in place, and copy a
 lent one first; `foldl`, `fold`, `any`, `all` and `find?` only read it.
 
-Each call of the function converts the element it is given into a Lean value of its own, and
+Each call from Rust's loop converts the element it is given into a Lean value of its own, and
 Lean's closures take every argument as an object. A number is boxed, a string is copied into a
 Lean string, and an element that is a structure, an opaque value or a collection not held `as
 Arc` is copied. Measured per element, median nanoseconds, over 4,096 elements:
 
 | Work | By callback | Without |
 | --- | --- | --- |
-| a sum over a `Vec UInt64`: `foldl`, against a loop over `v[i]` | 19 | 2.0 |
-| the lengths of 32-byte strings of a `Vec String`: `foldl`, against `v[i]` | 54 | 47 |
-| a sum over a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 62 | 57 |
-| the even values of a `Vec UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 17 | 12 |
-| the even values of a `HashMap String UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 70 | 118 |
+| a sum over a `HashMap String UInt64`: `fold`, against `toArray` and `Array.foldl` | 62 | 54 |
+| the even values of a `Vec UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 17 | 11 |
+| the even values of a `HashMap String UInt64`: `filter`, against `toArray`, `filter`, `ofArray` | 71 | 81 |
 
 So a callback is not faster than reading or listing the elements, except in `filter` on a map,
 which keeps the Rust map where the other way builds a new one. What it gives is the operation
 itself: `filter` and `map` keep the collection and change it in place, and a fold or `any`
 needs no `toArray` in the code. Lean's own `Std.HashMap.fold`, which converts nothing, costs
-3.5 ns per entry.
+3.3 ns per entry.
+
+`foldl` on a `Vec` makes no such call. Lean compiles its loop for the function it is given, and
+the loop reads each element as `v[i]` does, so a number is not boxed. An element of another type is
+copied when it is read, and one that the function ignores is not read. A sum over a `Vec UInt64`
+of 4,096 numbers costs 1.6 ns per element, and the lengths of 32-byte strings in a `Vec String`
+cost 45 ns each, about what a loop over `v[i]` costs.
 
 ## On the Rust side
 

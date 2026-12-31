@@ -32,8 +32,9 @@ Rust file that names it.
 
 ## Committed results
 
-What Lean says about a block depends only on the block's text and the Lean release. A crate can
-keep those results in `.inlean/`, next to its `Cargo.toml`, and commit them:
+What Lean says about a block depends only on the block's text, the Lean release and, with `import
+Inlean`, inlean's own Lean library. A crate can keep those results in `.inlean/`, next to its
+`Cargo.toml`, and commit them:
 
 ```
 INLEAN_VENDOR=1 cargo build       # write every block's result to .inlean/
@@ -49,8 +50,11 @@ files are not removed; to start clean, delete the directory and write it again.
 
 A release of inlean that is not a patch release can change the format of the results or the Lean
 release. Results committed before the upgrade are then not used, and the blocks need Lean again:
-delete `.inlean/`, run `INLEAN_VENDOR=1 cargo build` and commit the directory. The
-[changelog](../../CHANGELOG.md) says which releases do this.
+delete `.inlean/`, run `INLEAN_VENDOR=1 cargo build` and commit the directory. Any release can
+change the library behind `import Inlean`. Results committed before are then still used and still
+work, but where Lean's result for a block is another one, `INLEAN_VENDOR=check` fails until
+`INLEAN_VENDOR=1 cargo build` has written it again. The [changelog](../../CHANGELOG.md) says which
+releases do either.
 
 A crate published to crates.io has to carry `.inlean/` in its package. Cargo leaves the
 directory out when the crate is not in a git repository, since it then skips directories whose

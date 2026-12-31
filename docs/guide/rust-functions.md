@@ -181,8 +181,8 @@ bound in `given_to_a_lean_function`".
 
 A call through the closure converts each argument and the result. Lean's closures take every
 argument as an object, so a fixed-width number is boxed, and a string or a structure is copied.
-A fold over 4,096 numbers of a `Vec UInt64` by callback costs 19 ns per element, against 2 for
-a loop in Lean that reads `v[i]` (see
+`filter` over the 4,096 numbers of a `Vec UInt64`, which calls its function from Rust, costs
+17 ns per element, against 2 for a loop in Lean that reads `v[i]` (see
 [Collections](collections.md#operations-that-take-a-function)).
 
 ## Maps and sets of Lean's library
